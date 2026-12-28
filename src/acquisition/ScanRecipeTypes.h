@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -100,7 +101,8 @@ enum class CtScanPattern {
     MultiSegment,
     Helical,
     MultiExposure,
-    CustomAngles
+    CustomAngles,
+    TxOffset
 };
 
 inline const char *toString(CtScanPattern p) noexcept {
@@ -110,6 +112,7 @@ inline const char *toString(CtScanPattern p) noexcept {
     case CtScanPattern::MultiSegment: return "MultiSegment";
     case CtScanPattern::Helical: return "Helical";
     case CtScanPattern::MultiExposure: return "MultiExposure";
+    case CtScanPattern::TxOffset: return "TxOffset";
     case CtScanPattern::CustomAngles: return "CustomAngles";
     }
     return "StandardCircular";
@@ -155,7 +158,31 @@ struct PreScanPositioning {
     bool operator==(const PreScanPositioning &) const = default;
 };
 
+struct AreaTrajectory {
+    // Signed lift per completed revolution; independent of TR sense.
+    double pitchMm = 0.0;
+    double liftSpeedMmPerSec = 0.5;
+    double txOffsetMm = 0.0;
+    static constexpr double txCenterMm = -201.53;
+    bool operator==(const AreaTrajectory &) const = default;
+};
+// Optional, mode-specific diagnostic timing. Absence preserves legacy encoder CT.
+// Deployment evidence, never inferred from a scan recipe or a simulator.
+struct FlightCalibration {
+    std::string detectorSerial;
+    int modeId = -1;
+    double rateHz = 0;
+    std::int64_t latencyNs = -1, maxGapNs = 0;
+};
+
+struct ContinuousTiming {
+    std::int64_t latencyNs, maxGapNs;
+    double angleToleranceDeg, liftToleranceMm;
+    bool operator==(const ContinuousTiming &) const = default;
+};
+
 struct ScanRecipe {
+    AreaTrajectory trajectory;
     std::string recipeId = "recipe-default";
     std::uint32_t recipeVersion = 0;
     std::string approvedBy;
@@ -204,6 +231,7 @@ struct ScanRecipe {
     double detectorOffsetXMm = 0.0;
     bool keepXRayOnBetweenSteps = false; // Conservative false by default!
     double continuousAngularVelDegPerSec = 30.0;
+    std::optional<ContinuousTiming> freeRunningTiming;
     std::vector<double> explicitAnglesDeg; // Empty = uniform start + i * span / N
 
     // Multi-slice Line CT parameters

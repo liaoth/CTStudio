@@ -21,6 +21,7 @@ struct RunSessionSnapshotInfo {
     PairProfile pairProfile;
     GeometryConfig geometry;
     CalibrationRecord calibration;
+    std::filesystem::path stationProject;
 };
 
 struct DerivedImageArtifact {

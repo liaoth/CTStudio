@@ -7,6 +7,7 @@
 #include "acquisition/AcquisitionRuntime.h"
 #include "processing/CvQtBridge.h"
 #include "processing/MetrologyFramework.h"
+#include "processing/recon/ReconComputeLease.h"
 #include "ui/components/ImageCanvas.h"
 #include "ui/components/SafetyStatusBanner.h"
 #include "ui/dialogs/BatchStudio.h"
@@ -1983,14 +1984,21 @@ TEST(CtVisual, HelicalReconStudioRendersCleanlyInDarkAndLight) {
     ASSERT_NE(studio, nullptr);
     EXPECT_TRUE(studio->isVisible());
 
+    auto *diagram = studio->findChild<QWidget *>(QStringLiteral("ProjectionDiagram"));
+    ASSERT_NE(diagram, nullptr);
+    EXPECT_TRUE(diagram->isVisible());
+    auto *load = studio->findChild<QPushButton *>(QStringLiteral("HelicalLoadBtn"));
+    ASSERT_TRUE(load && load->isVisible() && load->isEnabled());
+    auto *overlay = studio->findChild<QComboBox *>(QStringLiteral("HelicalScoutOverlayCombo"));
+    ASSERT_NE(overlay, nullptr);
+    EXPECT_FALSE(overlay->isVisible());
+
     const QString realDir = qEnvironmentVariable("CT_HELICAL_REAL_VISUAL_DIR");
     if (!realDir.isEmpty() && QDir(realDir).exists()) {
         if (auto *edit = studio->findChild<QLineEdit *>(QStringLiteral("HelicalInputDirEdit"))) {
             edit->setText(realDir);
         }
-        if (auto *btn = studio->findChild<QPushButton *>(QStringLiteral("HelicalLoadBtn"))) {
-            btn->click();
-        }
+        load->click();
         QElapsedTimer wait;
         wait.start();
         while (wait.elapsed() < 25000) {
@@ -2004,6 +2012,46 @@ TEST(CtVisual, HelicalReconStudioRendersCleanlyInDarkAndLight) {
             }
         }
         pumpEvents(150);
+        EXPECT_FALSE(diagram->isVisible());
+        EXPECT_TRUE(overlay->isVisible());
+        const QSize original = studio->size();
+        studio->resize(960, 640);
+        pumpEvents(100);
+        EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("recon-loaded-compact.png"))));
+        studio->resize(original);
+        // Only reserve a test-local scheduler directory, never the production lock.
+        const auto isolated=qEnvironmentVariable("CT_TEST_COMPUTE_ROOT");
+        if (!isolated.isEmpty()) {
+            const auto root=ct::recon::ReconComputeLease::defaultRoot();
+            ASSERT_EQ(QDir::cleanPath(root),QDir::cleanPath(isolated));
+            ASSERT_TRUE(QDir().mkpath(root));
+            QLockFile intent(root+"/online.lock");
+            ASSERT_TRUE(intent.tryLock(0));
+            auto *preview=studio->findChild<QPushButton *>("HelicalPreviewBtn");
+            auto *stop=studio->findChild<QPushButton *>("HelicalStopBtn");
+            ASSERT_TRUE(preview && preview->isEnabled() && stop);
+            preview->click();
+            const auto hasText=[&](const QString &text) {
+                for (const auto *label:studio->findChildren<QLabel *>())
+                    if (label->isVisible() && label->text()==text) return true;
+                return false;
+            };
+            const auto waiting=ct::i18n::tr("Waiting for compute resources. Online reconstruction has priority.");
+            wait.restart();
+            while (!hasText(waiting) && wait.elapsed()<3000) pumpEvents(50);
+            EXPECT_TRUE(hasText(waiting));
+            EXPECT_TRUE(hasText(ct::i18n::tr("Waiting")));
+            EXPECT_TRUE(stop->isEnabled());
+            EXPECT_FALSE(load->isEnabled());
+            EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath("recon-waiting.png")));
+            stop->click();
+            wait.restart();
+            while (!load->isEnabled() && wait.elapsed()<3000) pumpEvents(50);
+            EXPECT_TRUE(load->isEnabled());
+            EXPECT_TRUE(hasText(ct::i18n::tr("Canceled")));
+            EXPECT_TRUE(overlay->isVisible());
+            EXPECT_TRUE(intent.isLocked());
+        }
     }
 
     tm.applyAppearance(2); // Dark

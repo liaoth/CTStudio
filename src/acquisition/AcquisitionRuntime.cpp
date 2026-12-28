@@ -11,8 +11,7 @@
 
 namespace ct::acq {
 
-CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
-                                     RuntimeOptions &outOptions) {
+static CommandResult readHardwareRoot(const std::filesystem::path &path, QJsonObject &root) {
     QFile file(QString::fromStdWString(path.wstring()));
     if (!file.open(QIODevice::ReadOnly)) {
         return CommandResult::failed(ErrorInfo::make(
@@ -21,6 +20,9 @@ CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
                 QString::fromStdWString(path.wstring()).toStdString()));
     }
     const QByteArray data = file.readAll();
+    if (file.error()!=QFileDevice::NoError)
+        return CommandResult::failed(ErrorInfo::make(ErrorCategory::Storage,"HardwareConfig",
+            "loadHardwareConfigFile","Hardware configuration read failed."));
     file.close();
 
     QJsonParseError parseErr{};
@@ -31,7 +33,12 @@ CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
             "硬件部署配置 JSON 格式无效：" + parseErr.errorString().toStdString()));
     }
 
-    const QJsonObject root = doc.object();
+    root = doc.object();
+    return CommandResult::success();
+}
+
+static CommandResult parseHardwareRoot(const std::filesystem::path &path, const QJsonObject &root,
+                                       RuntimeOptions &outOptions) {
     if (!root.contains(QStringLiteral("formatVersion")) ||
         !root.value(QStringLiteral("formatVersion")).isDouble() ||
         root.value(QStringLiteral("formatVersion")).toInt(-1) != 1) {
@@ -350,8 +357,34 @@ CommandResult loadHardwareConfigFile(const std::filesystem::path &path,
         staged.motionOpcUa=std::move(motion);
     }
 
+    staged.flightCalibrations.clear();
+    const auto profiles=root.value(QStringLiteral("freeRunningCt"));
+    if (!profiles.isUndefined()) {
+        const auto invalid=[] { return CommandResult::rejected(ErrorInfo::make(
+            ErrorCategory::InvalidArgument,"HardwareConfig","freeRunningCt","连续扫描模式时序标定无效或重复")); };
+        if (!profiles.isArray() || profiles.toArray().size()>256) return invalid();
+        for (const auto &item:profiles.toArray()) {
+            const auto o=item.toObject();
+            FlightCalibration p{o.value("detectorSerial").toString().trimmed().toStdString(),
+                o.value("modeId").toInt(-1),o.value("rateHz").toDouble(),
+                o.value("latencyNs").toInt(-1),o.value("maxGapNs").toInt()};
+            if (o.size()!=5 || p.detectorSerial.empty() || p.modeId<0 ||
+                !(p.rateHz>=0.5 && p.rateHz<=100) || p.latencyNs<0 || p.latencyNs*p.rateHz>=1e9 ||
+                p.maxGapNs<=0 || p.maxGapNs>250000000) return invalid();
+            for (const auto &q:staged.flightCalibrations)
+                if (q.detectorSerial==p.detectorSerial && q.modeId==p.modeId && q.rateHz==p.rateHz)
+                    return invalid();
+            staged.flightCalibrations.push_back(std::move(p));
+        }
+    }
     outOptions = std::move(staged);
     return CommandResult::success();
+}
+
+CommandResult loadHardwareConfigFile(const std::filesystem::path &path, RuntimeOptions &options) {
+    QJsonObject root;
+    if (auto rc=readHardwareRoot(path,root); !rc.ok()) return rc;
+    return parseHardwareRoot(path,root,options);
 }
 
 namespace {
@@ -376,20 +409,18 @@ CommandResult updateHardwareConfigFileLocked(
     QJsonObject root;
     const QString qPath = QString::fromStdWString(path.wstring());
     if (QFile::exists(qPath)) {
-        QFile existing(qPath);
-        if (existing.open(QIODevice::ReadOnly)) {
-            QJsonParseError err{};
-            const auto doc = QJsonDocument::fromJson(existing.readAll(), &err);
-            if (err.error == QJsonParseError::NoError && doc.isObject()) {
-                root = doc.object();
-            }
-        }
+        if (auto rc=readHardwareRoot(path,root); !rc.ok()) return rc;
+        RuntimeOptions existing;
+        if (auto rc=parseHardwareRoot(path,root,existing); !rc.ok()) return rc;
+    } else {
+        root.insert(QStringLiteral("formatVersion"), 1);
     }
-    root.insert(QStringLiteral("formatVersion"), 1);
     if (!root.contains(QStringLiteral("useRealHardware"))) {
         root.insert(QStringLiteral("useRealHardware"), false);
     }
     mutator(root);
+    RuntimeOptions updated;
+    if (auto rc=parseHardwareRoot(path,root,updated); !rc.ok()) return rc;
 
     std::error_code ec;
     if (path.has_parent_path()) {
@@ -616,7 +647,7 @@ AcquisitionRuntime::AcquisitionRuntime(RuntimeOptions options) {
         (void)deviceManager_->connectSimulatedDevices();
     }
     acquisitionService_ = std::make_unique<AcquisitionService>(
-        *deviceManager_, catalog_, alarms_, options.projectRoot);
+        *deviceManager_, catalog_, alarms_, options.projectRoot, options.flightCalibrations);
     detectorDirect_ = std::make_unique<DetectorDirectSession>(
         *deviceManager_, alarms_,
         [this](PreviewImagePacket pkt) {
@@ -636,16 +667,20 @@ CommandResult AcquisitionRuntime::reconfigureD4343(const D4343AdapterOptions &op
             ErrorCategory::Busy, "D4343", "reconfigureD4343",
             "存在正在进行的采集任务，请先停止后再更改 4343HE 配置"));
     }
+    const auto previous=d4343_->options();
     const auto res = d4343_->updateOptions(options);
     if (!res.ok()) return res;
+    if (persistToHardwareConfig) {
+        const auto saveRes = saveD4343HardwareConfigFile(hardwareConfigPath_, options);
+        if (!saveRes.ok()) {
+            const auto restore=d4343_->updateOptions(previous);
+            return restore.ok()?saveRes:restore;
+        }
+    }
     catalog_.updateExpectedDetectorSerial(
         DetectorId::D4343,
         options.expectedSerial.empty() ? std::string("SIM-4343HE-001") : options.expectedSerial);
     d4343StartupAutoConnect_ = options.useRealHardware;
-    if (persistToHardwareConfig) {
-        const auto saveRes = saveD4343HardwareConfigFile(hardwareConfigPath_, options);
-        if (!saveRes.ok()) return saveRes;
-    }
     alarms_.recordAudit(deviceManager_->currentRole(), "DetectorConfig", "D4343", {},
                         deviceManager_->nextCommandId(), "reconfigure",
                         options.useRealHardware ? "Real VCP" : "Simulated", true);
@@ -662,16 +697,20 @@ CommandResult AcquisitionRuntime::reconfigureS300(const S300XComOptions &options
             ErrorCategory::Busy, "S300", "reconfigureS300",
             "存在正在进行的采集、维护或出束任务，请先停止后再更改 S300 配置"));
     }
+    const auto previous=s300_->currentOptions();
     const auto res = s300_->updateOptions(options);
     if (!res.ok()) return res;
+    if (persistToHardwareConfig) {
+        const auto saveRes = saveS300HardwareConfigFile(hardwareConfigPath_, options);
+        if (!saveRes.ok()) {
+            const auto restore=s300_->updateOptions(previous);
+            return restore.ok()?saveRes:restore;
+        }
+    }
     catalog_.updateExpectedSourceSerial(
         SourceId::S300,
         options.expectedSerial.empty() ? std::string("SIM-XRW300-001") : options.expectedSerial);
     s300StartupAutoConnect_ = options.useRealCom;
-    if (persistToHardwareConfig) {
-        const auto saveRes = saveS300HardwareConfigFile(hardwareConfigPath_, options);
-        if (!saveRes.ok()) return saveRes;
-    }
     alarms_.recordAudit(
         deviceManager_->currentRole(), "SourceConfig", "S300", {},
         deviceManager_->nextCommandId(), "reconfigure",
@@ -692,40 +731,28 @@ CommandResult AcquisitionRuntime::reconfigureMotionOpcUa(
             ErrorCategory::Busy, "MOTION", "reconfigureMotionOpcUa",
             "存在正在进行的采集或租约，请先停止后再更改运动 PLC 配置"));
     }
-    if (motion_) {
-        motion_->setPlcSafetyCallback({});
-    }
-    if (filter_) {
-        filter_->attachMotionController(nullptr);
-    }
-    if (safety_) {
-        safety_->attachMotionPlcMonitor({});
-    }
-    const auto res = motion_->reconfigureOpcUa(options);
-    if (!res.ok()) {
-        // Restore prior callbacks if reconfigure failed
-        const auto existing = motion_->currentOpcUaOptions();
-        if (existing.has_value()) {
-            auto *motionRaw = motion_.get();
-            auto *safetyRaw = safety_.get();
-            safety_->attachMotionPlcMonitor([motionRaw]() { return motionRaw->snapshot(); });
-            motion_->setPlcSafetyCallback([safetyRaw](const MotionSnapshot &s) { safetyRaw->onPlcMotionUpdate(s); });
-            filter_->attachMotionController(motion_.get(), existing->tgSpeedLimitDegPerSecond);
+    const auto previous=motion_->currentOpcUaOptions();
+    motion_->setPlcSafetyCallback({});
+    filter_->attachMotionController(nullptr);
+    safety_->attachMotionPlcMonitor({});
+    auto result=motion_->reconfigureOpcUa(options);
+    if (result.ok() && persistToHardwareConfig) {
+        result=saveMotionHardwareConfigFile(hardwareConfigPath_,options);
+        if (!result.ok()) {
+            const auto restore=motion_->reconfigureOpcUa(previous);
+            if (!restore.ok()) result=restore;
         }
-        return res;
     }
-    motionStartupAutoConnect_ = options.has_value();
-    if (options.has_value()) {
-        auto *motionRaw = motion_.get();
-        auto *safetyRaw = safety_.get();
+    const auto active=motion_->currentOpcUaOptions();
+    if (active) {
+        auto *motionRaw=motion_.get();
+        auto *safetyRaw=safety_.get();
         safety_->attachMotionPlcMonitor([motionRaw]() { return motionRaw->snapshot(); });
         motion_->setPlcSafetyCallback([safetyRaw](const MotionSnapshot &s) { safetyRaw->onPlcMotionUpdate(s); });
-        filter_->attachMotionController(motion_.get(), options->tgSpeedLimitDegPerSecond);
+        filter_->attachMotionController(motion_.get(),active->tgSpeedLimitDegPerSecond);
     }
-    if (persistToHardwareConfig) {
-        const auto saveRes = saveMotionHardwareConfigFile(hardwareConfigPath_, options);
-        if (!saveRes.ok()) return saveRes;
-    }
+    if (!result.ok()) return result;
+    motionStartupAutoConnect_=active.has_value();
     alarms_.recordAudit(deviceManager_->currentRole(), "MotionConfig", "MOTION", {},
                         deviceManager_->nextCommandId(), "reconfigure",
                         options.has_value() ? ("Real OPC-UA (" + options->endpointUrl + ")") : "Simulated",

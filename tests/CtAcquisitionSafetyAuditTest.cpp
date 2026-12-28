@@ -1,4 +1,5 @@
 #include "CtAcquisitionTestHarness.h"
+#include "ui/viewport/IImageViewportRenderer.h"
 
 namespace {
 using namespace ct::acq;
@@ -42,6 +43,9 @@ TEST(CtAcquisition, Pr10Review_P0_1_F12EmergencyStopDoesNotBlockOnDetectorStopAn
     });
     env.rt->s300().setXRayOffHookForTest([&]() {
         xrayOffCalls.fetch_add(1, std::memory_order_acq_rel);
+        // beginXRayOff calls this hook before posting the command to the STA.
+        // Exercise the interval between request entry and feedback explicitly.
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
     });
     env.rt->motionAdapter().setStopAllHookForTest([&]() {
         motionStopCalls.fetch_add(1, std::memory_order_acq_rel);
@@ -61,7 +65,9 @@ TEST(CtAcquisition, Pr10Review_P0_1_F12EmergencyStopDoesNotBlockOnDetectorStopAn
     ASSERT_EQ(detEnteredFut.wait_for(std::chrono::seconds(3)), std::future_status::ready);
     const auto deadline = SteadyClock::now() + std::chrono::seconds(3);
     while ((xrayOffCalls.load(std::memory_order_acquire) == 0 ||
-            motionStopCalls.load(std::memory_order_acquire) == 0) &&
+            motionStopCalls.load(std::memory_order_acquire) == 0 ||
+            !env.rt->s300().snapshot().confirmedXRayOff() ||
+            !env.rt->motionAdapter().snapshot().allAxesStopped()) &&
            SteadyClock::now() < deadline) {
         QApplication::processEvents();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -3084,6 +3090,10 @@ TEST(CtAcquisition, Pr10ReviewR13_P2_S600DisconnectOrderAndDelayedAsyncScopeSafe
 } // namespace
 
 int main(int argc, char **argv) {
+    // Shutdown tests create real document viewports. Use the same pre-Qt
+    // configuration as CTStudio, including explicit software rendering.
+    QGuiApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
+    ct::ui::ViewportRenderSettings::configureApplicationOpenGL(argc, argv);
     QApplication app(argc, argv);
     QStandardPaths::setTestModeEnabled(true);
     const QString logDir = QDir::tempPath() +

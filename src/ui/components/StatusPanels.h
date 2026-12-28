@@ -215,6 +215,7 @@ private:
 };
 
 // Right Dock: DR / CT 4-Workflow Scan Recipe & Execution Control
+class AreaCtFields;
 class ScanRecipePanel final : public QWidget {
     Q_OBJECT
 public:
@@ -222,6 +223,7 @@ public:
                              QWidget *parent = nullptr);
     void refreshFromRuntime();
     void detachRuntime() { runtime_ = nullptr; }
+    void rememberPreview(const acq::PreviewImagePacket &packet);
     acq::ScanRecipe buildRecipeFromUi(bool live = false) const;
     void setExposureParameters(const acq::aeos::Profile &,const acq::aeos::Candidate &);
 
@@ -231,7 +233,10 @@ private:
     acq::AcquisitionRuntime *runtime_ = nullptr;
     QLabel *led_ = nullptr;
     QLabel *stateBadge_ = nullptr;
-    QComboBox *kindCombo_ = nullptr;
+    AreaCtFields *areaFields_ = nullptr;
+    bool freeRunningSelected() const;
+    QComboBox *kindCombo_ = nullptr, *syncCombo_ = nullptr;
+    QLabel *flightInfo_ = nullptr;
     QDoubleSpinBox *kvSpin_ = nullptr;
     QDoubleSpinBox *uaSpin_ = nullptr;
     QSpinBox *countSpin_ = nullptr;

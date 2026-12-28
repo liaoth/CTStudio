@@ -51,7 +51,9 @@ public:
     AcquisitionService(DeviceManager &devices,
                        CalibrationCatalog &catalog,
                        AlarmAuditService &alarms,
-                       std::filesystem::path defaultProjectRoot);
+                       std::filesystem::path defaultProjectRoot,
+                       std::vector<FlightCalibration> profiles = {});
+    void configureFreeRunning(ScanRecipe &) const;
     ~AcquisitionService();
 
     PreFlightReport validateRecipe(const ScanRecipe &recipe,
@@ -63,6 +65,8 @@ public:
     std::optional<ScanRecipe> defaultApprovedRecipe(PairId pair, ScanKind kind) const;
     CommandResult approveRecipe(const ScanRecipe &recipe, ScanRecipe *outApproved = nullptr);
     bool isApprovedRecipeExactMatch(const ScanRecipe &candidate) const;
+    // Derive the exposure policy for a new editable recipe. Never rewrite a saved recipe.
+    bool stepBeamHoldAvailable(const ScanRecipe &) const;
     bool isApprovedCatalogAvailable() const;
     std::string approvedCatalogError() const;
     void setApprovedCatalogWriteFailureForTest(bool fail);

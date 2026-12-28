@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AcquisitionDatabase.h"
+#include "AreaTrajectory.h"
 #include "AcquisitionService.h"
 #include "AutoExposureSession.h"
 #include "ImageSaveService.h"
@@ -28,6 +29,11 @@
 #include <thread>
 
 namespace ct::acq {
+
+inline bool requiresMotion(const ScanRecipe &r) {
+    return (r.kind != ScanKind::AreaDR && r.kind != ScanKind::AreaPreview) ||
+           (r.prePositioning.enabled && !r.prePositioning.axisTargets.empty());
+}
 
 inline std::uint64_t calcPlannedSamples(const ScanRecipe &r) {
     switch (r.kind) {
@@ -60,8 +66,6 @@ inline std::uint64_t calcPlannedSamples(const ScanRecipe &r) {
     }
     return 1;
 }
-
-ErrorInfo applyAreaRecipeRoi(ImageFrame &frame, const AreaScanRoi &roi);
 
 struct ArchiveResult {
     std::mutex mutex;
@@ -233,6 +237,10 @@ struct QueuedStore {
 
 
 inline ErrorInfo validateScanPatternSupport(const ScanRecipe &r) {
+    if (r.freeRunningTiming && (r.kind != ScanKind::AreaContinuousCT ||
+        r.trigger != TriggerMode::FreeRunning || r.prePositioning.enabled))
+        return ErrorInfo::make(ErrorCategory::InvalidArgument,"D4343","freeRunningTiming",
+                               "Free-running timing requires continuous area CT without pre-positioning");
     switch (r.scanPattern) {
     case CtScanPattern::StandardCircular:
         return ErrorInfo::none();
@@ -248,9 +256,14 @@ inline ErrorInfo validateScanPatternSupport(const ScanRecipe &r) {
                 "自定义角度表模式（CustomAngles）要求 explicitAnglesDeg 不能为空");
         }
         return ErrorInfo::none();
+    case CtScanPattern::TxOffset:
+    case CtScanPattern::Helical:
+        if ((r.kind == ScanKind::AreaStepCT || r.freeRunningTiming) && !r.prePositioning.enabled)
+            return ErrorInfo::none();
+        return ErrorInfo::make(ErrorCategory::CapabilityUnsupported,"MOTION","AreaTrajectory",
+            "TX and helical trajectories require step CT or free-running CT without pre-positioning.");
     case CtScanPattern::OffsetDetector:
     case CtScanPattern::MultiSegment:
-    case CtScanPattern::Helical:
     case CtScanPattern::MultiExposure:
         return ErrorInfo::make(
             ErrorCategory::CapabilityUnsupported, "AcquisitionService", "validateRecipe",
@@ -272,6 +285,7 @@ struct AcquisitionService::Impl {
     std::condition_variable pauseCv;
 
     PreviewWriter writer;
+    std::vector<FlightCalibration> flightCalibrations;
     std::filesystem::path defaultRoot;
     std::uint64_t projectRootEpoch = 0;
     std::uint64_t runSeq = 0;
@@ -379,6 +393,14 @@ struct AcquisitionService::Impl {
                                   const DeviceLease &lease, IXRaySource *src,
                                   IDetector *det, IMotionController *mot,
                                   QueuedStore &store, RunCounts &counts);
+    ErrorInfo runFreeRunningCt(const ScanRecipe &, const std::string &, const DeviceLease &,
+                               IXRaySource *, IDetector *, IMotionController *, QueuedStore &, RunCounts &);
+    static ErrorInfo readAreaFrame(IDetector *, int, std::uint64_t, std::chrono::milliseconds,
+                                   std::optional<ImageFrame> &);
+    static ErrorInfo prepareAreaDetector(const ScanRecipe &, IDetector *, const CommandRequest &,
+                                               DetectorConfigureParams &);
+    ErrorInfo persistAreaProjection(const ScanRecipe &, const std::string &, ImageFrame &,
+                                          const SourceSnapshot &, QueuedStore &, RunCounts &);
     ErrorInfo runLineCt(const ScanRecipe &r, const std::string &runId,
                         const DeviceLease &lease, IXRaySource *src,
                         IDetector *det, IMotionController *mot,

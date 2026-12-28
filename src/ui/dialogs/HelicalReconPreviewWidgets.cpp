@@ -2,6 +2,7 @@
 
 #include "i18n/TranslatorLoader.h"
 #include "ui/theme/IconManager.h"
+#include "ui/theme/ThemeManager.h"
 
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -210,7 +211,9 @@ void OrthogonalRoiCanvas::setPreviewZMm(double zMm) {
 }
 
 QRectF OrthogonalRoiCanvas::imageTargetRect() const {
-    const QRectF avail = QRectF(rect()).adjusted(46.0, 36.0, -12.0, -24.0);
+    const int line = fontMetrics().height() + 2;
+    const int guide = hasValidZGuides_ ? line : 0;
+    const QRectF avail = QRectF(rect()).adjusted(46, 2*line + guide + 10, -12, -line - guide - 6);
     if (avail.width() <= 10.0 || avail.height() <= 10.0) return {};
     if (image_.isNull()) return avail;
     const QSizeF fitted = QSizeF(image_.size()).scaled(avail.size(), Qt::KeepAspectRatio);
@@ -291,13 +294,15 @@ void OrthogonalRoiCanvas::paintEvent(QPaintEvent *) {
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
-    const bool dark = IconManager::instance().isDark();
-    const QColor bgColor = dark ? QColor(20, 22, 26) : QColor(238, 240, 244);
-    const QColor frameColor = palette().color(QPalette::Mid);
-    const QColor textColor = dark ? QColor(225, 230, 238) : QColor(32, 36, 44);
-    const QColor mutedColor = dark ? QColor(145, 152, 165) : QColor(95, 102, 114);
-    const QColor roiColor = QColor(0, 212, 170);
-    const QColor zLineColor = QColor(255, 184, 56);
+    const auto &ink = theme::visualPalette().overlay;
+    const auto tokens = theme::tokens();
+    const auto bgColor = tokens.background;
+    const auto frameColor = tokens.border;
+    const auto textColor = tokens.text;
+    const auto mutedColor = tokens.secondaryText;
+    const auto roiColor = ink.crosshairDefault;
+    const auto zLineColor = ink.measureSelected;
+    const int line = fontMetrics().height() + 2;
 
     p.fillRect(rect(), bgColor);
     p.setPen(frameColor);
@@ -317,7 +322,8 @@ void OrthogonalRoiCanvas::paintEvent(QPaintEvent *) {
     titleFont.setBold(true);
     p.setFont(titleFont);
     p.setPen(textColor);
-    p.drawText(QRect(10, 4, width() - 20, 20), Qt::AlignLeft | Qt::AlignVCenter, title);
+    const QRect header(10, 4, width() - 20, line);
+    p.drawText(header, Qt::AlignLeft | Qt::AlignVCenter, p.fontMetrics().elidedText(title, Qt::ElideRight, header.width()));
 
     const QRectF imgR = imageTargetRect();
     if (!hasScout()) {
@@ -335,7 +341,7 @@ void OrthogonalRoiCanvas::paintEvent(QPaintEvent *) {
     // Rotation axis centerline (u = 0)
     const QPointF axisTop = mmToWidget(0.0, dataZMaxMm_);
     const QPointF axisBot = mmToWidget(0.0, dataZMinMm_);
-    p.setPen(QPen(QColor(120, 175, 255, 130), 1.0, Qt::DotLine));
+    p.setPen(QPen(ink.caliperStroke, 1.0, Qt::DotLine));
     p.drawLine(axisTop, axisBot);
 
     // Z ruler ticks on left margin
@@ -347,21 +353,22 @@ void OrthogonalRoiCanvas::paintEvent(QPaintEvent *) {
         p.drawLine(QPointF(imgR.left() - 4.0, pt.y()), QPointF(imgR.left(), pt.y()));
         const double lblY = std::max(28.0, pt.y() - 8.0);
         p.drawText(QRectF(2.0, lblY, 40.0, 16.0), Qt::AlignRight | Qt::AlignVCenter,
-                   QString::number(zVal, 'f', 0));
+                   QString::number(zVal, 'f', dataZMaxMm_ - dataZMinMm_ < 4.0 ? 1 : 0));
     }
 
     // Horizontal U ruler labels on bottom
+    const double axisY = imgR.bottom() + 4 + (hasValidZGuides_ ? line : 0);
     const QString uAxisLabel = (axis_ == AxisKind::Front0DegYZ) ? QStringLiteral("Y (mm)") : QStringLiteral("X (mm)");
-    p.drawText(QRectF(imgR.left(), imgR.bottom() + 4.0, 60.0, 16.0), Qt::AlignLeft | Qt::AlignVCenter,
+    p.drawText(QRectF(imgR.left(), axisY, 60.0, line), Qt::AlignLeft | Qt::AlignVCenter,
                QString::number(dataUMinMm_, 'f', 0));
-    p.drawText(QRectF(imgR.center().x() - 35.0, imgR.bottom() + 4.0, 70.0, 16.0), Qt::AlignCenter, uAxisLabel);
-    p.drawText(QRectF(imgR.right() - 60.0, imgR.bottom() + 4.0, 60.0, 16.0), Qt::AlignRight | Qt::AlignVCenter,
+    p.drawText(QRectF(imgR.center().x() - 35.0, axisY, 70.0, line), Qt::AlignCenter, uAxisLabel);
+    p.drawText(QRectF(imgR.right() - 60.0, axisY, 60.0, line), Qt::AlignRight | Qt::AlignVCenter,
                QString::number(dataUMaxMm_, 'f', 0));
 
     // Helical PI-complete valid Z zone boundary guides
     if (hasValidZGuides_) {
-        const QColor piColor = dark ? QColor(125, 200, 255, 210) : QColor(20, 100, 205, 220);
-        const QColor piBg = dark ? QColor(15, 23, 42, 180) : QColor(248, 250, 252, 205);
+        const auto piColor = ink.caliperStroke;
+        const auto piBg = ink.hudBg;
         p.setPen(QPen(piColor, 1.0, Qt::DashDotLine));
         const QPointF tL = mmToWidget(dataUMinMm_, validZMaxMm_);
         const QPointF tR = mmToWidget(dataUMaxMm_, validZMaxMm_);
@@ -370,15 +377,16 @@ void OrthogonalRoiCanvas::paintEvent(QPaintEvent *) {
         p.drawLine(tL, tR);
         p.drawLine(bL, bR);
         const auto drawPiBadge = [&](const QPointF &anchorR, double yOff, const QString &txt) {
-            const QRectF br(anchorR.x() - 62.0, anchorR.y() + yOff, 58.0, 14.0);
+            const int labelWidth = p.fontMetrics().horizontalAdvance(txt) + 8;
+            const QRectF br(anchorR.x() - labelWidth, anchorR.y() + yOff, labelWidth, line);
             p.setPen(Qt::NoPen);
             p.setBrush(piBg);
             p.drawRoundedRect(br, 3.0, 3.0);
             p.setBrush(Qt::NoBrush);
-            p.setPen(piColor);
+            p.setPen(ink.measureDefault);
             p.drawText(br.adjusted(2.0, 0.0, -3.0, 0.0), Qt::AlignRight | Qt::AlignVCenter, txt);
         };
-        drawPiBadge(tR, -16.0, QStringLiteral("PI +%1").arg(validZMaxMm_, 0, 'f', 0));
+        drawPiBadge(tR, -line, QStringLiteral("PI %1").arg(validZMaxMm_, 0, 'f', 0));
         drawPiBadge(bR, 2.0, QStringLiteral("PI %1").arg(validZMinMm_, 0, 'f', 0));
     }
 
@@ -393,7 +401,9 @@ void OrthogonalRoiCanvas::paintEvent(QPaintEvent *) {
 
     // ROI box overlay (VG-style crisp emerald rectangle + 8 handles)
     const QRectF rr = roiWidgetRect().intersected(imgR);
-    p.fillRect(rr, QColor(0, 212, 170, 28));
+    auto fill = roiColor;
+    fill.setAlpha(28);
+    p.fillRect(rr, fill);
     p.setPen(QPen(roiColor, 2.0));
     p.drawRect(rr);
 
@@ -408,7 +418,7 @@ void OrthogonalRoiCanvas::paintEvent(QPaintEvent *) {
         p.drawRect(QRectF(h.x() - 3.5, h.y() - 3.5, 7.0, 7.0));
     }
 
-    // Compact live ROI readout pill in top-right
+    // Keep live coordinates separate from the view title at narrow splitter widths.
     const QString axisChar = (axis_ == AxisKind::Front0DegYZ) ? QStringLiteral("Y") : QStringLiteral("X");
     const QString readout = QStringLiteral("%1:[%2,%3]  Z:[%4,%5] mm")
                                 .arg(axisChar)
@@ -416,8 +426,14 @@ void OrthogonalRoiCanvas::paintEvent(QPaintEvent *) {
                                 .arg(roiUMaxMm_, 0, 'f', 1)
                                 .arg(roiZMinMm_, 0, 'f', 1)
                                 .arg(roiZMaxMm_, 0, 'f', 1);
-    p.setPen(roiColor);
-    p.drawText(QRect(10, 4, width() - 18, 20), Qt::AlignRight | Qt::AlignVCenter, readout);
+    p.setPen(tokens.ready);
+    if (p.fontMetrics().horizontalAdvance(readout) > header.width()) {
+        auto compact = font();
+        compact.setPointSize(theme::tokens().secondaryPoint);
+        p.setFont(compact);
+    }
+    p.drawText(header.translated(0, line), Qt::AlignLeft | Qt::AlignVCenter,
+               p.fontMetrics().elidedText(readout, Qt::ElideRight, header.width()));
 }
 
 void OrthogonalRoiCanvas::mousePressEvent(QMouseEvent *event) {

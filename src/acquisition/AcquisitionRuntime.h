@@ -45,6 +45,7 @@ struct RuntimeOptions {
     D4343AdapterOptions d4343Options;
     std::optional<OpcUaMotionOptions> motionOpcUa;
 
+    std::vector<FlightCalibration> flightCalibrations;
     PluginPolicyOptions plugins;
 
     std::filesystem::path authStorePath;

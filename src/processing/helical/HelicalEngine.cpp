@@ -456,6 +456,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
         int curBufIdx = 0;
 
         while (!failed.load() && !(cancelFlag && cancelFlag->load())) {
+            if (exportOpts.slabGate.requested()) break;
             const int s = nextSlab.fetch_add(1);
             if (s >= numSlabs) break;
 
@@ -719,12 +720,18 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
         joinPendingWrite();
     };
 
-    std::vector<std::thread> workers;
-    workers.reserve(static_cast<std::size_t>(numWorkers));
-    for (int w = 0; w < numWorkers; ++w) workers.emplace_back(workerLoop, w);
-    for (auto &th : workers) th.join();
-    clearProjectionMemoryCache();
-
+    // Drain all writers and destroy GPU sessions before releasing the lease.
+    do {
+        std::vector<std::thread> workers;
+        workers.reserve(static_cast<std::size_t>(numWorkers));
+        for (int w = 0; w < numWorkers; ++w) workers.emplace_back(workerLoop, w);
+        for (auto &th : workers) th.join();
+        clearProjectionMemoryCache();
+        if (failed.load() || nextSlab.load() >= numSlabs || (cancelFlag && cancelFlag->load())) break;
+        if (exportOpts.slabGate.resume()) continue;
+        if (!(cancelFlag && cancelFlag->load())) setError(QStringLiteral("Compute lock unavailable"));
+        break;
+    } while (!(cancelFlag && cancelFlag->load()));
     res.slicesWritten = writtenSlices.load();
     res.slicesSkipped = skippedSlices.load();
     res.elapsedSec = static_cast<double>(totalTimer.elapsed()) * 0.001;

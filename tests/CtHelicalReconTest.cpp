@@ -15,6 +15,7 @@
 #include <QTemporaryDir>
 
 #include <gtest/gtest.h>
+#include "SlabGateChecks.h"
 
 #include <chrono>
 #include <cmath>
@@ -541,6 +542,9 @@ TEST(HelicalReconTest, BatchResumeRejectsParameterMismatchAndCorruptSlices) {
     ASSERT_TRUE(first.ok) << first.errorText.toStdString();
     EXPECT_EQ(first.slicesWritten, 4);
     EXPECT_EQ(first.slicesSkipped, 0);
+    ct_test::verifySlabGate(expOpts,[&](const auto &options,auto *cancel) {
+        return reconstructVolumeBatch(info,params,roi,air,options,HardwareProfile::CpuOnly,ov,cancel);
+    });
 
     const QString metaPath = QDir(expOpts.outputDir).filePath(QStringLiteral("recon_metadata.json"));
     QFile mf(metaPath);

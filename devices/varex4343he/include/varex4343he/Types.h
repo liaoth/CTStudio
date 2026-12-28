@@ -98,6 +98,8 @@ struct Frame {
     PixelFormat pixelFormat = PixelFormat::Mono16LittleEndian;
     TimestampSource timestampSource = TimestampSource::HostReceipt;
     bool recordingOverflowAfter = false; // Last contiguous frame before receive overflow.
+    // Stamped by backend frame construction, before queueing or consumer delays.
+    std::chrono::steady_clock::time_point receivedMonotonic = std::chrono::steady_clock::now();
 };
 struct CalibrationOptions {
     CalibrationKind kind = CalibrationKind::Offset;

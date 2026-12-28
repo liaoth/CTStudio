@@ -1,53 +1,28 @@
 #pragma once
 
 #include <QWidget>
-
 #include <memory>
 
-class QBoxLayout;
-class QFrame;
-class QHBoxLayout;
 class QLabel;
 class QPushButton;
-class QScrollArea;
-class QToolButton;
-class QVBoxLayout;
-
-namespace workbench {
-class WorkbenchShell;
-}
+class QHBoxLayout;
+namespace workbench { class WorkbenchShell; }
+namespace ct::ui { class ProjectionDiagram; }
 
 namespace ct {
-
-// Responsive empty-workspace welcome guide mounted inside WorkbenchShell when
-// no image documents are open.
 class EmptyWorkspaceGuideWidget final : public QWidget {
 public:
-    EmptyWorkspaceGuideWidget(workbench::WorkbenchShell &shell,
-                              std::weak_ptr<bool> weakAlive,
-                              QWidget *parent = nullptr);
-
+    EmptyWorkspaceGuideWidget(workbench::WorkbenchShell &,std::weak_ptr<bool>,QWidget *parent=nullptr);
+    void setIntroduction(const QString &title,const QString &hint,bool reconstruction=false);
+    QPushButton *addShortcut(const QString &text,const QString &icon,const QString &name);
 protected:
     void resizeEvent(QResizeEvent *event) override;
     bool event(QEvent *ev) override;
-    bool eventFilter(QObject *watched, QEvent *ev) override;
-
 private:
     void updateResponsiveLayout();
-
-    QScrollArea *scroll_ = nullptr;
-    QVBoxLayout *outerLay_ = nullptr;
-    QHBoxLayout *centerRow_ = nullptr;
-    QFrame *box_ = nullptr;
-    QVBoxLayout *boxLay_ = nullptr;
-    QToolButton *heroIcon_ = nullptr;
-    QLabel *guideTitle_ = nullptr;
-    QLabel *guideHint_ = nullptr;
-    QBoxLayout *btnLayout_ = nullptr;
-    QPushButton *openBtn_ = nullptr;
-    QPushButton *rawBtn_ = nullptr;
-    QPushButton *demoBtn_ = nullptr;
-    bool updating_ = false;
+    QLabel *title_=nullptr,*hint_=nullptr;
+    ui::ProjectionDiagram *diagram_=nullptr;
+    QHBoxLayout *tasks_=nullptr,*images_=nullptr;
+    bool updating_=false;
 };
-
 } // namespace ct

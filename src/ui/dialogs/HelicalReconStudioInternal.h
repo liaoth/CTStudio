@@ -1,6 +1,7 @@
 #pragma once
 
 #include "processing/recon/ReconBatchQueue.h"
+#include "processing/recon/ReconComputeLease.h"
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconTypes.h"
 #include "ui/dialogs/BatchStudio.h"
@@ -44,6 +45,9 @@ protected:
 
 private:
     // Parameter tabs & synchronization (HelicalReconStudioParams.cpp + ReconStudioCbctParams.cpp + ReconStudioArtifactsTab.cpp)
+    using ComputeRequest = std::function<bool(recon::ReconComputeLease &, QString &, recon::ReconExportOptions *)>;
+    ComputeRequest offlineRequest();
+    bool finishIfCanceled();
     void buildParameterTabs();
     QWidget *buildModalityBar();
     void buildCbctGeometrySection(QFormLayout *fGeom);
@@ -120,7 +124,6 @@ private:
     QLabel *statusBadge_ = nullptr;
     QComboBox *modalityCombo_ = nullptr;
     QComboBox *backendCombo_ = nullptr;
-    QLabel *modalityNoticeLabel_ = nullptr;
     QTabWidget *paramTabs_ = nullptr;
 
     // Tab 1: Data & Geometry
@@ -267,6 +270,9 @@ private:
     QLabel *hwScheduleSummaryLabel_ = nullptr;
 
     // Center workspace
+    QPushButton *browseInput_=nullptr;
+    QWidget *scoutControls_=nullptr;
+    QWidget *emptyScouts_=nullptr;
     QTabWidget *viewTabs_ = nullptr;
     QComboBox *scoutOverlayCombo_ = nullptr;
     OrthogonalRoiCanvas *front0Canvas_ = nullptr;

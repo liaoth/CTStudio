@@ -89,9 +89,7 @@ void SettingsDialog::buildRbacPage() {
     rbacPageIndex_ = nav_->count();
     auto *rbacPage = addSettingsPage(
         QCoreApplication::translate("CtStudio", "Users & Permissions"),
-        QCoreApplication::translate(
-            "CtStudio",
-            "Manage accounts, 3-role RBAC policies (Operator / Engineer / Admin), and audit log exports."),
+        ct::i18n::tr("Manage engineer and administrator accounts and export audit logs."),
         QStringLiteral("shield"));
 
     CardBuilder sessionCard(rbacPage, ct::i18n::tr("Current Session"), this);
@@ -99,7 +97,7 @@ void SettingsDialog::buildRbacPage() {
     auto *sessionWrapLay = new QVBoxLayout(sessionWrap);
     sessionWrapLay->setContentsMargins(0, 0, 0, 0);
     sessionWrapLay->setSpacing(6);
-    rbacSessionLabel_ = noteLabel(ct::i18n::tr("Current account: operator · Operator"), sessionWrap);
+    rbacSessionLabel_ = noteLabel(ct::i18n::tr("Require sign-in"), sessionWrap);
     auto *sessionBtns = new QWidget(sessionWrap);
     auto *sessionBtnLayout = new QHBoxLayout(sessionBtns);
     sessionBtnLayout->setContentsMargins(0, 0, 0, 0);
@@ -177,16 +175,13 @@ void SettingsDialog::buildRbacPage() {
 
     rbacStartupRoleCombo_ = new QComboBox(this);
     rbacStartupRoleCombo_->setObjectName(QStringLiteral("RbacStartupRoleCombo"));
-    rbacStartupRoleCombo_->addItem(QCoreApplication::translate("CtStudio", "Operator"), 0);
+    rbacStartupRoleCombo_->addItem(ct::i18n::tr("Require sign-in"), 0);
     rbacStartupRoleCombo_->addItem(QCoreApplication::translate("CtStudio", "Engineer"), 1);
     rbacStartupRoleCombo_->addItem(QCoreApplication::translate("CtStudio", "Admin"), 2);
-    rbacStartupRoleCombo_->setToolTip(QCoreApplication::translate(
-        "CtStudio",
-        "Default login role automatically applied on next CTStudio startup (only Engineer/Admin can modify; manual lock and idle timeout remain active)"));
+    rbacStartupRoleCombo_->setToolTip(ct::i18n::tr("Only administrators can change startup sign-in. Manual and idle locks still apply."));
     policyCard.addRow(
         QCoreApplication::translate("CtStudio", "Startup Default Login Role"),
-        QCoreApplication::translate(
-            "CtStudio", "Select the initial role entered automatically when opening CTStudio"),
+        ct::i18n::tr("Require sign-in or select the account role for automatic sign-in."),
         rbacStartupRoleCombo_);
 
     CardBuilder usersCard(rbacPage, ct::i18n::tr("User Directory & Audit Management"), this);
@@ -246,8 +241,6 @@ void SettingsDialog::buildRbacPage() {
         auto *idEdit = new QLineEdit(&dlg);
         auto *nameEdit = new QLineEdit(&dlg);
         auto *roleBox = new QComboBox(&dlg);
-        roleBox->addItem(ct::i18n::tr("Operator (Standard)"),
-                         static_cast<int>(acq::UserRole::Operator));
         roleBox->addItem(ct::i18n::tr("Engineer (Maintenance)"),
                          static_cast<int>(acq::UserRole::MaintenanceEngineer));
         roleBox->addItem(ct::i18n::tr("Admin (Administrator)"), static_cast<int>(acq::UserRole::Admin));
@@ -279,16 +272,14 @@ void SettingsDialog::buildRbacPage() {
         if (!runtime_) return;
         const QString uid = selectedUserId();
         if (uid.isEmpty()) return;
-        const QStringList choices{ct::i18n::tr("Operator"), ct::i18n::tr("Engineer"),
+        const QStringList choices{ct::i18n::tr("Engineer"),
                                   ct::i18n::tr("Admin")};
         bool ok = false;
         const QString chosen = QInputDialog::getItem(
             this, ct::i18n::tr("Change Account Role"), ct::i18n::tr("Select a new role for %1:").arg(uid),
             choices, 0, false, &ok);
         if (!ok) return;
-        acq::UserRole r = acq::UserRole::Operator;
-        if (chosen == ct::i18n::tr("Engineer")) r = acq::UserRole::MaintenanceEngineer;
-        else if (chosen == ct::i18n::tr("Admin")) r = acq::UserRole::Admin;
+        const auto r = chosen == ct::i18n::tr("Admin") ? acq::UserRole::Admin : acq::UserRole::MaintenanceEngineer;
         std::string err;
         if (!runtime_->auth().setUserRole(uid.toStdString(), r, &err)) {
             QMessageBox::warning(this, ct::i18n::tr("Failed to Change Role"), QString::fromStdString(err));
@@ -586,8 +577,8 @@ void SettingsDialog::refreshRbacPage() {
     };
     rbacSessionLabel_->setText(
         ct::i18n::tr("Account: %1 · Role: %2 · Status: %3")
-            .arg(QString::fromStdString(auth.currentUserId()), roleLabel(role),
-                 locked ? ct::i18n::tr("Locked (restricted to Operator)")
+            .arg(QString::fromStdString(auth.currentUserId()), locked ? QStringLiteral("—") : roleLabel(role),
+                 locked ? ct::i18n::tr("Locked")
                         : (auth.mustChangePassword() ? ct::i18n::tr("Active (password change recommended)")
                                                      : ct::i18n::tr("Authenticated"))));
     rbacSwitchBtn_->setEnabled(true);

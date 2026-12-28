@@ -45,8 +45,15 @@ public:
         const auto now = std::chrono::steady_clock::now();
         if (now < nextFrame_) return {};
         if (acquisition_.trigger != Trigger::FreeRunning) --triggers_;
-        nextFrame_ = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        // A free-running panel keeps its own cadence. Poll jitter must not
+        // accumulate as clock drift or produce a burst after a long pause.
+        const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             std::chrono::duration<double>(1.0 / acquisition_.frameRate));
+        if (acquisition_.trigger == Trigger::FreeRunning && period.count() > 0) {
+            nextFrame_ += period * (1 + (now - nextFrame_) / period);
+        } else {
+            nextFrame_ = now + period;
+        }
         const int width = acquisition_.mode == 0 ? 64 : 32;
         const int height = acquisition_.mode == 0 ? 48 : 24;
         auto pixels = std::make_shared<std::vector<std::uint16_t>>(width * height);

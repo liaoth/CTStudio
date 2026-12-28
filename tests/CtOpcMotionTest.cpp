@@ -3,6 +3,7 @@
 #endif
 #include "CtModules.h"
 #include "acquisition/AcquisitionRuntime.h"
+#include "acquisition/ContinuousLeadIn.h"
 #include "ui/components/PlcStatusStrip.h"
 #include "ui/components/SafetyStatusBanner.h"
 #include "ui/components/StatusPanels.h"
@@ -72,6 +73,8 @@ public:
     std::vector<std::string> writes;
     std::vector<std::string> highWrites;
     std::mutex mutex;std::thread thread;std::atomic<bool> running{false};
+    std::atomic<bool> loseFollower{false};
+    std::atomic<double> followerBias{0};
     bool freeze=false;bool coupled=false;double offset=-20;
     std::atomic<int> pauseMs{0};
     SteadyClock::time_point previousTick=SteadyClock::now();
@@ -210,7 +213,7 @@ public:
         const bool gear=boolean("MAIN.GearStart");
         if(gear && !coupled) offset=axes.at(6).current-axes.at(5).current;
         coupled=gear;
-        set("MAIN.amc_Pc_GearAxisControl.AX_GearIn.InGear",gear);set(".Z2_Axis.Status.Coupled",gear);
+        set("MAIN.amc_Pc_GearAxisControl.AX_GearIn.InGear",gear);set(".Z2_Axis.Status.Coupled",gear && !loseFollower.load());
         set("MAIN.amc_Pc_GearAxisControl.AX_GearOut.Done",!gear);
         if(boolean("MAIN.RestError")) for(const auto &b:plcAxisBindings()) {set(prefix(b.arrayIndex)+"ERROR",false);set("."+std::string(b.plcAxis)+"_Axis.Status.Error",false);if(b.id!=AxisId::TG) set("."+std::string(b.plcAxis)+"_Axis.NcToPlc.ErrorCode",UA_UInt32(0));}
         for(const auto &b:plcAxisBindings()) {
@@ -244,7 +247,7 @@ public:
                 const double step=m.speed*seconds;const double delta=m.target-m.current;
                 if(std::abs(delta)<=step) {m.current=m.target;m.moving=false;} else m.current+=std::copysign(step,delta);
             }
-            if(b.id==AxisId::DZ && gear) {m.current=axes.at(5).current+offset;m.moving=axes.at(5).moving;}
+            if(b.id==AxisId::DZ && gear) {m.current=axes.at(5).current+offset+followerBias.load();m.moving=axes.at(5).moving;}
             set(prefix(b.arrayIndex)+"CurrentPos",m.current);set(prefix(b.arrayIndex)+"Static",!m.moving);
             set(a+"NcToPlc.ActPos",m.current);set(a+"NcToPlc.ActVelo",m.moving?m.speed:0.0);set(a+"NcToPlc.SetVelo",m.moving?m.speed:0.0);set(a+"NcToPlc.TargetPos",m.target);
             set(a+"Status.Moving",m.moving);set(a+"Status.NotMoving",!m.moving);set(a+"Status.StandStill",!m.moving);set(a+"Status.InTargetPosition",!m.moving);
@@ -266,6 +269,183 @@ bool eventually(const std::function<bool()> &predicate,int timeout=1800) {
     return false;
 }
 CommandRequest request() {CommandRequest r;r.commandId=42;r.timeout=std::chrono::milliseconds(3000);return r;}
+
+CommandRequest flightRequest() {
+    auto req=request();
+    req.runId="loopback-flight";
+    req.lease={11,3,PairId::P300_AREA,req.runId,false,true,true};
+    return req;
+}
+
+TEST(OpcMotion,FlightThreePlansPreflightAndReversePositionWithoutExposure) {
+    PlcServer plc;
+    auto opt=plc.options();
+    opt.trFullRotationEnabled=true;
+    opt.trSpeedLimitDegPerSecond=25;
+    plc.setPosition(AxisId::TR,0);
+    plc.setPosition(AxisId::TX,AreaTrajectory::txCenterMm);
+    MotionControllerAdapter motion({true,{},4,opt});
+    ASSERT_TRUE(motion.connect().ok());
+    auto req=flightRequest();
+    ScanRecipe r;
+    r.kind=ScanKind::AreaContinuousCT;
+    r.trigger=TriggerMode::FreeRunning;
+    r.areaRoi={true,0,0,20,20};
+    r.detectorModeId=0;
+    r.rateHz=10;
+    r.framesPerProjection=1;
+    r.discardFrames=0;
+    r.projectionCount=180;
+    r.continuousAngularVelDegPerSec=20;
+    r.freeRunningTiming=ContinuousTiming{5000000,200000000,0.5,0.1};
+    for (auto pattern:{CtScanPattern::StandardCircular,CtScanPattern::TxOffset,CtScanPattern::Helical}) {
+        r.scanPattern=pattern;
+        r.trajectory.txOffsetMm=pattern==CtScanPattern::TxOffset ? 8 : 0;
+        r.trajectory.pitchMm=pattern==CtScanPattern::Helical ? -3.6 : 0;
+        r.rotationDirection=pattern==CtScanPattern::TxOffset ? -1 : 1;
+        plc.setPosition(AxisId::TR,0);
+        const auto tx=AreaTrajectory::txCenterMm+r.trajectory.txOffsetMm;
+        plc.setPosition(AxisId::TX,tx);
+        ASSERT_TRUE(eventually([&]{auto s=motion.snapshot();
+            return s.axis(AxisId::TX)->position==tx && s.axis(AxisId::TR)->position==0;}));
+        if (pattern==CtScanPattern::Helical) ASSERT_TRUE(motion.setManualSzDzCoupling(true,req).ok());
+        const auto s=motion.snapshot();
+        const auto valid=validateAreaTrajectory(r,s,motion);
+        ASSERT_TRUE(valid.ok())<<valid.message;
+        const auto plan=ContinuousLeadIn::plan(r,s,motion);
+        EXPECT_DOUBLE_EQ(plan.scan.rotationDeg,370*r.rotationDirection);
+        const auto back=motion.startFreeRunningMove(plan.positioning,req);
+        ASSERT_TRUE(back.ok())<<back.error.message;
+        ASSERT_TRUE(eventually([&]{return !motion.snapshot().trajectoryActive;}));
+        const auto end=motion.snapshot();
+        ASSERT_TRUE(end.lastError.ok())<<end.lastError.message;
+        EXPECT_NEAR(end.axis(AxisId::TR)->position,-10*r.rotationDirection,0.02);
+        EXPECT_DOUBLE_EQ(end.axis(AxisId::TX)->position,tx);
+        for (auto id:{AxisId::SZ,AxisId::DZ})
+            EXPECT_NEAR(end.axis(id)->position,s.axis(id)->position-r.trajectory.pitchMm/36.,0.02);
+    }
+}
+
+TEST(OpcMotion,FlightRelativeTurnAndLinkedHelixUseIndependentSpeeds) {
+    PlcServer plc;
+    auto opt=plc.options();
+    opt.trFullRotationEnabled=true;
+    opt.trSpeedLimitDegPerSecond=25;
+    MotionControllerAdapter motion({true,{},4,opt});
+    ASSERT_TRUE(motion.connect().ok());
+    const auto s=motion.snapshot();
+    ASSERT_TRUE(s.supportsFreeRunningMove);
+    const auto epoch=s.connectionEpoch;
+    auto req=flightRequest();
+    EXPECT_FALSE(motion.startFreeRunningMove({epoch+1,10,0,0.51,0.02,FlightOrigin::capture(motion.snapshot())},req).ok());
+    EXPECT_FALSE(motion.startFreeRunningMove({epoch,10,0,0.51,0.02,FlightOrigin::capture(motion.snapshot())},request()).ok());
+    EXPECT_FALSE(motion.startFreeRunningMove({epoch,10,0.1,0.51,0.02,FlightOrigin::capture(motion.snapshot())},req).ok());
+    EXPECT_FALSE(motion.startFreeRunningMove({epoch,20,0,0.51,0.02,FlightOrigin::capture(motion.snapshot())},req).ok());
+    EXPECT_EQ(plc.writeCount(),0u);
+    const auto back=motion.startFreeRunningMove({epoch,-10,0,0.51,0.02,FlightOrigin::capture(motion.snapshot())},req);
+    ASSERT_TRUE(back.ok())<<back.error.message;
+    ASSERT_TRUE(motion.snapshot().trajectoryActive);
+    ASSERT_TRUE(eventually([&]{return !motion.snapshot().trajectoryActive;}));
+    EXPECT_TRUE(motion.snapshot().lastError.ok())<<motion.snapshot().lastError.message;
+    EXPECT_NEAR(motion.snapshot().axis(AxisId::TR)->position,80,0.02);
+    ASSERT_TRUE(motion.setManualSzDzCoupling(true,req).ok());
+    const auto gearWrites=plc.gearWrites();
+    const auto helix=motion.startFreeRunningMove({epoch,10,0.1,0.51,0.02,FlightOrigin::capture(motion.snapshot())},req);
+    ASSERT_TRUE(helix.ok())<<helix.error.message;
+    ASSERT_TRUE(eventually([&]{return !motion.snapshot().trajectoryActive;}));
+    const auto end=motion.snapshot();
+    EXPECT_TRUE(end.lastError.ok())<<end.lastError.message;
+    EXPECT_TRUE(end.verifiedSzDzLink());
+    EXPECT_NEAR(end.axis(AxisId::TR)->position,90,0.02);
+    EXPECT_NEAR(end.axis(AxisId::SZ)->position,-799.9,0.02);
+    EXPECT_NEAR(end.axis(AxisId::DZ)->position,-819.9,0.02);
+    EXPECT_EQ(plc.gearWrites(),gearWrites);
+    std::lock_guard lock(plc.mutex);
+    EXPECT_DOUBLE_EQ(plc.number(prefix(7)+"PosSpeed"),20);
+    EXPECT_DOUBLE_EQ(plc.number(prefix(10)+"PosSpeed"),0.2);
+    for (int i:{5,6,7,10}) EXPECT_FALSE(plc.boolean(prefix(i)+"IncPosStart"));
+    for (int i:{5,6}) EXPECT_EQ(std::count(plc.highWrites.begin(),plc.highWrites.end(),prefix(i)+"IncPosStart"),0);
+}
+
+TEST(OpcMotion,FlightRejectsRepositionedOriginBeforeAnyWrite) {
+    PlcServer plc;
+    auto opt=plc.options();
+    opt.trFullRotationEnabled=true;
+    opt.trSpeedLimitDegPerSecond=25;
+    OpcUaMotionController motion(opt);
+    ASSERT_TRUE(motion.connect().ok());
+    const auto s=motion.snapshot();
+    const auto req=flightRequest();
+    FreeRunningMove move{s.connectionEpoch,10,0,0.51,0.02};
+    EXPECT_FALSE(motion.startFreeRunningMove(move,req).ok());
+    move.origin=FlightOrigin::capture(s);
+    ASSERT_TRUE(move.origin);
+    for (auto id:{AxisId::TR,AxisId::TX,AxisId::SZ,AxisId::DZ}) {
+        plc.setPosition(id,s.axis(id)->position+0.1);
+        EXPECT_FALSE(motion.startFreeRunningMove(move,req).ok());
+        plc.setPosition(id,s.axis(id)->position);
+    }
+    EXPECT_EQ(plc.writeCount(),0u);
+}
+
+TEST(OpcMotion,FlightFailsWhenFollowerStopsShortWithinCouplingBand) {
+    PlcServer plc;
+    auto opt=plc.options();
+    opt.trFullRotationEnabled=true;
+    opt.trSpeedLimitDegPerSecond=25;
+    OpcUaMotionController motion(opt);
+    ASSERT_TRUE(motion.connect().ok());
+    auto req=flightRequest();
+    ASSERT_TRUE(motion.setSzDzCoupling(true,req).ok());
+    const auto s=motion.snapshot();
+    FreeRunningMove move{s.connectionEpoch,10,0.1,0.51,0.02,FlightOrigin::capture(s)};
+    ASSERT_TRUE(motion.startFreeRunningMove(move,req).ok());
+    plc.followerBias.store(-0.08);
+    ASSERT_TRUE(eventually([&]{return !motion.snapshot().trajectoryActive;},5000));
+    EXPECT_FALSE(motion.snapshot().lastError.ok());
+    EXPECT_TRUE(motion.snapshot().allAxesStopped());
+}
+
+TEST(OpcMotion,FlightStopAndCouplingLossCancelBothCommands) {
+    PlcServer plc;
+    auto opt=plc.options();
+    opt.trFullRotationEnabled=true;
+    opt.trSpeedLimitDegPerSecond=25;
+    OpcUaMotionController motion(opt);
+    ASSERT_TRUE(motion.connect().ok());
+    auto req=flightRequest();
+    const auto epoch=motion.snapshot().connectionEpoch;
+    ASSERT_TRUE(motion.setSzDzCoupling(true,req).ok());
+    const auto n=plc.gearWrites();
+    FreeRunningMove move{epoch,370,3.7,18.51,0.02,FlightOrigin::capture(motion.snapshot())};
+    const auto first=motion.startFreeRunningMove(move,req);
+    ASSERT_TRUE(first.ok())<<first.error.message;
+    EXPECT_TRUE(motion.stopAll().ok());
+    EXPECT_TRUE(motion.snapshot().allAxesStopped());
+    move.origin=FlightOrigin::capture(motion.snapshot());
+    ASSERT_TRUE(motion.startFreeRunningMove(move,req).ok());
+    plc.loseFollower.store(true);
+    ASSERT_TRUE(eventually([&]{return !motion.snapshot().trajectoryActive;},5000));
+    EXPECT_FALSE(motion.snapshot().lastError.ok());
+    EXPECT_TRUE(motion.snapshot().allAxesStopped());
+    EXPECT_EQ(plc.gearWrites(),n);
+}
+
+TEST(OpcMotion,FlightDeniedBeforeControlAndFullTravelAndBeforeEdge) {
+    for (int mode:{0,1,2}) {
+        PlcServer plc;
+        auto opt=plc.options(mode!=0);
+        opt.trFullRotationEnabled=mode!=1;
+        OpcUaMotionController motion(opt);
+        ASSERT_TRUE(motion.connect().ok());
+        const auto s=motion.snapshot();
+        auto req=flightRequest();
+        if (mode==2) req.isCanceled=[&]{return plc.writeCount()>0;};
+        EXPECT_FALSE(motion.startFreeRunningMove({s.connectionEpoch,10,0,20.01,0.02,FlightOrigin::capture(s)},req).ok());
+        EXPECT_EQ(plc.writeCount(),mode==2 ? 2u : 0u);
+        EXPECT_TRUE(motion.snapshot().allAxesStopped());
+    }
+}
 
 TEST(OpcMotion,ExactMappingAndDynamicNamespaceReadOnlyConnect) {
     const int expected[]={7,1,3,2,4,6,5,8,9,12};std::size_t i=0;
@@ -384,6 +564,22 @@ TEST(OpcMotion,PartialWriteFailureNeverTriggersStart) {
     PlcServer plc;plc.rejectWrites("MAIN.AxisControl[1].Abspos");OpcUaMotionController motion(plc.options());ASSERT_TRUE(motion.connect().ok());
     EXPECT_FALSE(motion.move(AxisId::TX,-699,0.5,false,request()).ok());EXPECT_FALSE(plc.wrote("MAIN.AxisControl[1].AbsPosStart"));
 }
+TEST(OpcMotion,StepCancelBeforeWriteAndBeforeTriggerNeverStartsTr) {
+    PlcServer plc;
+    auto options = plc.options();
+    options.trFullRotationEnabled = true;
+    OpcUaMotionController motion(options);
+    ASSERT_TRUE(motion.connect().ok());
+    auto req = request();
+    req.isCanceled = [] { return true; };
+    EXPECT_EQ(motion.move(AxisId::TR,1,0.5,true,req).error.category,ErrorCategory::Canceled);
+    EXPECT_EQ(plc.writeCount(),0u);
+    req.isCanceled = [&] { return plc.wrote("MAIN.AxisControl[7].Incpos"); };
+    EXPECT_EQ(motion.move(AxisId::TR,1,0.5,true,req).error.category,ErrorCategory::Canceled);
+    EXPECT_TRUE(plc.wrote("MAIN.AxisControl[7].Incpos"));
+    EXPECT_FALSE(plc.wroteHigh("MAIN.AxisControl[7].IncPosStart"));
+}
+
 TEST(OpcMotion,StopPreemptsLongRunningMoveAndClearsExecute) {
     PlcServer plc;{std::lock_guard<std::mutex> l(plc.mutex);plc.freeze=true;}
     OpcUaMotionController motion(plc.options());ASSERT_TRUE(motion.connect().ok());
@@ -460,6 +656,7 @@ TEST(OpcMotion, PreservesGearOnStopDisconnectAndExitAndConfirmsWithoutWriting) {
         EXPECT_FALSE(motion.setSzDzCoupling(true,request(),first).ok());
         EXPECT_FALSE(motion.setSzDzCoupling(false,request()).ok());
         EXPECT_FALSE(motion.move(AxisId::SZ,0.1,0.5,true,request()).ok());
+        EXPECT_FALSE(motion.move(AxisId::TR,0.1,0.5,true,request()).ok());
         plc.change(".Enable",true);
         EXPECT_FALSE(motion.setSzDzCoupling(true,request(),epoch).ok());
         plc.change(".Enable",false);
@@ -510,6 +707,9 @@ TEST(OpcMotion,SynchronizationUsesGearStartWithoutVIsolation) {
     ASSERT_TRUE(eventually([&]{return motion.snapshot().szDzCouplingAvailable;}));
     EXPECT_EQ(plc.writeCount(),0u);
     ASSERT_TRUE(motion.setSzDzCoupling(true,request()).ok());EXPECT_TRUE(motion.snapshot().szDzCoupled);
+    EXPECT_FALSE(motion.move(AxisId::TX,0.1,0.5,true,request()).ok());
+    auto rotation=motion.move(AxisId::TR,0.1,0.5,true,request());
+    ASSERT_TRUE(rotation.ok())<<rotation.error.message;
     EXPECT_FALSE(motion.move(AxisId::DZ,0.1,0.5,true,request()).ok());
     const auto before=motion.snapshot();
     auto linked=motion.move(AxisId::SZ,0.1,0.5,true,request());
@@ -523,6 +723,20 @@ TEST(OpcMotion,SynchronizationUsesGearStartWithoutVIsolation) {
     EXPECT_FALSE(plc.readBoolean("MAIN.GearStart"));
     EXPECT_FALSE(plc.wrote("MAIN.GearStart_V"));
     EXPECT_FALSE(plc.wrote("MAIN.BrackControl"));
+}
+TEST(OpcMotion,LinkedTrJogStopsOnLostFollowerFeedback) {
+    PlcServer plc;
+    OpcUaMotionController motion(plc.options());
+    ASSERT_TRUE(motion.connect().ok());
+    ASSERT_TRUE(eventually([&]{return motion.snapshot().szDzCouplingAvailable;}));
+    ASSERT_TRUE(motion.setSzDzCoupling(true,request()).ok());
+    ASSERT_TRUE(motion.jogStart(AxisId::TR,1,0.5,request()).ok());
+    ASSERT_TRUE(plc.readBoolean(prefix(7)+"Jog_F"));
+    const auto writes=plc.gearWrites();
+    plc.loseFollower.store(true);
+    EXPECT_TRUE(eventually([&]{return !plc.readBoolean(prefix(7)+"Jog_F");},2000));
+    EXPECT_EQ(plc.gearWrites(),writes);
+    EXPECT_FALSE(motion.snapshot().verifiedSzDzLink());
 }
 TEST(OpcMotion,GlobalResetDoesNotInventTgNcReset) {
     PlcServer plc;plc.change(".TG_Axis.NcToPlc.ErrorCode",UA_UInt32(17));OpcUaMotionController motion(plc.options());ASSERT_TRUE(motion.connect().ok());
@@ -665,7 +879,7 @@ TEST(OpcMotion,DisconnectedPanelReleasesPressedButtonsWithoutControlWrites) {
 TEST(OpcMotion,DeploymentConfigRejectsPlaintextCredentialsAndSecurityBypassesAtomically) {
     QTemporaryDir dir;const auto path=dir.filePath("hardware.json");
     QJsonObject motion{{"backend","opcua"},{"endpointUrl","opc.tcp://127.0.0.1:4840"},{"clientCertificate","client.der"},{"clientPrivateKey","key.der"},{"trustedServerCertificate","server.der"}};
-    auto load=[&]{QFile file(path);file.open(QIODevice::WriteOnly);file.write(QJsonDocument(QJsonObject{{"formatVersion",1},{"motion",motion}}).toJson());file.close();};
+    auto load=[&]{QFile file(path);ASSERT_TRUE(file.open(QIODevice::WriteOnly));file.write(QJsonDocument(QJsonObject{{"formatVersion",1},{"motion",motion}}).toJson());file.close();};
     RuntimeOptions options;load();ASSERT_TRUE(loadHardwareConfigFile(path.toStdWString(),options).ok());ASSERT_TRUE(options.motionOpcUa);
     motion["commissioningSpeedLimit"]=25;motion["trSpeedLimitDegPerSecond"]=25;motion["trFullRotationEnabled"]=true;load();
     ASSERT_TRUE(loadHardwareConfigFile(path.toStdWString(),options).ok());EXPECT_DOUBLE_EQ(options.motionOpcUa->commissioningSpeedLimit,25);EXPECT_TRUE(options.motionOpcUa->trFullRotationEnabled);
@@ -911,8 +1125,12 @@ TEST(OpcMotion,IdleRealPlcDoorOpenDoesNotFaultLockButEStopAndActiveTaskDo) {
     ASSERT_TRUE(runtime.devices().runSourceMaintenance(SourceId::S300,SourceMaintenanceKind::StartUp).ok());
     ASSERT_TRUE(runtime.devices().manualSourceXRayOn(SourceId::S300).ok());
     plc.change("MAIN.DoorClosingSignal",false);
-    ASSERT_TRUE(eventually([&]{return runtime.devices().systemState()==SystemState::FaultLocked;},2000));
-    EXPECT_TRUE(runtime.s300().snapshot().confirmedXRayOff());
+    // FaultLocked is latched before the asynchronous stop jobs are dispatched.
+    // Keep the door open and require both observations within the same deadline.
+    ASSERT_TRUE(eventually([&] {
+        return runtime.devices().systemState() == SystemState::FaultLocked &&
+               runtime.s300().snapshot().confirmedXRayOff();
+    }, 2000));
     plc.change("MAIN.DoorClosingSignal",true);
     ASSERT_TRUE(eventually([&]{return runtime.devices().safetyMonitor()->snapshot().doorClosedAndLocked;},2000));
     ASSERT_TRUE(runtime.devices().resetDeviceFaultsAndRecover().ok());
@@ -952,8 +1170,9 @@ TEST(OpcMotion,AuditRegressionJogInterlockDropAndCancelledMoveStop) {
     });
     ASSERT_TRUE(eventually([&]{return runtime.motionAdapter().snapshot().axis(AxisId::TX)->moving;},1500));
     cancelFlag.store(true,std::memory_order_release);
+    EXPECT_EQ(moveFut.wait_for(std::chrono::seconds(2)),std::future_status::ready);
     const auto moveRes=moveFut.get();
-    EXPECT_FALSE(moveRes.ok());
+    EXPECT_EQ(moveRes.error.category,ErrorCategory::Canceled);
     EXPECT_FALSE(plc.readBoolean(prefix(1)+"AbsPosStart"));
     EXPECT_FALSE(plc.readBoolean(prefix(1)+"Axis_stop"));
     EXPECT_TRUE(eventually([&]{return !runtime.motionAdapter().snapshot().axis(AxisId::TX)->moving;},1500));

@@ -3,6 +3,147 @@
 <TS version="2.1" language="zh_CN">
 <context>
     <name>CtStudio</name>
+    <message><source>Reconstruction recipe</source><translation>重建配方</translation></message>
+    <message><source>Scan recipe %1   ·   Revision %2</source><translation>扫描配方 %1   ·   修订版 %2</translation></message>
+    <message><source>FDK filter</source><translation>FDK 滤波核</translation></message>
+    <message><source>Median stripe removal</source><translation>中值条纹校正</translation></message>
+    <message><source>Stripe correction strength</source><translation>条纹校正强度</translation></message>
+    <message><source>Median window (odd px)</source><translation>中值窗口（奇数像素）</translation></message>
+    <message><source>Beam hardening coefficient (p²)</source><translation>束硬化二次系数（p²）</translation></message>
+    <message><source>Updates apply to future scans after confirmation by the acquisition computer. Existing scans and geometry stay unchanged.</source><translation>采集端确认后，新参数用于后续扫描。已开始的扫描和几何参数保持不变。</translation></message>
+    <message><source>Save and sync recipe</source><translation>保存并同步配方</translation></message>
+    <message><source>No editable recipe was recorded for this scan.</source><translation>本次扫描未记录可编辑的重建配方。</translation></message>
+    <message><source>Recipe sync</source><translation>配方同步</translation></message>
+    <message><source>Synchronized</source><translation>已同步</translation></message>
+    <message><source>Version conflict</source><translation>版本冲突</translation></message>
+    <message><source>Awaiting confirmation</source><translation>等待确认</translation></message>
+    <message><source>Recipe sync failed. Check permissions and the source version.</source><translation>配方同步失败，请检查权限和来源版本。</translation></message>
+    <message><source>Latest trial slice</source><translation>最新试算切片</translation></message>
+    <message><source>Trial only. Use the verified output folder for official slices.</source><translation>仅供试算查看。正式切片请从已验证的输出目录读取。</translation></message>
+    <message><source>%1   ·   %2 projections   ·   Z %3 mm   ·   Center %4 px</source><translation>%1   ·   %2 张投影   ·   Z %3 mm   ·   旋转中心 %4 px</translation></message>
+    <message><source>Receiving</source><translation>接收中</translation></message>
+    <message><source>Archived</source><translation>已归档</translation></message>
+    <message><source>Reconstructing</source><translation>重建中</translation></message>
+    <message><source>Waiting for calibration</source><translation>等待标定</translation></message>
+    <message><source>Incomplete scan</source><translation>扫描不完整</translation></message>
+    <message><source>Transfer error</source><translation>传输异常</translation></message>
+    <message><source>Stopped</source><translation>已停止</translation></message>
+    <message><source>Check reconstruction</source><translation>请检查重建任务</translation></message>
+    <message><source>Acquisition workstation</source><translation>采集工作站</translation></message>
+    <message><source>Reconstruction workstation</source><translation>重建工作站</translation></message>
+    <message><source>Single computer</source><translation>单机模式</translation></message>
+    <message><source>%1 / %2  (%3%)</source><translation>%1 / %2  (%3%)</translation></message>
+    <message><source>Acquisition workstation (simulation)</source><translation>采集工作站（模拟）</translation></message>
+    <message><source>Simulation only. This temporary project is removed on exit. No automatic device connection.</source><translation>当前为模拟预览，不自动连接设备。退出后将清理临时项目。</translation></message>
+    <message><source>Local capture</source><translation>本地采集</translation></message>
+    <message><source>Offline reconstruction</source><translation>离线重建</translation></message>
+    <message><source>Scans are saved locally. Set a shared archive in Workstation settings to follow remote progress.</source><translation>扫描数据保存在本机。在工作站设置中填写共享归档目录后，可查看远端接收和重建进度。</translation></message>
+    <message><source>Automatic reception is off. Open CT Reconstruction to work with local projections.</source><translation>自动接收未启用。点击“CT 重建”可直接使用本机投影数据。</translation></message>
+    <message><source>Review the scan recipe and projection ROI before acquisition.</source><translation>采集前请核对扫描配方和投影 ROI。</translation></message>
+    <message><source>This is a temporary simulation. Open CTStudio normally to change the startup mode.</source><translation>当前为临时模拟预览。如需更改启动模式，请正常打开 CTStudio。</translation></message>
+    <message><source>Free-running · 10° lead-in</source><translation>自由运行 · 预转 10°</translation></message>
+    <message><source>Hardware encoder</source><translation>硬件编码器</translation></message>
+    <message><source>CT synchronization</source><translation>同步方式</translation></message>
+    <message><source>Detector free-running · Beam stays on during indexing</source><translation>探测器自由运行 · 分度期间保持出束</translation></message>
+    <message><source>Detector free-running · Beam off during indexing</source><translation>探测器自由运行 · 分度前关束</translation></message>
+    <message><source>Simulation · %1 Hz · TR %2°/s. Estimated poses only.</source><translation>模拟采集 · %1 Hz · TR %2°/s。位姿为估算值。</translation></message>
+    <message><source>OPC UA · %1 Hz · TR %2°/s. Real motion and X-rays. Project cache only.</source><translation>OPC UA · %1 Hz · TR %2°/s。实机运动并出束，仅存项目缓存。</translation></message>
+    <message><source> Detector timing calibration missing.</source><translation> 缺少探测器时序标定。</translation></message>
+    <message><source> TR speed limit requires at least %1 projections.</source><translation> 按 TR 速度上限，至少需要 %1 张投影。</translation></message>
+    <message><source>Activity</source><translation>日志与任务</translation></message>
+    <message><source>Exposure and sampling</source><translation>曝光与采样</translation></message>
+    <message><source>Turntable motion</source><translation>转台运动</translation></message>
+    <message><source>Scan geometry schematic</source><translation>扫描几何示意</translation></message>
+    <message><source>Reconstruction schematic</source><translation>重建流程示意</translation></message>
+    <message><source>Source   /   Turntable   /   Detector</source><translation>射线源   /   转台   /   探测器</translation></message>
+    <message><source>Projections   /   Volume   /   Slices</source><translation>投影   /   重建体   /   切片</translation></message>
+    <message><source>Temporary project · cleared on exit</source><translation>临时项目 · 退出后清除</translation></message>
+    <message><source>Drop images here to open them</source><translation>拖入图像即可打开</translation></message>
+    <message><source>Compute</source><translation>计算</translation></message>
+    <message><source>ROI</source><translation>ROI</translation></message>
+    <message><source>Max envelope</source><translation>包络最大值</translation></message>
+    <message><source>Dual color</source><translation>双色对比</translation></message>
+    <message><source>Primary angles</source><translation>正向角度</translation></message>
+    <message><source>Opposite angles</source><translation>对向镜像</translation></message>
+    <message><source>COR setup</source><translation>校正/COR</translation></message>
+    <message><source>ROI output</source><translation>ROI/导出</translation></message>
+    <message><source>Waiting for compute resources. Online reconstruction has priority.</source><translation>等待计算资源，在线重建优先。</translation></message>
+    <message><source>Compute lock unavailable</source><translation>无法取得重建计算资源，请检查临时目录和访问权限。</translation></message>
+    <message><source>Recompute saves a new volume for this scan and keeps the original. Sync applies to future scans.</source><translation>仅重算本次会另存一套切片，保留原结果。同步配方只影响后续扫描。</translation></message>
+    <message><source>This scan has no saved reconstruction bounds. Only recipe sync is available.</source><translation>此扫描没有保存原重建范围，无法重算。</translation></message>
+    <message><source>A sync request already exists for this scan.</source><translation>该扫描已提交过同步请求。</translation></message>
+    <message><source>Recompute this scan</source><translation>仅重算本次</translation></message>
+    <message><source>Stop recomputation</source><translation>停止重算</translation></message>
+    <message><source>Stopping...</source><translation>正在停止…</translation></message>
+    <message><source>New volume saved in %1 / %2</source><translation>新切片已保存到 %1 / %2</translation></message>
+    <message><source>Recomputation failed (%1). The original volume was kept.</source><translation>重算失败（%1），已保留原结果。</translation></message>
+    <message><source>Recomputing</source><translation>另存重算中</translation></message>
+    <message><source>Original scan</source><translation>原扫描配方</translation></message>
+    <message><source>Parameter source</source><translation>参数来源</translation></message>
+    <message><source>Projection data</source><translation>投影数据</translation></message>
+    <message><source>Imaging geometry</source><translation>成像几何</translation></message>
+    <message><source>Detector and rotation</source><translation>探测器与旋转</translation></message>
+    <message><source>Load projections</source><translation>加载投影</translation></message>
+    <message><source>Open local projections for cone-beam or helical CT reconstruction.</source><translation>选择本机投影数据，进行锥束或螺旋 CT 重建。</translation></message>
+    <message><source>Optional shared archive folder</source><translation>可选，留空时仅本地采集</translation></message>
+    <message><source>Leave blank to collect scans locally. Select a shared archive to see remote progress.</source><translation>留空即可本地采集。如需显示远端接收和重建进度，请选择共享归档目录。</translation></message>
+    <message><source>Leave blank for offline CT reconstruction. A receiver file enables automatic reception. This workstation does not start devices.</source><translation>留空即可进入重建工作站，使用本机投影进行离线重建。只有自动接收才需要配置文件。重建端不启动设备。</translation></message>
+    <message><source>Workstation settings</source><translation>工作站设置</translation></message>
+    <message><source>Sign in as an administrator to change the workstation mode.</source><translation>请以管理员身份登录后切换工作站模式。</translation></message>
+    <message><source>Invalid workstation file. Restore the original file before continuing.</source><translation>工作站配置文件无效。请先恢复原始文件。</translation></message>
+    <message><source>Could not save settings. Check administrator access and folder permissions.</source><translation>保存设置失败，请检查管理员权限及目录写入权限。</translation></message>
+    <message><source>Changes take effect after restarting CTStudio.</source><translation>重启 CTStudio 后生效。</translation></message>
+    <message><source>Checking receiver...</source><translation>正在检查接收端…</translation></message>
+    <message><source>Open scan folder</source><translation>打开扫描目录</translation></message>
+    <message><source>Scan ID</source><translation>扫描编号</translation></message>
+    <message><source>Projections received</source><translation>投影接收进度</translation></message>
+    <message><source>Reconstruction progress</source><translation>重建进度</translation></message>
+    <message><source>Slices</source><translation>切片数</translation></message>
+    <message><source>Waiting for committed projections</source><translation>等待采集端提交投影</translation></message>
+    <message><source>Receiver offline</source><translation>接收端离线</translation></message>
+    <message><source>Transfer errors: %1</source><translation>传输异常 %1 项</translation></message>
+    <message><source>Capture folder unavailable. Retrying...</source><translation>采集目录不可用，正在重试…</translation></message>
+    <message><source>Receiver stopped (code %1)</source><translation>接收端已停止（代码 %1）</translation></message>
+    <message><source>Check the receiver file, archive lock and stop.request, then restart.</source><translation>请检查接收配置、归档锁及 stop.request 文件，然后重启。</translation></message>
+    <message><source>Progress stale. Reconnecting...</source><translation>进度未更新，正在重新连接…</translation></message>
+    <message><source>Workstation</source><translation>工作站</translation></message>
+    <message><source>Scan progress</source><translation>扫描进度</translation></message>
+    <message><source>Stopping receiver...</source><translation>正在停止接收…</translation></message>
+    <message><source>Start in</source><translation>启动模式</translation></message>
+    <message><source>Shared archive</source><translation>共享归档目录</translation></message>
+    <message><source>Receiver file</source><translation>接收配置文件</translation></message>
+    <message><source>Shared folder containing station.json</source><translation>包含 station.json 的共享目录</translation></message>
+    <message><source>Optional local JSON file</source><translation>可选的本机 JSON 文件</translation></message>
+    <message><source>Local receiver JSON file</source><translation>本机接收配置 JSON 文件</translation></message>
+    <message><source>Retain local scan chunks. Read transfer and reconstruction progress from the shared archive.</source><translation>本机保留扫描缓存，从共享归档目录读取投影接收与重建进度。</translation></message>
+    <message><source>Leave blank for manual reconstruction. A receiver file enables automatic archiving from the local capture folder.</source><translation>留空时手动重建。选择接收配置后，将从本机采集目录自动归档。</translation></message>
+    <message><source>Receive scans automatically without starting devices. Closing the window keeps the receiver in the system tray.</source><translation>启动后自动接收扫描数据，不启动设备。关闭窗口后在系统托盘继续运行。</translation></message>
+    <message><source>Enter an absolute folder path or a local JSON file for this mode.</source><translation>请为当前模式输入绝对目录路径或本机 JSON 文件路径。</translation></message>
+    <message><source>JSON files (*.json)</source><translation>JSON 文件 (*.json)</translation></message>
+    <message><source>Sign in or switch account</source><translation>登录或切换账号</translation></message>
+    <message><source>Engineers and administrators can edit all scan parameters. Only administrators manage accounts.</source><translation>工程师和管理员均可调整全部扫描参数。仅管理员可管理账号。</translation></message>
+    <message><source>Engineer or administrator account</source><translation>工程师或管理员账号</translation></message>
+    <message><source>Change your password when prompted at first sign-in.</source><translation>首次登录时请按提示修改密码。</translation></message>
+    <message><source>Require sign-in</source><translation>需登录</translation></message>
+    <message><source>Lock this session immediately</source><translation>立即锁定当前会话</translation></message>
+    <message><source>Manage engineer and administrator accounts and export audit logs.</source><translation>管理工程师和管理员账号，导出审计日志。</translation></message>
+    <message><source>Only administrators can change startup sign-in. Manual and idle locks still apply.</source><translation>仅管理员可更改启动登录方式。手动锁定和空闲锁定仍然有效。</translation></message>
+    <message><source>Require sign-in or select the account role for automatic sign-in.</source><translation>启动时要求登录，或选择自动登录的角色。</translation></message>
+    <message><source>Use this ROI</source><translation>使用此选区</translation></message>
+    <message><source>Draw a rectangle before confirming the ROI.</source><translation>请先拖出矩形选区，再确认。</translation></message>
+    <message><source>Trajectory</source><translation>扫描轨迹</translation></message>
+    <message><source>Circular</source><translation>圆周</translation></message>
+    <message><source>TX offset</source><translation>TX 偏置</translation></message>
+    <message><source>Lift per turn</source><translation>每圈升程</translation></message>
+    <message><source>Lift speed</source><translation>升降速度</translation></message>
+    <message><source>Position TX manually at -201.53 mm plus the signed offset.</source><translation>请手动将 TX 定位至 −201.53 mm 加上有符号偏置量。</translation></message>
+    <message><source>Review ROI · %1 × %2</source><translation>复核 ROI · %1 × %2</translation></message>
+    <message><source>Review projection ROI…</source><translation>框选并复核投影 ROI…</translation></message>
+    <message><source>Acquire a panel preview before reviewing the ROI.</source><translation>请先采集面阵预览图，再框选投影 ROI。</translation></message>
+    <message><source>Projection ROI</source><translation>投影 ROI</translation></message>
+    <message><source>Drag a rectangle around the workpiece. Only the last rectangle will be saved.</source><translation>请拖动鼠标框选工件。仅保留最后一个矩形内的投影。</translation></message>
+    <message><source>Acquire a panel preview and review the ROI for this detector mode.</source><translation>请使用当前探测器模式采集面阵预览图并重新核对 ROI。</translation></message>
+    <message><source>Confirm the workpiece is inside the ROI at every angle. Save only (%1, %2), %3 × %4 px?</source><translation>请确认各角度的工件均在框内。仅保存左上角为 (%1, %2)、尺寸为 %3 × %4 像素的投影区域吗？</translation></message>
     <message>
         <source>Device command failed unexpectedly. Verify device status before retrying.</source>
         <translation>设备命令发生异常。重试前请确认设备状态。</translation>
@@ -5784,6 +5925,28 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
 </context>
 <context>
     <name>CtDynamic</name>
+    <message><source>Review the projection ROI before continuous scanning.</source><translation>连续扫描前请框选并复核投影 ROI。</translation></message>
+    <message><source>Helical CT requires a nonzero lift per turn.</source><translation>螺旋扫描的每圈升程不能为零。</translation></message>
+    <message><source>Invalid free-running trajectory, timing, motion state or ROI.</source><translation>请先复核 ROI，并检查轨迹、时序及各轴状态。</translation></message>
+    <message><source>Bounded free-running motion is not verified on this controller.</source><translation>此控制器尚未验证自由运行限程运动，已禁止启动。</translation></message>
+    <message><source>Continuous CT requires the active detector mode and matching hardware backends.</source><translation>请使用当前探测器模式，连续扫描不允许混用真实和模拟设备。</translation></message>
+    <message><source>Verify the P300 source, detector, PLC control and safety interlocks.</source><translation>请核对 P300 射线源、探测器、PLC 控制权限和安全联锁。</translation></message>
+    <message><source>Missing or mismatched detector timing calibration in hardware.json.</source><translation>hardware.json 缺少匹配的探测器时序标定。</translation></message>
+    <message><source>Check the active detector mode, free-running support and frame rate.</source><translation>请核对探测器当前模式、自由运行能力和帧率。</translation></message>
+    <message><source>Continuous motion is below the PLC minimum speed.</source><translation>连续扫描速度低于 PLC 允许的最小值。</translation></message>
+    <message><source>Align TR and TX to the requested start before the flight.</source><translation>请先将 TR 和 TX 定位到配方指定的起点。</translation></message>
+    <message><source>Frame rate, angular speed and lift limit do not match the trajectory.</source><translation>帧率、转速或升降速度限制与轨迹不匹配。</translation></message>
+    <message><source>Continuous motion exceeds available travel or speed.</source><translation>连续运动超出可用行程或速度，请核对投影数和范围。</translation></message>
+    <message><source>Confirm SZ/DZ coupling before the flight.</source><translation>连续扫描前请确认 SZ/DZ 已同步。</translation></message>
+    <message><source>Check SZ/DZ linkage and stop both axes.</source><translation>请确认 SZ/DZ 同步、双轴静止，并关闭步间持续出束及自动预定位。</translation></message>
+    <message><source>TX and helical trajectories require step CT without automatic positioning.</source><translation>TX 偏置与螺旋轨迹需使用面阵步进 CT，关闭自动预定位。</translation></message>
+    <message><source>TX and helical trajectories require step CT.</source><translation>TX 偏置与螺旋轨迹当前仅支持面阵步进 CT。</translation></message>
+    <message><source>Review the projection ROI before scanning.</source><translation>扫描前请先框选并复核投影 ROI。</translation></message>
+    <message><source>Invalid step trajectory, ROI, positioning or exposure policy</source><translation>请核对步进参数、定位和曝光设置。扫描至少一圈，每步小于 180°。</translation></message>
+    <message><source>Verify TX position relative to -201.53 mm and full 360 degree coverage</source><translation>请将 TX 定位至 −201.53 mm 加偏置量，旋转角度设为 360°。</translation></message>
+    <message><source>Helical step requires confirmed SZ/DZ linkage and nonzero signed pitch</source><translation>请确认 SZ/DZ 同步、TX 静止，并设置非零每圈升程。</translation></message>
+    <message><source>Helical lift is not ready or speed is invalid</source><translation>请检查升降轴状态与速度限制。</translation></message>
+    <message><source>Helical scan would exceed SZ/DZ travel</source><translation>螺旋轨迹超出 SZ 或 DZ 行程。</translation></message>
     <message>
         <source>BM3D 降噪</source>
         <translation>BM3D 降噪</translation>

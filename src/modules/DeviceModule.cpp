@@ -2,7 +2,6 @@
 #include "CtModules.h"
 #include "modules/ModuleHelpers.h"
 #include "acquisition/AutoExposureSession.h"
-
 #include "imaging/ImageDocument.h"
 #include "ui/components/SafetyStatusBanner.h"
 #include "ui/components/StatusPanels.h"
@@ -12,7 +11,6 @@
 #include "ui/dialogs/XRayWorXDialog.h"
 #include "ui/windows/DeviceManagementPage.h"
 #include "ui/windows/ImageWindow.h"
-
 #include <workbench/Services.h>
 
 #include <QAction>
@@ -770,6 +768,7 @@ void DeviceModule::refreshPanelsAndLiveStream(workbench::WorkbenchContext *conte
     }
     if (latest.has_value() && latest->pixels && !latest->pixels->empty() &&
         latest->width > 0 && latest->height > 0) {
+        if (scan_) scan_->rememberPreview(*latest);
         const QString liveId = QStringLiteral("image.live");
         const QString liveTitle = QCoreApplication::translate("CtStudio", "Live Stream · %1")
                                       .arg(QString::fromLatin1(acq::toString(latest->pair)));

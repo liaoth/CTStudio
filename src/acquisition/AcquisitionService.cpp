@@ -175,10 +175,7 @@ void AcquisitionService::Impl::executeRunThread(ScanRecipe frozenRecipe, std::st
 
     const bool hasPrePositioning =
         frozenRecipe.prePositioning.enabled && !frozenRecipe.prePositioning.axisTargets.empty();
-    const bool needMotion =
-        (frozenRecipe.kind != ScanKind::AreaDR &&
-         frozenRecipe.kind != ScanKind::AreaPreview) ||
-        hasPrePositioning;
+    const bool needMotion = requiresMotion(frozenRecipe);
 
     ErrorInfo runErr;
     // Execute optional automated pre-scan stage positioning BEFORE freezing ScanGeometry
@@ -280,7 +277,7 @@ void AcquisitionService::Impl::executeRunThread(ScanRecipe frozenRecipe, std::st
                                     : InterlockSnapshot{},
             prof,
             frozenGeom,
-            cal};
+            cal,(output.retainStepCache && frozenRecipe.kind==ScanKind::AreaStepCT)?indexRoot:std::filesystem::path{}};
         if (runErr.ok() && !output.root.isEmpty()) {
             destination = output.create(ct || frozenRecipe.kind == ScanKind::LineCT,
                                         output.part.isEmpty()?QString::fromStdString(frozenRecipe.name):output.part);
@@ -411,24 +408,20 @@ void AcquisitionService::Impl::executeRunThread(ScanRecipe frozenRecipe, std::st
                            persistFormal, counts);
         break;
     case ScanKind::LineDR:
-        runErr = runLineDr(frozenRecipe, runId, lease, src, det, mot, store,
-                           counts);
+        runErr = runLineDr(frozenRecipe,runId,lease,src,det,mot,store,counts);
         break;
     case ScanKind::AreaStepCT:
-        runErr = runAreaStepCt(frozenRecipe, runId, lease, src, det, mot,
-                               store, counts);
+        runErr = runAreaStepCt(frozenRecipe,runId,lease,src,det,mot,store,counts);
         break;
     case ScanKind::AreaContinuousCT:
-        runErr = runAreaContinuousCt(frozenRecipe, runId, lease, src, det,
-                                     mot, store, counts);
+        runErr = runAreaContinuousCt(frozenRecipe,runId,lease,src,det,mot,store,counts);
         break;
     case ScanKind::LineCT:
-        runErr = runLineCt(frozenRecipe, runId, lease, src, det, mot, store,
-                           counts);
+        runErr = runLineCt(frozenRecipe,runId,lease,src,det,mot,store,counts);
         break;
     }
 
-    // Always stop detector, motion, and X-Ray AND verify all 3 stop feedbacks (R03)!
+    // R03 requires confirmed stop feedback for all three devices before the final flush.
     devices.forceSystemStateForCoordinator(SystemState::Stopping, lease.leaseId);
     const auto stopStart = SteadyClock::now();
     const auto role = devices.currentRole();
@@ -623,6 +616,10 @@ void AcquisitionService::Impl::executeRunThread(ScanRecipe frozenRecipe, std::st
     }
 
     if (persistFormal) {
+        if (frozenRecipe.kind == ScanKind::AreaStepCT) {
+            if (auto e = store.flushAndCommitChunk(); !e.ok())
+                return finishRun(runId,RunState::Failed,counts,e.message,e,lease.leaseId,store,true,false);
+        }
         counts.persistedSamples = store.committedSampleCount();
         if(staging){
             if(geometry.valid() && needMotion){
@@ -695,7 +692,7 @@ void AcquisitionService::Impl::executeRunThread(ScanRecipe frozenRecipe, std::st
                                            summary.counts.receivedSamples, key);
                 if (!error.isEmpty())
                     return fail(error);
-                if (st->redirect.isEmpty())
+                if (st->redirect.isEmpty() && !(options.retainStepCache && frozenRecipe.kind == ScanKind::AreaStepCT))
                     stage->setAutoRemove(true);
                 stage.reset();
                 summary.runDirectory = st->destination.toStdWString();
@@ -860,9 +857,9 @@ void AcquisitionService::Impl::finishRun(const std::string &runId, RunState term
 AcquisitionService::AcquisitionService(DeviceManager &devices,
                                        CalibrationCatalog &catalog,
                                        AlarmAuditService &alarms,
-                                       std::filesystem::path defaultProjectRoot)
-    : impl_(std::make_unique<Impl>(devices, catalog, alarms,
-                                   std::move(defaultProjectRoot))) {
+                                       std::filesystem::path defaultProjectRoot, std::vector<FlightCalibration> profiles)
+    : impl_(std::make_unique<Impl>(devices, catalog, alarms,std::move(defaultProjectRoot))) {
+    impl_->flightCalibrations=std::move(profiles);
     impl_->aeos=std::make_unique<AutoExposureSession>(devices,catalog,alarms,impl_->defaultRoot);
     impl_->aeos->setOnChanged([this]{impl_->notifyUi();});
     impl_->devices.setEmergencyAbortHook([this](const ErrorInfo &err) {
@@ -907,6 +904,8 @@ CommandResult AcquisitionService::startLivePreview(const ScanRecipe &recipe, std
 PreviewWriter &AcquisitionService::previewWriter() { return impl_->writer; }
 
 CommandResult AcquisitionService::startSavedRun(const ScanRecipe &recipe,const CaptureOptions &out,std::string *id) {
+    if (recipe.freeRunningTiming) return CommandResult::rejected(ErrorInfo::make(
+        ErrorCategory::CapabilityUnsupported,"Capture","prepare","Estimated poses cannot be exported as formal CT."));
     if (!out.prepare()) return CommandResult::rejected(ErrorInfo::make(
         ErrorCategory::Storage,"Capture","prepare","请设置可写的采集目录"));
     return startRunImpl(recipe,id,false,out);
@@ -1030,9 +1029,7 @@ CommandResult AcquisitionService::startRunImpl(const ScanRecipe &recipe, std::st
         runId = impl_->allocateRunIdLocked();
     }
 
-    const bool needMotion =
-        (effectiveRecipe.kind != ScanKind::AreaDR && effectiveRecipe.kind != ScanKind::AreaPreview) ||
-        (effectiveRecipe.prePositioning.enabled && !effectiveRecipe.prePositioning.axisTargets.empty());
+    const bool needMotion = requiresMotion(effectiveRecipe);
     {
         std::function<void()> preLeaseHook;
         {

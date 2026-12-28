@@ -55,7 +55,7 @@ bool HelicalIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
         static_cast<std::uint64_t>(count) * static_cast<std::uint64_t>(hParams_.detRows) *
         static_cast<std::uint64_t>(hParams_.detCols) * sizeof(float);
     if (options_.maxAutoCorMemoryBytesOverride > 0 && reqBytes > options_.maxAutoCorMemoryBytesOverride) {
-        state_ = SessionRunState::MemoryInsufficient;
+        storeState(SessionRunState::MemoryInsufficient);
         pendingWork_.memoryInsufficient = true;
         pendingWork_.requiredMemoryBytes = reqBytes;
         pendingWork_.budgetMemoryBytes = options_.maxAutoCorMemoryBytesOverride;
@@ -222,7 +222,7 @@ bool HelicalIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
                                    .arg(progress_.corRecord.replayTriggered ? 1 : 0)
                                    .arg(peakGain, 0, 'f', 4);
     pendingWork_.waitingForAutoCor = false;
-    state_ = SessionRunState::Active;
+    tryTransitionState(SessionRunState::WaitingForCor, SessionRunState::Active);
     writeStateFile(progress_.corRecord.note);
     return true;
 }

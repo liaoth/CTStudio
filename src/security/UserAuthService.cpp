@@ -1,6 +1,5 @@
 #include "UserAuthService.h"
 #include "OfflineAuthRecovery.h"
-
 #include <QByteArray>
 #include <QCryptographicHash>
 #include <QDir>
@@ -14,27 +13,22 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QString>
-
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <map>
 #include <mutex>
-
 namespace ct::security {
 namespace {
-
 constexpr int kFormatVersion = 1;
 constexpr int kMinIterations = 1000;
 constexpr int kSaltBytes = 16;
 constexpr int kDerivedBytes = 32;
-
 std::int64_t systemClockNowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::system_clock::now().time_since_epoch())
         .count();
 }
-
 std::string roleToJson(acq::UserRole role) {
     switch (role) {
     case acq::UserRole::Operator: return "Operator";
@@ -43,7 +37,6 @@ std::string roleToJson(acq::UserRole role) {
     }
     return "Operator";
 }
-
 acq::UserRole roleFromJson(const QString &s) {
     if (s == QStringLiteral("Admin")) return acq::UserRole::Admin;
     if (s == QStringLiteral("Engineer") || s == QStringLiteral("MaintenanceEngineer")) {
@@ -51,7 +44,6 @@ acq::UserRole roleFromJson(const QString &s) {
     }
     return acq::UserRole::Operator;
 }
-
 bool constantTimeEquals(const QByteArray &a, const QByteArray &b) {
     if (a.size() != b.size() || a.isEmpty()) return false;
     unsigned char diff = 0;
@@ -60,7 +52,6 @@ bool constantTimeEquals(const QByteArray &a, const QByteArray &b) {
     }
     return diff == 0;
 }
-
 QByteArray generateSalt() {
     QByteArray salt(kSaltBytes, Qt::Uninitialized);
     auto *rng = QRandomGenerator::system();
@@ -71,7 +62,6 @@ QByteArray generateSalt() {
     }
     return salt;
 }
-
 struct StoredAccount {
     std::string userId;
     std::string displayName;
@@ -83,7 +73,6 @@ struct StoredAccount {
     QByteArray hash;
     int failedAttempts = 0;
     std::int64_t lockedUntilEpochMs = 0;
-
     UserAccountInfo toPublic() const {
         UserAccountInfo info;
         info.userId = userId;
@@ -96,7 +85,6 @@ struct StoredAccount {
         return info;
     }
 };
-
 std::filesystem::path defaultStoreLocation() {
     QString base = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     if (base.isEmpty()) {
@@ -105,7 +93,6 @@ std::filesystem::path defaultStoreLocation() {
     return std::filesystem::path(
                (base + QStringLiteral("/security/users.json")).toStdWString());
 }
-
 bool preflightAuditLogWritable(const std::filesystem::path &auditPath,
                                bool *existedBeforeOut,
                                std::string *error) {
@@ -140,7 +127,6 @@ bool preflightAuditLogWritable(const std::filesystem::path &auditPath,
     }
     return true;
 }
-
 bool appendRecoveryAuditEntry(const std::filesystem::path &auditPath,
                               std::int64_t timestampMs,
                               const std::string &mode,
@@ -185,19 +171,15 @@ bool appendRecoveryAuditEntry(const std::filesystem::path &auditPath,
     }
     return true;
 }
-
 } // namespace
-
 struct UserAuthService::Impl {
     struct RuntimeLockoutState {
         int failedAttempts = 0;
         std::int64_t lockedUntilEpochMs = 0;
     };
-
     std::filesystem::path storePath;
     std::function<std::int64_t()> clockMsFn;
     int kdfIterations = 100000;
-
     mutable std::mutex mutex;
     bool loaded = false;
     bool storeUnavailable = false;
@@ -209,6 +191,15 @@ struct UserAuthService::Impl {
 
     std::string sessionUserId = "operator";
     acq::UserRole sessionRole = acq::UserRole::Operator;
+    // Keep legacy accounts on disk. A signed-out desktop has no device authority.
+    void resetSessionLocked() {
+        pendingPasswordChangeUserId.clear();
+        sessionUserId = engineeringAccountsOnly ? "" : "operator";
+        sessionRole = acq::UserRole::Operator;
+        sessionLocked = engineeringAccountsOnly;
+        sessionMustChange = false;
+    }
+    bool engineeringAccountsOnly = false;
     bool sessionLocked = false;
     bool sessionMustChange = false;
     std::string pendingPasswordChangeUserId;
@@ -553,7 +544,7 @@ AuthResult UserAuthService::authenticate(const std::string &userId,
         }
         const std::int64_t now = impl_->nowMs();
         auto *acc = impl_->findMutable(userId);
-        if (!acc) {
+        if (!acc || (impl_->engineeringAccountsOnly && acc->role == acq::UserRole::Operator)) {
             result.errorMessage = "用户名或密码错误";
             return result;
         }
@@ -647,11 +638,8 @@ bool UserAuthService::applyStartupDefaultRole(acq::UserRole role, std::string *e
             return false;
         }
         if (role == acq::UserRole::Operator) {
-            impl_->pendingPasswordChangeUserId.clear();
-            impl_->sessionUserId = "operator";
-            impl_->sessionRole = acq::UserRole::Operator;
-            impl_->sessionLocked = false;
-            impl_->sessionMustChange = false;
+            if (impl_->engineeringAccountsOnly) return false;
+            impl_->resetSessionLocked();
             impl_->lastActivityMs = impl_->nowMs();
             cb = impl_->onChange;
         } else {
@@ -777,15 +765,23 @@ std::string UserAuthService::pendingPasswordChangeUserId() const {
     return impl_->pendingPasswordChangeUserId;
 }
 
+void UserAuthService::requireEngineeringAccounts() {
+    std::function<void()> cb;
+    {
+        std::lock_guard lock(impl_->mutex);
+        if (impl_->engineeringAccountsOnly) return;
+        impl_->engineeringAccountsOnly = true;
+        impl_->resetSessionLocked();
+        cb = impl_->onChange;
+    }
+    if (cb) cb();
+}
+
 void UserAuthService::logout() {
     std::function<void()> cb;
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
-        impl_->pendingPasswordChangeUserId.clear();
-        impl_->sessionUserId = "operator";
-        impl_->sessionRole = acq::UserRole::Operator;
-        impl_->sessionLocked = false;
-        impl_->sessionMustChange = false;
+        impl_->resetSessionLocked();
         impl_->lastActivityMs = impl_->nowMs();
         cb = impl_->onChange;
     }
@@ -1026,11 +1022,7 @@ bool UserAuthService::resetCorruptedStoreForRecovery(const std::string &reason,
         impl_->runtimeLockout.clear();
         impl_->storeUnavailable = false;
         impl_->storeError.clear();
-        impl_->pendingPasswordChangeUserId.clear();
-        impl_->sessionUserId = "operator";
-        impl_->sessionRole = acq::UserRole::Operator;
-        impl_->sessionLocked = false;
-        impl_->sessionMustChange = false;
+        impl_->resetSessionLocked();
         impl_->lastActivityMs = recoveryTs;
         cb = impl_->onChange;
     }
@@ -1086,6 +1078,7 @@ std::vector<UserAccountInfo> UserAuthService::users() const {
     std::vector<UserAccountInfo> out;
     out.reserve(impl_->accounts.size());
     for (const auto &acc : impl_->accounts) {
+        if (impl_->engineeringAccountsOnly && acc.role == acq::UserRole::Operator) continue;
         UserAccountInfo info = acc.toPublic();
         if (const auto rlIt = impl_->runtimeLockout.find(acc.userId);
             rlIt != impl_->runtimeLockout.end()) {
@@ -1105,6 +1098,7 @@ bool UserAuthService::createUser(const std::string &userId,
                                  std::string *error) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->ensureLoadedLocked();
+    if (impl_->engineeringAccountsOnly && role == acq::UserRole::Operator) return false;
     if (impl_->storeUnavailable) {
         if (error) *error = "凭据库不可用：" + impl_->storeError;
         return false;
@@ -1156,6 +1150,7 @@ bool UserAuthService::setUserRole(const std::string &userId,
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         impl_->ensureLoadedLocked();
+        if (impl_->engineeringAccountsOnly && role == acq::UserRole::Operator) return false;
         if (impl_->storeUnavailable) {
             if (error) *error = "凭据库不可用：" + impl_->storeError;
             return false;
@@ -1230,11 +1225,7 @@ bool UserAuthService::setUserEnabled(const std::string &userId,
         }
         impl_->accounts = std::move(stagedAccounts);
         if (!enabled && impl_->sessionUserId == userId) {
-            impl_->pendingPasswordChangeUserId.clear();
-            impl_->sessionUserId = "operator";
-            impl_->sessionRole = acq::UserRole::Operator;
-            impl_->sessionLocked = false;
-            impl_->sessionMustChange = false;
+            impl_->resetSessionLocked();
             cb = impl_->onChange;
         }
     }

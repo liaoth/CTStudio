@@ -2014,12 +2014,22 @@ TEST(CtAcquisition, AuditRegressionRealCalibrationGateDisconnectTruthEStopAndSim
     OpcUaMotionOptions mOpts;
     mOpts.endpointUrl = "opc.tcp://127.0.0.1:4840";
     mOpts.anonymousAuthentication = true;
-    std::thread t1([&]() { (void)saveD4343HardwareConfigFile(hwPath, dOpts); });
-    std::thread t2([&]() { (void)saveS300HardwareConfigFile(hwPath, sOpts); });
-    std::thread t3([&]() { (void)saveMotionHardwareConfigFile(hwPath, mOpts); });
-    t1.join();
-    t2.join();
-    t3.join();
+    // Incomplete PLC references must not create an unreadable deployment file.
+    ASSERT_FALSE(saveMotionHardwareConfigFile(hwPath,mOpts).ok());
+    ASSERT_FALSE(std::filesystem::exists(hwPath));
+    mOpts.clientCertificate="client.der";
+    mOpts.clientPrivateKey="client-key.der";
+    mOpts.trustedServerCertificate="server.der";
+    auto dSave=std::async(std::launch::async,[&]{return saveD4343HardwareConfigFile(hwPath,dOpts);});
+    auto sSave=std::async(std::launch::async,[&]{return saveS300HardwareConfigFile(hwPath,sOpts);});
+    auto mSave=std::async(std::launch::async,[&]{return saveMotionHardwareConfigFile(hwPath,mOpts);});
+    EXPECT_TRUE(dSave.get().ok());
+    EXPECT_TRUE(sSave.get().ok());
+    EXPECT_TRUE(mSave.get().ok());
+    RuntimeOptions reloaded;
+    ASSERT_TRUE(loadHardwareConfigFile(hwPath,reloaded).ok());
+    ASSERT_TRUE(reloaded.motionOpcUa);
+    EXPECT_EQ(reloaded.motionOpcUa->endpointUrl,mOpts.endpointUrl);
     QFile hwFile(QString::fromStdWString(hwPath.wstring()));
     ASSERT_TRUE(hwFile.open(QIODevice::ReadOnly));
     const auto hwObj = QJsonDocument::fromJson(hwFile.readAll()).object();

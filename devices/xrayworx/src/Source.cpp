@@ -201,9 +201,36 @@ struct Source::Impl {
     void enterFault(Result res) {
         current.lastError = res;
         current.maintenance.active = false;
-        resolveActiveMaintenance(res);
+        // A waiter may read snapshot() as soon as the future becomes ready.
         setState(State::Faulted);
-        publish(Event{EventKind::Error, current.state, current.maintenance, std::move(res)});
+        publish(Event{EventKind::Error, current.state, current.maintenance, res});
+        resolveActiveMaintenance(std::move(res));
+    }
+
+    Result stopEmission() {
+        Result result = Result::success();
+        if (current.state == State::Maintenance) {
+            result = backend->cancelMaintenance(current.maintenance, current.telemetry);
+            current.maintenance.active = false;
+            normalizeTelemetryFreshness();
+            if (result && current.telemetry.confirmedXRayOff()) return result;
+        }
+        // Cancellation failure must never suppress the independent OFF command.
+        auto off = backend->requestXRayOff(current.telemetry);
+        if (!off) return off;
+        normalizeTelemetryFreshness();
+        if (!current.telemetry.confirmedXRayOff())
+            return failure(ErrorCode::StaleState, "requestXRayOff", "Missing fresh X-ray OFF feedback");
+        return result;
+    }
+
+    Result finishStop(const char *operation) {
+        auto res = stopEmission();
+        if (!res) enterFault(res);
+        else if (current.state != State::Faulted) setState(State::Ready);
+        if (activeMaintenancePromise)
+            resolveActiveMaintenance(failure(ErrorCode::Canceled, operation, "maintenance canceled"));
+        return res;
     }
 
     void normalizeTelemetryFreshness() {
@@ -245,7 +272,7 @@ struct Source::Impl {
             }
             if (current.state == State::Maintenance && t.isLockingXray) {
                 current.lastError = err;
-                (void)backend->cancelMaintenance(current.maintenance, current.telemetry);
+                (void)stopEmission();
                 enterFault(err);
                 return;
             }
@@ -260,7 +287,7 @@ struct Source::Impl {
             const bool isMaint = (current.state == State::Maintenance);
             auto abortActive = [&](Result err) {
                 if (isMaint) {
-                    (void)backend->cancelMaintenance(current.maintenance, current.telemetry);
+                    (void)stopEmission();
                 }
                 enterFault(std::move(err));
             };
@@ -318,7 +345,7 @@ struct Source::Impl {
             }
             consecutivePollErrors = 0;
             if (current.state == State::Maintenance) {
-                (void)backend->cancelMaintenance(current.maintenance, current.telemetry);
+                (void)stopEmission();
             }
             enterFault(std::move(pollRes));
             return;
@@ -341,12 +368,8 @@ struct Source::Impl {
                     setState(State::Ready);
                     resolveActiveMaintenance(Result::success());
                 } else {
-                    const ErrorCode ec =
-                        current.maintenance.commandState == CommandState::Warning
-                            ? ErrorCode::SdkError
-                            : ErrorCode::SdkError;
                     auto err = failure(
-                        ec, "runMaintenance",
+                        ErrorCode::SdkError, "runMaintenance",
                         current.maintenance.errorMessage.empty()
                             ? "Auto-function terminated with error/warning state"
                             : current.maintenance.errorMessage,
@@ -358,7 +381,7 @@ struct Source::Impl {
 
             if (hasMaintenanceDeadline && Clock::now() >= maintenanceDeadline) {
                 hasMaintenanceDeadline = false;
-                (void)backend->cancelMaintenance(current.maintenance, current.telemetry);
+                (void)stopEmission();
                 auto err = failure(
                     ErrorCode::Timeout, "runMaintenance",
                     current.maintenance.commandState == CommandState::Acknowledged
@@ -576,21 +599,7 @@ std::future<Result> Source::disconnect() {
             if (p->current.state == State::Disconnected) {
                 return Result::success();
             }
-            Result offRes = Result::success();
-            if (p->current.state == State::Maintenance) {
-                auto cancelRes = p->backend->cancelMaintenance(p->current.maintenance, p->current.telemetry);
-                p->resolveActiveMaintenance(
-                    failure(ErrorCode::Canceled, "disconnect", "canceled by disconnect"));
-                // N4: Even if cancelMaintenance() fails, ALWAYS send an independent XRayOff!
-                if (!cancelRes || !p->current.telemetry.confirmedXRayOff()) {
-                    auto forcedOff = p->backend->requestXRayOff(p->current.telemetry);
-                    offRes = !forcedOff ? forcedOff : cancelRes;
-                } else {
-                    offRes = cancelRes;
-                }
-            } else {
-                offRes = p->backend->requestXRayOff(p->current.telemetry);
-            }
+            auto offRes = p->stopEmission();
             auto discRes = p->backend->disconnect();
             p->current.device = {};
             p->current.telemetry = {};
@@ -600,13 +609,12 @@ std::future<Result> Source::disconnect() {
             p->lastFreshMono = Clock::time_point{};
             p->lastPollTick = Clock::time_point{};
             p->consecutivePollErrors = 0;
-            if (!offRes) {
-                p->current.lastError = offRes;
-                p->setState(State::Disconnected);
-                return offRes;
-            }
+            auto result = offRes ? discRes : offRes;
+            if (!result) p->current.lastError = result;
             p->setState(discRes ? State::Disconnected : State::Faulted);
-            return discRes;
+            if (p->activeMaintenancePromise)
+                p->resolveActiveMaintenance(failure(ErrorCode::Canceled, "disconnect", "canceled by disconnect"));
+            return result;
         },
         false, true, false, true);
 }
@@ -678,13 +686,7 @@ std::future<Result> Source::cancelMaintenance() {
             if (p->current.state != State::Maintenance) {
                 return Result::success();
             }
-            auto res = p->backend->cancelMaintenance(p->current.maintenance, p->current.telemetry);
-            p->hasMaintenanceDeadline = false;
-            p->current.maintenance.active = false;
-            p->resolveActiveMaintenance(
-                failure(ErrorCode::Canceled, "cancelMaintenance", "maintenance canceled"));
-            p->setState(res ? State::Ready : State::Faulted);
-            return res;
+            return p->finishStop("cancelMaintenance");
         },
         false, true, false, true);
 }
@@ -721,30 +723,7 @@ std::future<Result> Source::requestXRayOff() {
             if (p->current.state == State::Disconnected) {
                 return Result::success();
             }
-            Result res = Result::success();
-            if (p->current.state == State::Maintenance) {
-                auto cancelRes = p->backend->cancelMaintenance(p->current.maintenance, p->current.telemetry);
-                p->resolveActiveMaintenance(
-                    failure(ErrorCode::Canceled, "requestXRayOff",
-                            "maintenance aborted by X-ray OFF"));
-                // N4: Never skip independent XRayOff when cancelMaintenance() fails!
-                if (!cancelRes || !p->current.telemetry.confirmedXRayOff()) {
-                    auto forcedOff = p->backend->requestXRayOff(p->current.telemetry);
-                    res = !forcedOff ? forcedOff : cancelRes;
-                } else {
-                    res = cancelRes;
-                }
-            } else {
-                res = p->backend->requestXRayOff(p->current.telemetry);
-            }
-            if (!res) {
-                p->enterFault(res);
-                return res;
-            }
-            if (p->current.state != State::Faulted) {
-                p->setState(State::Ready);
-            }
-            return Result::success();
+            return p->finishStop("requestXRayOff");
         },
         false, true, false, true);
 }

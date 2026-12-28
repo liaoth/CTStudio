@@ -1,5 +1,35 @@
 # 依赖与许可登记
 
+## Windows 运行库与许可来源
+
+工作站部署使用已配置的 OpenSSL 前缀或 vcpkg 对应配置的 bin。可用 CT_OPENSSL_LICENSE_FILE 和 CT_OPEN62541_LICENSE_FILE 选择随包提供的许可文件，默认使用 vcpkg 的 copyright。当前本地验收组合为 OpenSSL 3.5.10 和 open62541 1.5.10。未增加第三方依赖。
+
+## 工作站离线入口
+
+共用现有 Qt Widgets、工作台命令和临时项目，未增加库依赖。工作站启动无需额外配置文件。自动接收仍需有效的本机接收配置。
+
+## 工作站调度和输出复核
+
+沿用 Qt Core 的 QLockFile 与 QProcess（测试）。长时锁使用 setStaleLockTime(0) 和非阻塞尝试。按 Qt 6.10.2 本机环境构建，参考 [QLockFile](https://doc.qt.io/qt-6/qlockfile.html)。接收器复用已有 ct_helical_recon 的 validateExistingSliceTiff。ct_recon 无工作站和 UI 反向依赖。
+
+## 连续帧处理
+
+连续执行器复用设备接口、已有采集线程和 QueuedStore。运动模拟器通过快照更新有限时长的运动。4343HE 模拟器用固定周期调度自由运行帧，不累计轮询抖动。限束器和滤片模拟实现迁至 devices/motion/AuxiliaryAdapters.cpp，仍由原目标编译。未引入新库或硬件 SDK。
+
+沿用 C++20、Qt Core 与现有 ct_acquisition_core。轨迹计算只读配方与时间样本，图像适配只收帧和运动快照。无新线程、设备库、重建依赖或外部包。面阵帧裁剪实现在 DetectorImage.cpp，不再通过扫描执行器链接。
+
+## 工作站模式和配方
+
+复用 Qt 6.10.2 Core、Gui、Widgets、Sql 及 QSQLITE，沿用 v1 重建接口和当前 C++ 工具链。未增加外部包。进程内预览使用 QImage 和互斥保护的单帧缓存。双机需要受控的只读共享，见[双机部署说明](../CT_STATION_RECEIVER.md)。
+
+## 双机接收
+
+复用 Qt Core 文件锁、原子写入、现有 TIFF 保存器及 ct_recon。Windows 清单读取使用系统 CreateFileW 的共享删除标志，以支持采集端原子替换。双机部署依赖用户已配置的只读共享和本地归档卷，无新增第三方运行库。
+
+## 面阵扫描联调
+
+轨迹与 ROI 使用既有 Qt Widgets、ImageCanvas 和采集核心。投影位姿索引使用 Qt Core 的 QSaveFile 与 QCryptographicHash。未增加部署依赖。Windows CPU 联调使用 Qt 6.10.2、MSVC 19.43、open62541 1.5.10 与 PR #21 固定的 LEAP 版本。未在厂商硬件或 CUDA 环境验证。
+
 ## 2026-12-18 SZ/DZ 同步状态保持
 
 SZ/DZ 同步确认沿用 OPC UA 现有节点与 Qt 对话框，无新增依赖及 PLC 程序变更。

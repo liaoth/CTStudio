@@ -17,6 +17,22 @@ struct AppearanceSettings {
     bool reducedMotion = false;
 };
 
+enum class WorkstationMode { Single, Acquisition, Reconstruction };
+struct WorkstationSettings {
+    WorkstationMode mode = WorkstationMode::Single;
+    QString progressRoot;
+    QString receiverConfig;
+    QString localConfig;
+    bool receives() const {
+        return (mode==WorkstationMode::Reconstruction && !receiverConfig.isEmpty()) ||
+               (mode==WorkstationMode::Single && !localConfig.isEmpty());
+    }
+    bool tracksProgress() const {
+        return receives() || (mode==WorkstationMode::Acquisition && !progressRoot.isEmpty());
+    }
+    bool retainsCache() const { return mode==WorkstationMode::Acquisition || receives(); }
+};
+
 struct WorkspaceSettings {
     bool restoreLayoutOnStartup = true;
     bool autoSaveLayoutOnClose = true;

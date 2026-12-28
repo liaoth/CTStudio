@@ -83,15 +83,11 @@ QWidget *HelicalReconStudioDialog::buildModalityBar() {
     backendCombo_->addItem(ct::i18n::tr("Native Katsevich CPU"),
                            static_cast<int>(recon::ReconBackendKind::NativeKatsevichCpu));
 
-    modalityNoticeLabel_ = new QLabel(bar);
-    modalityNoticeLabel_->setObjectName(QStringLiteral("PanelNote"));
-    modalityNoticeLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-
     row->addWidget(modLbl);
     row->addWidget(modalityCombo_);
     row->addWidget(beLbl);
     row->addWidget(backendCombo_);
-    row->addWidget(modalityNoticeLabel_, 1);
+    row->addStretch(1);
 
     connect(modalityCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
         updateModalityControlStates();
@@ -360,15 +356,15 @@ void HelicalReconStudioDialog::updateModalityControlStates() {
         if (clTvSpin_) clTvSpin_->setEnabled(isIter);
     }
 
-    if (modalityNoticeLabel_) {
+    if (modalityCombo_) {
         if (isCbct) {
-            modalityNoticeLabel_->setText(ct::i18n::tr("LLNL/LEAP CBCT FDK · Parker / Half-Fan / RAR / BHC / MAR"));
+            modalityCombo_->setToolTip(ct::i18n::tr("LLNL/LEAP CBCT FDK · Parker / Half-Fan / RAR / BHC / MAR"));
         } else if (isHelical) {
-            modalityNoticeLabel_->setText(ct::i18n::tr("Native C++/CUDA Exact Katsevich Helical · RAR / BHC"));
+            modalityCombo_->setToolTip(ct::i18n::tr("Native C++/CUDA Exact Katsevich Helical · RAR / BHC"));
         } else if (isFan) {
-            modalityNoticeLabel_->setText(ct::i18n::tr("LLNL/LEAP Fan-Beam · Flat or Curved · Sequence or 2D Sinogram"));
+            modalityCombo_->setToolTip(ct::i18n::tr("LLNL/LEAP Fan-Beam · Flat or Curved · Sequence or 2D Sinogram"));
         } else {
-            modalityNoticeLabel_->setText(ct::i18n::tr("LLNL/LEAP Laminography CL · Fast FBP-CL or Iterative OS-SART + TV"));
+            modalityCombo_->setToolTip(ct::i18n::tr("LLNL/LEAP Laminography CL · Fast FBP-CL or Iterative OS-SART + TV"));
         }
     }
     updateArtifactControlStates();

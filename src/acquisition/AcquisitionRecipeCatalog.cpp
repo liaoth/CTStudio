@@ -1,4 +1,5 @@
 #include "AcquisitionServiceInternal.h"
+#include "ContinuousTrajectory.h"
 
 namespace ct::acq {
 
@@ -356,6 +357,8 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
     } else {
         for (const auto &m : detSnap->capabilities.modes) {
             if (m.modeId == recipe.detectorModeId) {
+                if ((recipe.kind == ScanKind::AreaStepCT || recipe.freeRunningTiming) && !m.continuousSupported)
+                    rep.blockingReasons.push_back("当前探测器模式不支持连续图像流");
                 pxW = m.width > 0 ? m.width : m.channels;
                 pxH = m.height > 0 ? m.height : 1;
                 break;
@@ -482,9 +485,7 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
     // Motion checks for recipes that require motion OR optional pre-scan positioning (Section 8.1)
     const bool hasPrePositioning =
         recipe.prePositioning.enabled && !recipe.prePositioning.axisTargets.empty();
-    if (recipe.kind == ScanKind::LineDR || recipe.kind == ScanKind::AreaStepCT ||
-        recipe.kind == ScanKind::AreaContinuousCT || recipe.kind == ScanKind::LineCT ||
-        hasPrePositioning) {
+    if (requiresMotion(recipe)) {
         auto *mot = impl_->devices.motion();
         std::optional<MotionSnapshot> motSnap;
         if (mot) motSnap = mot->snapshot();
@@ -492,7 +493,15 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
             rep.blockingReasons.push_back("运动控制器未连接");
         } else {
             const auto &ms = *motSnap;
-            if (ms.szDzCoupled || ms.szDzCouplingOwned)
+            if (recipe.freeRunningTiming && srcSnap && detSnap) {
+                if (const auto e=validateFlightDevices(recipe,ms,*srcSnap,*detSnap,impl_->flightCalibrations); !e.ok())
+                    rep.blockingReasons.push_back(e.message);
+            }
+            if (const auto e = validateAreaTrajectory(recipe,ms,*mot,
+                    srcSnap ? &*srcSnap : nullptr,detSnap ? &*detSnap : nullptr); !e.ok())
+                rep.blockingReasons.push_back(e.message);
+            if ((ms.szDzCoupled || ms.szDzCouplingOwned) && recipe.kind != ScanKind::AreaStepCT &&
+                !recipe.freeRunningTiming)
                 rep.blockingReasons.push_back("自动扫描前请解除 SZ/DZ 手动同步");
             if (hasPrePositioning) {
                 for (const auto &target : recipe.prePositioning.axisTargets) {
@@ -532,7 +541,7 @@ PreFlightReport AcquisitionService::validateRecipe(const ScanRecipe &recipe,
                     rep.blockingReasons.push_back("TR 转台轴未使能、未回零或存在故障");
                 }
             }
-            if (recipe.kind == ScanKind::AreaContinuousCT &&
+            if (recipe.kind == ScanKind::AreaContinuousCT && !recipe.freeRunningTiming &&
                 !ms.supportsHardwareEncoderTrigger) {
                 rep.blockingReasons.push_back("运动控制器不支持连续 CT 所需的硬件编码器比较触发");
             }
@@ -621,6 +630,21 @@ std::optional<ScanRecipe> AcquisitionService::approvedRecipe(
 std::optional<ScanRecipe> AcquisitionService::defaultApprovedRecipe(
     PairId pair, ScanKind kind) const {
     return approvedRecipe(canonicalApprovedId(pair, kind));
+}
+
+bool AcquisitionService::stepBeamHoldAvailable(const ScanRecipe &r) const {
+    if (r.kind != ScanKind::AreaStepCT) return false;
+    auto &devices = impl_->devices;
+    auto *mot = devices.motion();
+    auto *src = devices.source(pairSource(r.pair));
+    auto *det = devices.detector(pairDetector(r.pair));
+    if (!mot || !src || !det) return false;
+    const auto motion = mot->snapshot();
+    if (simulatedStepHold(r,motion,src->snapshot(),det->snapshot())) return true;
+    if (r.scanPattern != CtScanPattern::StandardCircular || motion.szDzCoupled ||
+        motion.szDzCouplingOwned || motion.szDzConfirmationRequired) return false;
+    const auto approved = defaultApprovedRecipe(r.pair,r.kind);
+    return approved && approved->scanPattern == r.scanPattern && approved->keepXRayOnBetweenSteps;
 }
 
 bool AcquisitionService::isApprovedCatalogAvailable() const {

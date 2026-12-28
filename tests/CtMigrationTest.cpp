@@ -2,6 +2,7 @@
 #include "ui/layouts/WorkspaceLayout.h"
 #include <QTextStream>
 #include <QScreen>
+#include <algorithm>
 #include "AppSettings.h"
 #include "acquisition/AcquisitionRuntime.h"
 #include "diagnostics/CrashHandler.h"
@@ -329,7 +330,11 @@ TEST(CtMigration, RibbonMatrix) {
             prefs.setHighContrast(theme == 4);
             tm.applyAppearance(theme == 4 ? 2 : theme);
             tm.refreshAppearance();
-            for (QSize size : {QSize(1280,720), QSize(960,600), QSize(1920,1080), QSize()}) {
+            // Qt sizes are logical pixels. A high-DPI desktop can be smaller
+            // than 1920x1080 even when its physical pixel count is larger.
+            const auto desktop=win->screen()->availableGeometry();
+            const QSize wide(std::min(1920,desktop.width()),std::min(1080,desktop.height()));
+            for (QSize size : {QSize(1280,720), QSize(960,600), wide, QSize()}) {
                 if (size.isEmpty()) {
                     win->showMaximized();
                     QTest::qWait(80);

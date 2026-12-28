@@ -2,12 +2,11 @@
 #define NOMINMAX
 #endif
 #include "OpcUaMotionController.h"
-
+#include "OpcUaFlight.h"
 #include <open62541/client_config_default.h>
 #include <open62541/client_highlevel.h>
 #include <open62541/client_highlevel_async.h>
 #include <open62541/plugin/log_stdout.h>
-
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -22,12 +21,10 @@
 #include <set>
 #include <stdexcept>
 #include <thread>
-
 #ifdef _WIN32
 #include <windows.h>
 #include <wincred.h>
 #endif
-
 namespace ct::acq {
 namespace {
 constexpr auto pollPeriod = std::chrono::milliseconds(100);
@@ -35,7 +32,6 @@ constexpr auto defaultStaleAge = std::chrono::milliseconds(2500);
 constexpr int maxTransientReadMisses = 2;
 constexpr const char *securityPolicy = "http://opcfoundation.org/UA/SecurityPolicy#Basic256Sha256";
 constexpr const char *clientUri = "urn:CTStudio:MotionClient";
-
 const std::array<PlcAxisBinding, 10> bindings{{
     {AxisId::TR,7,"R1",13,"R1","R1","deg",0,360,41.6666666667,14958.1,false},
     {AxisId::TX,1,"X1",1,"X1","X1","mm",-1100,5,80,1500,true},
@@ -51,9 +47,6 @@ const std::array<PlcAxisBinding, 10> bindings{{
 const PlcAxisBinding *binding(AxisId id) {
     for (const auto &b : bindings) if (b.id == id) return &b;
     return nullptr;
-}
-std::string commandPrefix(int index) {
-    return "MAIN.AxisControl[" + std::to_string(index) + "].";
 }
 std::string axisPrefix(const PlcAxisBinding &b) { return "." + std::string(b.plcAxis) + "_Axis."; }
 std::string fbPrefix(const PlcAxisBinding &b) { return "MAIN.amc_Pc_AxisControl" + std::string(b.functionBlock) + "."; }
@@ -110,7 +103,6 @@ std::pair<std::string,std::string> credentials(const OpcUaMotionOptions &o) {
     throw std::runtime_error("此平台未配置安全凭据存储");
 #endif
 }
-
 struct Value {
     UA_StatusCode status=UA_STATUSCODE_BADNODATA;
     std::optional<bool> boolean;
@@ -137,9 +129,7 @@ bool retryableTransport(UA_StatusCode code) {
     }
 }
 } // namespace
-
 const std::array<PlcAxisBinding,10> &plcAxisBindings() { return bindings; }
-
 bool storeMotionCredential(const std::string &target,const std::string &username,
                            const std::string &password,std::string &error) {
 #ifdef _WIN32
@@ -188,6 +178,7 @@ struct OpcUaMotionController::Impl {
     bool couplingOwned=false;
     double coupledOffset=0;
     std::optional<AxisId> jogging;
+    bool linkedTrJog = false; // worker thread only
     std::set<int> ownedCommands;
     SteadyClock::time_point nextPoll{};
     SteadyClock::time_point retryAt{};
@@ -203,6 +194,7 @@ struct OpcUaMotionController::Impl {
         snap.plcSafety.configured=true;
         snap.controlEnabled=options.controlEnabled;
         snap.supportsManualSzDzCoupling=true;
+        snap.supportsFreeRunningMove=options.controlEnabled && options.trFullRotationEnabled;
         for(std::size_t i=0;i<7;++i) snap.axes[i].id=kAllAxes[i];
         for(std::size_t i=0;i<3;++i) snap.auxiliaryAxes[i].id=kManualAxes[i+7];
         for(const auto &b:bindings) {
@@ -581,9 +573,7 @@ bool OpcUaMotionController::Impl::poll(bool force) {
         if(!good) continue;
         state.enabled=truth(p+"Status") && !truth(a+"Status.Disabled");state.homed=truth(a+"Status.Homed");
         state.position=number(a+"NcToPlc.ActPos");state.targetPosition=number(a+"NcToPlc.TargetPos");
-        // The NC backup has no enabled rotary end limits. Never substitute an
-        // invented unlimited cable/slip-ring envelope: commission within +/-10
-        // degrees of the first verified accumulated encoder position.
+        // Without full-turn confirmation, limit commissioning to ±10° of the initial encoder reading.
         if(b.id==AxisId::TR && !configs.at(b.id).unlimitedRotarySlipRing && !rotaryAnchors.count(b.id)) {
             configs.at(b.id).minSoftLimit=state.position-10;
             configs.at(b.id).maxSoftLimit=state.position+10;
@@ -730,8 +720,9 @@ CommandResult OpcUaMotionController::Impl::check(AxisId id,double target,double 
     if(!s.plcSafety.motionAllowed()) return fail(ErrorCategory::Interlock,"motionGate","防护门、急停、紧急限位或联锁未满足／状态未知");
     if(truth(".Enable")) return fail(ErrorCategory::Busy,"motionGate","PLC 手持控制器使能中，禁止软件争用控制");
     if(!a->ready) return fail(ErrorCategory::NotReady,"motionGate",a->faulted?"轴处于故障状态":"轴未就绪或正在执行其他运动");
-    if ((couplingOwned || s.szDzCoupled || truth("MAIN.GearStart")) && id != AxisId::SZ)
-        return fail(ErrorCategory::Interlock,"motionGate","同步期间仅允许操作 SZ");
+    if ((couplingOwned || s.szDzCoupled || truth("MAIN.GearStart")) && id != AxisId::SZ &&
+        !(id == AxisId::TR && s.verifiedSzDzLink() && truth("MAIN.GearStart")))
+        return fail(ErrorCategory::Interlock,"motionGate","同步期间仅允许本会话操作 SZ 和 TR");
     if(!std::isfinite(target) || !std::isfinite(speed) || speed<0.01 || speed>configs.at(id).maxVelocity)
         return fail(ErrorCategory::InvalidArgument,"motionGate","目标或速度无效，速度超过调试配置上限");
     if(!configs.at(id).unlimitedRotarySlipRing &&
@@ -875,6 +866,7 @@ CommandResult OpcUaMotionController::Impl::stop(std::set<int> indices) {
 
 CommandResult OpcUaMotionController::Impl::move(AxisId id,double value,double speed,bool relative,const CommandRequest &req,bool modulo) {
     const auto generation=cancelGeneration.load();
+    const auto canceled = [&] { return generation != cancelGeneration.load() || (req.isCanceled && req.isCanceled()); };
     if(!binding(id)) return unavailable("move");
     if(!poll(true)) return fail(ErrorCategory::Transport,"move","读取当前轴状态失败",req.commandId);
     const auto before=snapshot();const auto *a=before.axis(id);
@@ -891,12 +883,12 @@ CommandResult OpcUaMotionController::Impl::move(AxisId id,double value,double sp
     auto gate=check(id,target,speed);if(!gate.ok()) {gate.commandId=req.commandId;return gate;}
     if(!relative && !a->homed && !isAngularAxis(id)) return fail(ErrorCategory::NotReady,"moveAbsolute","直线轴未回零，禁止绝对定位",req.commandId);
     if(std::abs(target-a->position)<1e-7) return CommandResult::success(req.commandId);
+    const bool linkedRotation = id == AxisId::TR && couplingOwned;
     const auto &b=*binding(id);const int index=id==AxisId::SZ && couplingOwned?10:b.arrayIndex;
     const auto cmd=commandPrefix(index);
     const std::string exec=cmd+(relative?"IncPosStart":"AbsPosStart");
     const std::string fb=(index==10?"MAIN.amc_Pc_GearAxisControl.":fbPrefix(b))+(relative?"AX_MoveRelative.":"AX_MoveAbsolute.");
-    double commandValue=value;
-    // TR absolute input is modulo, while completion is checked on accumulated NC position.
+    double commandValue=value; // PLC input is modulo, completion uses accumulated NC position.
     if(id==AxisId::TR && !relative) {
         const auto turns=static_cast<long long>(std::nearbyint(a->position/36.0))/10;
         commandValue=std::fmod(std::fmod(value,360.0)+360.0,360.0);
@@ -904,18 +896,18 @@ CommandResult OpcUaMotionController::Impl::move(AxisId id,double value,double sp
         if(std::abs(plcTarget-target)>1e-6)
             return fail(ErrorCategory::CapabilityUnsupported,"moveAbsolute","PLC 模角定位不能表达此跨圈目标，请使用有界相对运动",req.commandId);
     }
+    if (canceled()) return CommandResult::canceled("MOTION","move",req.commandId);
     auto r=write({{cmd+"PosSpeed",speed},{cmd+(relative?"Incpos":"Abspos"),commandValue}});
     if(!r.ok()) return r;
-    if(generation!=cancelGeneration.load() || watchdogStop.load() || !snapshot().plcSafety.motionAllowed())
+    if(canceled() || watchdogStop.load() || !snapshot().plcSafety.motionAllowed())
         return fail(ErrorCategory::Canceled,"move","运动启动已取消",req.commandId);
     ownedCommands.insert(index);activity.store(true);
     r=write({{exec,1}});
     if(!r.ok()) {(void)stop({index});return r;}
     const auto deadline=SteadyClock::now()+req.timeout;
-    bool acknowledged=false;
-    for(;;) {
-        if(quitting.load() || generation!=cancelGeneration.load()) {
-            if(connected) (void)stop({index});
+    for(bool acknowledged=false;;) {
+        if(quitting.load() || canceled()) {
+            if(connected) { auto stopped=stop({index}); if(!stopped.ok()) return stopped; }
             return CommandResult::canceled("MOTION","move",req.commandId);
         }
         if(watchdogStop.exchange(false)) {
@@ -929,7 +921,8 @@ CommandResult OpcUaMotionController::Impl::move(AxisId id,double value,double sp
             return fail(ErrorCategory::Unknown,"move","运动反馈中断或停止请求到达，结果以实际反馈为准",req.commandId);
         }
         const auto s=snapshot();const auto *state=s.axis(id);
-        bool unsafe=!s.plcSafety.motionAllowed() || state->quality!=DataQuality::Fresh || state->faulted || truth(".Enable");
+        bool unsafe=!s.plcSafety.motionAllowed() || state->quality!=DataQuality::Fresh || state->faulted || truth(".Enable") ||
+            (linkedRotation && !s.verifiedSzDzLink());
         const bool positive=target>a->position;
         unsafe=unsafe || (positive?(!state->positiveDirectionAllowed.value_or(false)||state->positiveSoftLimit.value_or(false)||state->positiveHardLimit.value_or(false)):
                                   (!state->negativeDirectionAllowed.value_or(false)||state->negativeSoftLimit.value_or(false)||state->negativeHardLimit.value_or(false)));
@@ -1179,6 +1172,8 @@ void OpcUaMotionController::Impl::run() {
             (void)attemptConnection();continue;
         }
         if(connected && SteadyClock::now()>=nextPoll) poll();
+        if (jogging == AxisId::TR && linkedTrJog && !snapshot().verifiedSzDzLink())
+            watchdogStop.store(true);
         if(connected && client) (void)UA_Client_run_iterate(client,0);
     }
     if(connected && !ownedCommands.empty()) (void)stop(ownedCommands);
@@ -1208,6 +1203,9 @@ CommandResult OpcUaMotionController::disconnect() {
         if(!impl_->ownedCommands.empty()) r=impl_->stop(impl_->ownedCommands);
         impl_->close();{std::lock_guard<std::mutex> l(impl_->snapshotMutex);impl_->snap.reconnectPending=false;impl_->snap.connectionDetail="已断开";}return r;
     },true);
+}
+CommandResult OpcUaMotionController::startFreeRunningMove(const FreeRunningMove &move,const CommandRequest &req) {
+    return opcflight::Flight<Impl>::start(*impl_,move,req);
 }
 CommandResult OpcUaMotionController::move(AxisId id,double value,double speed,bool relative,const CommandRequest &req) {
     const auto generation=impl_->cancelGeneration.load();
@@ -1253,6 +1251,7 @@ CommandResult OpcUaMotionController::jogStart(AxisId id,int direction,double spe
             {std::lock_guard<std::mutex> l(impl_->snapshotMutex);impl_->snap.commandStateUnknown=impl_->snap.commandStateUnknown||edgeAttempted;}
             impl_->record(r.error);return r;
         }
+        impl_->linkedTrJog = id == AxisId::TR && s.verifiedSzDzLink();
         impl_->jogging=id;
         return CommandResult::accepted(req.commandId);
     });

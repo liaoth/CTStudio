@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "pattern": "StandardCircular",
+  "count": 4,
+  "modeId": 0,
+  "epoch": 1,
+  "direction": 1,
+  "startDeg": 350,
+  "spanDeg": 360,
+  "pitchMm": 0,
+  "txOffsetMm": 0,
+  "latencyNs": 5,
+  "maxGapNs": 60,
+  "angleToleranceDeg": 0.1,
+  "liftToleranceMm": 0.05,
+  "feedback": [
+    [75, 327.5, 1, 9, -201.53],
+    [125, 12.5, 1, 9, -201.53],
+    [175, 57.5, 1, 9, -201.53],
+    [225, 102.5, 1, 9, -201.53],
+    [275, 147.5, 1, 9, -201.53],
+    [325, 192.5, 1, 9, -201.53],
+    [375, 237.5, 1, 9, -201.53],
+    [425, 282.5, 1, 9, -201.53]
+  ],
+  "frames": [
+    {"epoch":1, "modeId":0, "sequence":1, "hostReceiptNs":105},
+    {"epoch":1, "modeId":0, "sequence":2, "hostReceiptNs":205},
+    {"epoch":1, "modeId":0, "sequence":3, "hostReceiptNs":305},
+    {"epoch":1, "modeId":0, "sequence":4, "hostReceiptNs":405}
+  ]
+}

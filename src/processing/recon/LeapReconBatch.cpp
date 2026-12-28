@@ -402,6 +402,15 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                 out.errorText = QStringLiteral("Canceled");
                 return out;
             }
+            if (exportOpts.slabGate.requested()) {
+                if (!flushPendingWrite()) return out;
+                helical::clearProjectionMemoryCache();
+                if (!exportOpts.slabGate.resume()) {
+                    out.canceled = cancelFlag && cancelFlag->load();
+                    out.errorText = out.canceled ? QStringLiteral("Canceled") : QStringLiteral("Compute lock unavailable");
+                    return out;
+                }
+            }
             const int zStart = slabIdx * slabStep;
             const int slabNz = std::min(slabStep, totalNz - zStart);
 

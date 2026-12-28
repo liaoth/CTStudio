@@ -1,5 +1,11 @@
 # 构建、测试、安装与发布
 
+## Windows 工作站部署
+
+用同一个 Release 构建目录生成 CTStudio、AeosProfileTool、MotionCommissioningTool，然后运行 `cmake --install <构建目录> --prefix <新的部署目录>`。使用默认 vcpkg 依赖时，许可取自该 triplet 的 share。单独安装依赖时，配置阶段通过 OPENSSL_ROOT_DIR 指定含 bin 的实际安装前缀，通过 CT_OPENSSL_LICENSE_FILE 和 CT_OPEN62541_LICENSE_FILE 指定各自版本随附的许可文件。许可缺失会阻止安装。将整个部署目录一并移动，两个工作站启动脚本按自身位置定位程序。
+
+在没有开发工具路径的环境里运行 bin 下的 CTStudio-Reconstruction-Offline.cmd 和 CTStudio-Acquisition-Simulation.cmd。检查空配置保存、离线重建、模拟提示和退出。模拟入口不用于生产。双机接收部署请参阅 [工作站说明](CT_STATION_RECEIVER.md)。
+
 ## 前置条件
 
 Windows x64、C++20 MSVC、CMake>=3.25、Ninja、Qt>=6.5（含相同版本private headers）、OpenCV及contrib（core/imgproc/photo/ximgproc/xphoto）、wavelib、ZLIB。当前验收环境Qt6.11与MSVC14.44，不保证其他组合无需调整。

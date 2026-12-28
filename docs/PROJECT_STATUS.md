@@ -1,5 +1,52 @@
 # CTStudio 项目现状与源码地图
 
+## 2026-12-27 采集可靠性复核
+
+步进逐次核对 TX、SZ、DZ。连续运动的模拟与 PLC 实现绑定同一预检位姿，回退、起扫及最终停稳均核对四轴。硬件配置按同一解析规则读写，保存失败回退设备选项。本地导出和恢复仅使用清单中可核验的快照与成对数据、索引。射线源维护故障先发布状态，再完成异步任务。详见[验收记录](CT_STATION_ACCEPTANCE.md)。连续扫描估算位姿仍限诊断项目，现场标定与实机验收未完成。
+
+## 2026-12-27 面阵连续预转
+
+圆周、TX 偏置和螺旋的自由运行模拟及 OPC UA 路径共用 `src/acquisition/ContinuousLeadIn.h`。从名义起点关束反向定位 10°，经运动反馈核实稳速、越过起点后取帧。预转和有效采集共用一条连续运动轨迹。未改变步进和离线回放。限程运动由 `devices/motion/OpcUaFlight.h` 在已有客户端线程执行。已做回环验证，现场加速、制动、跟随、联锁及曝光时序待验收。参见[连续运动与部署](OPCUA_MOTION.md)。
+
+## 2026-12-27 采集与重建界面
+
+工作站首页及重建工作台共用无设备依赖的 ProjectionDiagram。采集设备告警在“安全与状态”，重建投影目录位于工作台顶部。重建示意、正交总览与 COR 候选条按数据就绪状态切换。参见[设计规范](UI_DESIGN_SPEC.md)及[模拟验收](CT_STATION_ACCEPTANCE.md)。
+
+## 2026-12-27 工作站入口
+
+默认单机首页提供采集配方、CT 重建和工作站设置。采集和重建模式分别允许空共享路径、空接收文件。离线重建不启动接收器，模拟入口不加载现场部署。见 [双机部署和无配置查看](CT_STATION_RECEIVER.md)。界面验收范围见 [验收记录](CT_STATION_ACCEPTANCE.md)。
+
+## 桌面账号
+
+桌面启动启用双角色策略。保留旧凭据库的操作员记录及内部最低权限标识。旧操作员启动设置映射为锁定，工程师与管理员均可修改扫描参数。
+
+## 面阵 CT 步进采集与重建接口联调（开发分支）
+
+面阵步进、连续的公共收帧和存储位于 `src/acquisition/AreaCapture.cpp`，自由运行帧校验在 `AreaFrameStream.cpp`。步进用 `StepFramePump` 在阻塞运动期间持续排空，暂停恢复更换采集代次。仅把稳定后选中的帧编为连续的存储序号。新建圆周、TX 偏置和已确认同步的螺旋配方在纯模拟时保持出束。实机圆周继承已批准的组合默认策略，TX 偏置或轴联动保留关束门禁。实机曝光滞后与跨角度出束尚待验收。
+
+2026-12-27 自由运行连续扫描已接入模拟及 OPC UA 运动后端。圆周、TX 偏置和螺旋共用 `ContinuousTrajectory` 的收帧校验。步进和连续共用角度、升程及面阵 ROI 裁剪。连续采集集中在 `src/acquisition/ContinuousAcquisition.cpp`，外触发和自由运行共用探测器准备、写入、预览、进度和计数核对。桌面选择面阵连续 CT 后默认自由运行，显示运行环境、推算转速及最低投影数提示。P300 实机路径需要厂商后端和匹配的设备时序记录。所有自由运行估算投影均禁止正式发布。现场边界见[连续帧校验](CT_STATION_RECEIVER.md#连续扫描离线回放)。
+
+当前工作区以 2fa34c80 为基线，已同步 PR #21 至 21c3e192，复用其原子暂停状态及标定发布校验。已集成步进圆周、TX 偏置及 SZ/DZ 联动螺旋。入口为采集配方面板的面阵步进 CT。执行在 `src/acquisition/StepAcquisition.cpp`，轨迹约束在 `AreaTrajectory.cpp`，ROI 复核在 `src/ui/components/AreaCtFields.cpp`。螺旋采用先升降、后分度、稳定后采集，保留启动时的 SZ/DZ 高度差。TX 偏置只核对手动定位后的实测值。
+
+保存的投影及位姿索引可供人工核验。[双机接收进程](CT_STATION_RECEIVER.md)可按配置从只读共享补收步进分块，写入独立 TIFF，并启动增量试算和封存复核。在线扫描优先，离线补收任务支持协作暂停和恢复。接收器、手动队列与重建工作台通过 `ReconComputeLease` 在共享本机临时目录的进程间协调，整卷可在层段之间让出计算资源。发布前和重启复用前统一检查切片序列、尺寸、16 位 TIFF 结构和会话绑定。桌面已接入管理员切换模式、重建托盘入口、进度、试算查看及受限参数的配方回传。尚未开放实机自由运行采集。交互式试算开始前排队。已完成任务可保留原结果另存重算，并从历史参数中选择待同步的版本。现有硬触发路径不用于替代现场自由运行。CPU 算法测试、模拟设备和回环 PLC 测试均不能替代实机验收。
+
+### 当前验收记录与现场依赖
+
+2026-12-27 工作区 Release 回归 12 组通过，435 项通过、8 项跳过。另测功能区矩阵，125% 通过，150% 的大窗口尺寸仍受屏幕限制。工作站包已在本机解压验证，实际依赖与跳过项见[验收明细](CT_STATION_ACCEPTANCE.md#联调回归与部署包)。以下保留此前阶段的历史结果。
+
+见[工作站分阶段验收](CT_STATION_ACCEPTANCE.md)与[桌面部署、时序回放及配方同步](CT_STATION_RECEIVER.md)。2026-12-26 的界面证据位于 out/acceptance/station9-zh_CN 和 station9-en_US，采用 Qt 离屏渲染。部署文件和模拟样例不得作为现场设备参数。
+
+- MSVC、Qt 6.10.2、CPU 模拟验收。CtOpcMotion 45、CtAcquisition 118、CtStation 8、CtHelicalRecon 8、CtRecon 30，Debug 和 Release 分组累计各 209 项通过、5 项跳过。跳过真实 4343HE、S300、螺旋和锥束数据集、CUDA 对照。
+- Debug 首轮 TX 分块提交遇到访问被拒绝。为 Windows 清单原子替换的重命名和权限错误增加最多 4 次短暂重试。保留失败返回。模拟读取器临时占用后 Debug TX 单项连续 4 次通过，随后重跑 Release 采集和工作站、Debug 工作站通过。其余组使用本轮修复前的通过记录。详见 out/release-desktop8.log、out/debug-motion-ws.log、out/debug-desktop8.log、out/debug-tx9.log、out/release-desktop10.log、out/debug-desktop10.log。
+- 中英文重建工作站在隔离目录启动接收、显式退出和离线回执通过。回放样例输出 350/440/530/620 度，重复帧在第 3 行报 SequenceGap。上述均为模拟记录。
+
+### 先前步进接口联调记录及持续有效的现场依赖
+
+- 使用 MSVC 19.43、Qt 6.10.2、LEAP CPU 构建，Debug 和 Release 分组回归 CtOpcMotion、CtAcquisition、CtStation、CtHelicalRecon 和 CtRecon，各 205 项通过、5 项跳过。运动组在更新旋转中心算法前完成，其余四组使用 2fa34c80。CtStation 从采集套件拆分单独计时。另针对模拟 F12 发令和反馈不同步的情况连续验证 12 次。跳过项涉及 4343HE、S300、真实螺旋和锥束数据集、CUDA 数值对照。
+- 现场需要核对自由运行每个探测器模式的曝光时刻、主机收帧时延与抖动、PLC 反馈时间基准及回绕。当前收帧插值用于回放、模拟采集及已配置时序标定的实机诊断，均标记为估算。需通过[重建会话协议](contracts/recon_session_v1_protocol.md)的位姿及时间源门槛才能发布正式结果。
+- 已校正的 UInt16 投影缺少定量空气尺度时应等待标定。采集侧尚未提供各模式的 `effectiveAirI0` 和可选零点，不得按位深推断、重复执行暗亮场校正或把模拟空气值用于实机。还需实测 TR 正向映射、SZ 到物体 Z 的方向与 TX 偏置符号在各翻转模式下的一致性。
+- 双机尚需验证实体千兆网络断线恢复、磁盘压力与长时间运行。当前本地保存完成只代表本机导出完成，不能当作远端已收妥。
+
 ## 2026-12-26 统一 CT 重建架构一期 + 二期（LLNL/LEAP CBCT / Fan-Beam / Laminography CL、新版 BHC/iBHC、FS-MAR/NMAR 与全自动/混合批量队列，`feat/unified-leap-cbct-recon`）
 
 - 引入开源 **LLNL/LEAP**（MIT `LLNL-CODE-848657`，`FetchContent` 锁定 `63c954454415f4e4d5f0a7b2fb8c63700c52f842`，支持 `FETCHCONTENT_SOURCE_DIR_LEAP` 与 `LEAP_GPU=NVIDIA|None` 自动/手动切换）纯 C++/CUDA 静态核心 `ct_leap_core`（零 Python/PyTorch 依赖）。

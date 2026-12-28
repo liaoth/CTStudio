@@ -19,6 +19,8 @@
 - [AEOS 曝光寻优实现](AEOS_IMPLEMENTATION.md)：自动/半自动流程、档案工具、证据与实机边界。
 
 - [项目现状与目录职责](PROJECT_STATUS.md)：当前实现、硬件边界、源码地图。
+- [CT 工作站分阶段验收](CT_STATION_ACCEPTANCE.md) 区分模拟回归、现场验证和交付状态。可用[模拟复测工具](../tools/verify-ct-station.py)重复检查六种扫描组合与分块恢复。
+- [面阵步进 CT 双机接收](CT_STATION_RECEIVER.md) 提供缓存、接收、自动重建、验片和故障恢复的联调说明。
 - [采集与重建文件](CAPTURE_OUTPUT.md)：DR / CT 输出、异步保存队列、格式、几何与 VG 配置导出。
 - [构建、测试、安装与发布](BUILD_AND_RELEASE.md)：主程序、两类设备库、模板、离线验证。
 - [维护与清理规则](MAINTENANCE.md)：源码/生成物/SDK/运行数据的归属与清理方法。

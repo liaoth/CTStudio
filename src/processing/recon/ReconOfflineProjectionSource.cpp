@@ -311,6 +311,14 @@ FinalManifestVerification CommittedStreamProjectionSource::verifyFinalManifestIn
         }
     }
 
+    if (!header_.stationCalibrated) {
+        out.ok = true;
+        out.publishable = false;
+        out.errorText = QStringLiteral(
+            "Station is not calibrated (stationCalibrated=false); archive and image integrity verified, official publication blocked");
+        return out;
+    }
+
     out.ok = true;
     out.publishable = true;
     return out;

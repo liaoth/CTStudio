@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "source": "//ACQ/CTCache",
+  "archive": "D:/CTArchive",
+  "once": false,
+  "profiles": {
+    "P300_AREA/0": {
+      "autoReconstruct": false,
+      "version": "",
+      "effectiveAirI0": 0,
+      "zeroOffset": 0,
+      "positiveTr": "",
+      "szToObjectZSign": 0,
+      "volumeMm": [],
+      "recipeId": "",
+      "recipeVersion": 1
+    }
+  }
+}

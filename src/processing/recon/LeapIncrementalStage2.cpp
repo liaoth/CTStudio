@@ -135,9 +135,8 @@ bool LeapIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
     }
 
     if (pauseRequested_.load(std::memory_order_acquire)) {
-        parkAtSafeBoundary(SessionExecutionPhase::AutoCorProbe, ResumeGranularity::StageRestart,
-                           QStringLiteral("Paused before Auto-COR probe (resumes from stage entry)"));
-        return true;
+        return parkAtSafeBoundary(SessionExecutionPhase::AutoCorProbe, ResumeGranularity::StageRestart,
+                                  QStringLiteral("Paused before Auto-COR probe (resumes from stage entry)"), error);
     }
     setCurrentPhase(SessionExecutionPhase::AutoCorProbe, /*nonInterruptible=*/true,
                     QStringLiteral("Probe-row Auto-COR sweep runs per stage; yields cleanly before fine sweep or on completion"));
@@ -168,7 +167,7 @@ bool LeapIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
     const std::uint64_t budgetBytes = resolvePhaseMemoryBudgetBytes(options_.maxAutoCorMemoryBytesOverride);
 
     if (requiredBytes > budgetBytes) {
-        state_ = SessionRunState::MemoryInsufficient;
+        storeState(SessionRunState::MemoryInsufficient);
         pendingWork_.memoryInsufficient = true;
         pendingWork_.requiredMemoryBytes = requiredBytes;
         pendingWork_.budgetMemoryBytes = budgetBytes;
@@ -188,7 +187,7 @@ bool LeapIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
     try {
         projSlab.assign(static_cast<std::size_t>(nViews) * subFrameN, 0.0f);
     } catch (const std::bad_alloc &) {
-        state_ = SessionRunState::MemoryInsufficient;
+        storeState(SessionRunState::MemoryInsufficient);
         pendingWork_.memoryInsufficient = true;
         pendingWork_.requiredMemoryBytes = requiredBytes;
         pendingWork_.budgetMemoryBytes = budgetBytes;
@@ -261,9 +260,8 @@ bool LeapIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
         }
     }
     if (pauseRequested_.load(std::memory_order_acquire)) {
-        parkAtSafeBoundary(SessionExecutionPhase::AutoCorProbe, ResumeGranularity::StageRestart,
-                           QStringLiteral("Paused between Auto-COR coarse and fine sweep (StageRestart)"));
-        return true;
+        return parkAtSafeBoundary(SessionExecutionPhase::AutoCorProbe, ResumeGranularity::StageRestart,
+                                  QStringLiteral("Paused between Auto-COR coarse and fine sweep (StageRestart)"), error);
     }
 
     const double fineStep = std::clamp(options_.autoCorFineStepPx, 0.1, 0.5);
@@ -358,7 +356,7 @@ bool LeapIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
             .arg(detRows)
             .arg(peakGain, 0, 'f', 4);
     pendingWork_.waitingForAutoCor = false;
-    state_ = SessionRunState::Active;
+    tryTransitionState(SessionRunState::WaitingForCor, SessionRunState::Active);
     setCurrentPhase(SessionExecutionPhase::Idle, false);
     writeStateFile(progress_.corRecord.note);
     return true;
@@ -393,7 +391,7 @@ bool LeapIncrementalReconSession::executeDeferredStage2Recompute(const std::atom
     }
 
     auto markMemoryInsufficient = [&](std::uint64_t reqBytes, const QString &detail) {
-        state_ = SessionRunState::MemoryInsufficient;
+        storeState(SessionRunState::MemoryInsufficient);
         pendingWork_.memoryInsufficient = true;
         pendingWork_.requiredMemoryBytes = reqBytes;
         pendingWork_.budgetMemoryBytes = budgetBytes;
@@ -418,7 +416,8 @@ bool LeapIncrementalReconSession::executeDeferredStage2Recompute(const std::atom
                 parkAtSafeBoundary(SessionExecutionPhase::Stage2SlabRar, ResumeGranularity::InPlaceSlabBoundary,
                                    QStringLiteral("Paused Stage-2 slab RAR after %1/%2 slabs")
                                        .arg(stage2CompletedSlabCount_)
-                                       .arg(slabs_.size()));
+                                       .arg(slabs_.size()),
+                                   error);
                 return false;
             }
             auto &sp = slabs_[static_cast<std::size_t>(sIdx)];
@@ -504,13 +503,14 @@ bool LeapIncrementalReconSession::executeDeferredStage2Recompute(const std::atom
             sp.accumVolume.assign(slabVol.begin(),
                                   slabVol.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(sp.zCount) * sliceN));
             stage2CompletedSlabCount_ = sIdx + 1;
-            saveCurrentCheckpoint(SessionExecutionPhase::Stage2SlabRar, ResumeGranularity::InPlaceSlabBoundary);
+            saveCurrentCheckpoint(SessionExecutionPhase::Stage2SlabRar, ResumeGranularity::InPlaceSlabBoundary, loadState());
             if (pauseRequested_.load(std::memory_order_acquire) &&
                 stage2CompletedSlabCount_ < static_cast<int>(slabs_.size())) {
                 parkAtSafeBoundary(SessionExecutionPhase::Stage2SlabRar, ResumeGranularity::InPlaceSlabBoundary,
                                    QStringLiteral("Paused Stage-2 slab RAR at safe boundary %1/%2")
                                        .arg(stage2CompletedSlabCount_)
-                                       .arg(slabs_.size()));
+                                       .arg(slabs_.size()),
+                                   error);
                 return false;
             }
         }
@@ -522,7 +522,8 @@ bool LeapIncrementalReconSession::executeDeferredStage2Recompute(const std::atom
     // Non-interruptible once launched; check pause cleanly BEFORE starting (reports StageRestart).
     if (pauseRequested_.load(std::memory_order_acquire)) {
         parkAtSafeBoundary(SessionExecutionPhase::Stage2VolumetricMarBhc, ResumeGranularity::StageRestart,
-                           QStringLiteral("Paused before non-interruptible volumetric MAR/iBHC stage (StageRestart)"));
+                           QStringLiteral("Paused before non-interruptible volumetric MAR/iBHC stage (StageRestart)"),
+                           error);
         return false;
     }
     setCurrentPhase(SessionExecutionPhase::Stage2VolumetricMarBhc, /*nonInterruptible=*/true,

@@ -82,6 +82,34 @@ io::LoadedCtImage makeLoadedFloatSlice(const recon::ReconSliceResult &res, doubl
 
 } // namespace
 
+HelicalReconStudioDialog::ComputeRequest HelicalReconStudioDialog::offlineRequest() {
+    const auto onWait = [alive=dialogAlive_, self=QPointer<HelicalReconStudioDialog>(this),
+                         badge=statusBadge_->text()](bool waiting) {
+        postToStudioUi(alive, self, [waiting,badge](HelicalReconStudioDialog *dlg) {
+            dlg->statusBadge_->setText(waiting ? ct::i18n::tr("Waiting") : badge);
+            dlg->telemetryLabel_->setText(waiting
+                ? ct::i18n::tr("Waiting for compute resources. Online reconstruction has priority.") : badge);
+        });
+    };
+    return [cancel=cancelFlag_, onWait](recon::ReconComputeLease &lease, QString &error,
+                                       recon::ReconExportOptions *options) {
+        if (!lease.acquire(cancel.get(), onWait)) {
+            error = cancel->load() ? ct::i18n::tr("Canceled") : ct::i18n::tr("Compute lock unavailable");
+            return false;
+        }
+        if (options) options->slabGate = lease.offlineGate(cancel.get(), onWait);
+        return true;
+    };
+}
+
+bool HelicalReconStudioDialog::finishIfCanceled() {
+    if (!cancelFlag_ || !cancelFlag_->load()) return false;
+    const auto message = ct::i18n::tr("Canceled");
+    telemetryLabel_->setText(message);
+    setBusyState(false, message);
+    return true;
+}
+
 void HelicalReconStudioDialog::onBrowseInputDir() {
     const QString init = inputDirEdit_->text().isEmpty() ? AppSettings::instance().lastImageDirectory() : inputDirEdit_->text();
     const QString dir = QFileDialog::getExistingDirectory(this, ct::i18n::tr("Select Projection Directory"), init);
@@ -135,7 +163,7 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
     auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([alive, self, dir, cleanDir, reuseEdited, editedGeom, reqBackend, cancel]() {
+    QThreadPool::globalInstance()->start([request=offlineRequest(), alive, self, dir, cleanDir, reuseEdited, editedGeom, reqBackend, cancel]() {
         recon::ReconDatasetInfo info = recon::scanReconDataset(dir, editedGeom.forceRawBinary);
         recon::ReconGeometry geom = reuseEdited ? editedGeom : info.detectedGeometry;
         if (info.valid) {
@@ -144,6 +172,8 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
         recon::DarkFlatCache dfCache;
         QString dfErr;
         recon::OrthogonalScoutResult scouts;
+        recon::ReconComputeLease compute(false);
+        if (info.valid && !request(compute, info.errorText, nullptr)) info.valid = false;
         if (info.valid) {
             if (recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr)) {
                 auto be = recon::createReconBackend(geom.modality, reqBackend);
@@ -155,13 +185,24 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
         postToStudioUi(alive, self, [info = std::move(info), cleanDir, geom, reuseEdited, dfCache = std::move(dfCache), scouts = std::move(scouts)](HelicalReconStudioDialog *dlg) mutable {
                 dlg->progressBar_->setRange(0, 100);
                 dlg->progressBar_->setValue(100);
-                if (!info.valid) {
+                if (!info.valid || dlg->cancelFlag_->load()) {
+                    // Keep the previous valid dataset and its path together on failure.
+                    if (dlg->scanInfo_.valid) dlg->inputDirEdit_->setText(dlg->scanInputRootDir_);
                     dlg->pendingBatchEditApply_ = false;
+                    if (dlg->finishIfCanceled()) return;
                     dlg->setBusyState(false, ct::i18n::tr("Load Failed"));
                     ui::setPropertyIfChanged(dlg->statusLed_, "status", QStringLiteral("fault"));
                     dlg->telemetryLabel_->setText(info.errorText);
                     return;
                 }
+                // A fresh import invalidates the old preview, even when scout generation fails.
+                dlg->lastScouts_={};
+                dlg->lastSlice_={};
+                dlg->lastCorCandidates_.clear();
+                dlg->corStrip_->setCandidates({},0);
+                dlg->corResultLabel_->clear();
+                dlg->sliceCanvas_->clear();
+                dlg->sliceInfoLabel_->setText(ct::i18n::tr("No slice preview yet"));
                 dlg->scanInfo_ = std::move(info);
                 dlg->scanInputRootDir_ = cleanDir;
                 dlg->darkFlatCache_ = std::move(dfCache);
@@ -260,14 +301,16 @@ void HelicalReconStudioDialog::onRunAutoCor() {
     auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([alive, self, info, geom, roi, dfCache = dfSnap, opts, profile, reqBackend, cancel]() mutable {
+    QThreadPool::globalInstance()->start([request=offlineRequest(), alive, self, info, geom, roi, dfCache = dfSnap, opts, profile, reqBackend, cancel]() mutable {
         auto cb = [alive, self](const recon::ReconProgress &p) {
             postToStudioUi(alive, self, [p](HelicalReconStudioDialog *dlg) { dlg->updateStatusTelemetry(p); });
         };
         recon::CorSearchResult res;
         bool dfUpdated = false;
         QString dfErr;
-        if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
+        recon::ReconComputeLease compute(false);
+        if (!request(compute, dfErr, nullptr) ||
+            !recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
             res.errorText = dfErr;
         } else {
             auto be = recon::createReconBackend(geom.modality, reqBackend);
@@ -302,6 +345,7 @@ void HelicalReconStudioDialog::onRunAutoCor() {
                     dlg->setBusyState(false, ct::i18n::tr("COR Ready"));
                 } else {
                     dlg->corResultLabel_->setText(res.errorText);
+                    if (dlg->finishIfCanceled()) return;
                     dlg->telemetryLabel_->setText(res.errorText);
                     dlg->setBusyState(false, ct::i18n::tr("COR Failed"));
                 }
@@ -327,14 +371,16 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
     auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([alive, self, info, geom, roi, dfCache = dfSnap, zMm, profile, reqBackend, cancel]() mutable {
+    QThreadPool::globalInstance()->start([request=offlineRequest(), alive, self, info, geom, roi, dfCache = dfSnap, zMm, profile, reqBackend, cancel]() mutable {
         auto cb = [alive, self](const recon::ReconProgress &p) {
             postToStudioUi(alive, self, [p](HelicalReconStudioDialog *dlg) { dlg->updateStatusTelemetry(p); });
         };
         recon::ReconSliceResult res;
         bool dfUpdated = false;
         QString dfErr;
-        if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
+        recon::ReconComputeLease compute(false);
+        if (!request(compute, dfErr, nullptr) ||
+            !recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
             res.errorText = dfErr;
         } else {
             auto be = recon::createReconBackend(geom.modality, reqBackend);
@@ -381,6 +427,7 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
                     dlg->telemetryLabel_->setText(dlg->sliceInfoLabel_->text());
                     dlg->setBusyState(false, ct::i18n::tr("Preview Ready"));
                 } else {
+                    if (dlg->finishIfCanceled()) return;
                     dlg->telemetryLabel_->setText(res.errorText);
                     dlg->setBusyState(false, ct::i18n::tr("Preview Failed"));
                 }
@@ -436,14 +483,17 @@ void HelicalReconStudioDialog::onStartBatchExport() {
     auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([alive, self, info, geom, roi, dfCache = dfSnap, expOpts, profile, overrides, cancel]() mutable {
+    QThreadPool::globalInstance()->start([request=offlineRequest(), alive, self, info, geom, roi, dfCache = dfSnap, expOpts, profile, overrides, cancel]() mutable {
         auto cb = [alive, self](const recon::ReconProgress &p) {
             postToStudioUi(alive, self, [p](HelicalReconStudioDialog *dlg) { dlg->updateStatusTelemetry(p); });
         };
         recon::ReconBatchResult res;
         bool dfUpdated = false;
         QString dfErr;
-        if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
+        recon::ReconComputeLease compute(false);
+        if (!request(compute, dfErr, &expOpts) ||
+            !recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
+            res.canceled = cancel->load();
             res.errorText = dfErr;
         } else {
             auto be = recon::createReconBackend(geom.modality, expOpts.backend);

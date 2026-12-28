@@ -1,4 +1,5 @@
 #include "ui/components/SafetyStatusBanner.h"
+#include "i18n/TranslatorLoader.h"
 #include "ui/components/PlcStatusStrip.h"
 
 #include "acquisition/AcquisitionRuntime.h"
@@ -94,7 +95,7 @@ SafetyStatusBanner::SafetyStatusBanner(acq::AcquisitionRuntime *runtime,
     detailLabel_->setVisible(false);
     row->addWidget(detailLabel_);
 
-    roleButton_ = new QPushButton(QCoreApplication::translate("CtStudio", "Operator (operator)"), this);
+    roleButton_ = new QPushButton(ct::i18n::tr("Require sign-in"), this);
     roleButton_->setObjectName(QStringLiteral("SafetyRoleButton"));
     roleButton_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     roleButton_->setProperty("roleKind", QStringLiteral("operator"));
@@ -109,7 +110,7 @@ SafetyStatusBanner::SafetyStatusBanner(acq::AcquisitionRuntime *runtime,
     lockBtn_->setProperty("variant", QStringLiteral("secondary"));
     lockBtn_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     lockBtn_->setVisible(false);
-    lockBtn_->setToolTip(QCoreApplication::translate("CtStudio", "Lock privileged session immediately and drop to Operator role"));
+    lockBtn_->setToolTip(ct::i18n::tr("Lock this session immediately"));
     IconManager::instance().bind(lockBtn_, QStringLiteral("lock_closed"), 16);
     connect(lockBtn_, &QPushButton::clicked, this, [this]() {
         if (onRequestLockSession) onRequestLockSession();
@@ -269,7 +270,7 @@ void SafetyStatusBanner::refreshFromRuntime() {
     const bool compact = property("compactBanner").toBool();
     const bool locked = runtime_->auth().isLocked();
     const auto userId = QString::fromStdString(dm.currentUserId());
-    const QString fullRoleText = locked
+    const QString fullRoleText = locked && userId.isEmpty() ? ct::i18n::tr("Require sign-in") : locked
         ? QCoreApplication::translate("CtStudio", "Locked · %1").arg(userId)
         : QStringLiteral("%1 (%2)").arg(detail::panels::friendlyRoleName(role), userId);
     const QString roleText = compact

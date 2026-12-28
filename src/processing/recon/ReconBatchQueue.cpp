@@ -1,4 +1,5 @@
 #include "processing/recon/ReconBatchQueue.h"
+#include "processing/recon/ReconComputeLease.h"
 
 #include "Logging.h"
 #include "processing/helical/HelicalEngine.h"
@@ -225,14 +226,7 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             continue;
         }
 
-        if (cancelFlag && cancelFlag->load()) {
-            item.state = BatchQueueItemState::Canceled;
-            item.errorText = QStringLiteral("Canceled");
-            summary.canceled = true;
-            if (itemUpdatedCb) itemUpdatedCb(idx, item);
-            continue;
-        }
-
+        ReconComputeLease compute(false);
         const auto tItem0 = std::chrono::steady_clock::now();
         item.errorText.clear();
         item.summaryText.clear();
@@ -253,6 +247,24 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             bp.itemProgress = sub;
             progressCb(bp);
         };
+
+        const auto onWait = [&](bool waiting) {
+            emitProgress(item.state, waiting ? QStringLiteral("Waiting for compute resources")
+                                             : QStringLiteral("Resuming reconstruction"));
+        };
+        const auto admitted = [&] {
+            if (compute.acquire(cancelFlag,onWait)) return true;
+            helical::clearHelicalProjectionCache();
+            const bool canceled = cancelFlag && cancelFlag->load();
+            item.state = canceled ? BatchQueueItemState::Canceled : BatchQueueItemState::Failed;
+            item.errorText = canceled ? QStringLiteral("Canceled") : QStringLiteral("Compute lock unavailable");
+            item.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tItem0).count();
+            if (canceled) summary.canceled = true;
+            else { ++summary.failedItems; ++processedEnabled; }
+            if (itemUpdatedCb) itemUpdatedCb(idx, item);
+            return false;
+        };
+        if (!admitted()) continue;
 
         // 1) Scan metadata & resolve geometry (per-item custom snapshot vs auto-scanned + shared templates)
         emitProgress(BatchQueueItemState::Scanning, QStringLiteral("Scanning metadata & air field..."));
@@ -404,6 +416,7 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             continue;
         }
 
+        if (!admitted()) continue;
         const ReconRoiBox geomFullRoi = computeGeometryFullFovRoi(geom);
         ReconRoiBox fullFovRoi = item.useCustomGeometry ? geomFullRoi : info.suggestedRoi;
         // Always ensure fullFovRoi spans at least the physical geometry full XY FOV so off-center
@@ -445,6 +458,7 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
         // 4) COR stage: either high-accuracy two-stage auto COR or locked manual COR
         item.corZMm = corZMm;
         if (item.autoCor) {
+            if (!admitted()) continue;
             item.state = BatchQueueItemState::CalibratingCor;
             if (itemUpdatedCb) itemUpdatedCb(idx, item);
             emitProgress(BatchQueueItemState::CalibratingCor, QStringLiteral("High-accuracy two-stage COR calibration..."));
@@ -530,6 +544,7 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
 
         // Live center-slice preview callback for unattended operator inspection
         if (previewCb) {
+            if (!admitted()) continue;
             const ReconSliceResult centerSlice = backend->reconstructSingleSlice(
                 info, geom, finalRoi, dfCache.darkPixels, dfCache.airPixels,
                 corZMm, itemHwProfile, cancelFlag, nullptr);
@@ -538,16 +553,7 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             }
         }
 
-        // Check cancellation BEFORE creating output directory or writing recon_metadata.json
-        if (cancelFlag && cancelFlag->load()) {
-            item.state = BatchQueueItemState::Canceled;
-            item.errorText = QStringLiteral("Canceled");
-            summary.canceled = true;
-            item.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tItem0).count();
-            if (itemUpdatedCb) itemUpdatedCb(idx, item);
-            helical::clearHelicalProjectionCache();
-            continue;
-        }
+        if (!admitted()) continue;
 
         // 6) Full volume slab reconstruction & resume-safe export
         item.state = BatchQueueItemState::Reconstructing;
@@ -557,6 +563,7 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
         ReconExportOptions expOpts = options.exportTemplate;
         expOpts.outputDir = item.outputDir;
         expOpts.backend = itemBackendKind;
+        expOpts.slabGate = compute.offlineGate(cancelFlag,onWait);
 
         const ReconBatchResult batchRes = backend->reconstructVolumeBatch(
             info, geom, finalRoi, dfCache.darkPixels, dfCache.airPixels, expOpts,

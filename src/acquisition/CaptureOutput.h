@@ -10,6 +10,7 @@ struct PreviewImagePacket;
 struct CaptureOptions {
     QString root, dr = "tif", ct = "tif", part;
     int cacheGiB = 64;
+    bool retainStepCache = false;
     bool prepare() const;
     QString create(bool tomography, QString name) const;
 };

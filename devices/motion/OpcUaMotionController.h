@@ -56,6 +56,7 @@ public:
     AxisConfig axisConfig(AxisId id) const;
     CommandResult connect();
     CommandResult disconnect();
+    CommandResult startFreeRunningMove(const FreeRunningMove &, const CommandRequest &);
     CommandResult move(AxisId axis, double value, double speed, bool relative,
                        const CommandRequest &request);
     CommandResult moveSimultaneous(const std::vector<std::pair<AxisId, double>> &targets,

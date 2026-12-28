@@ -660,7 +660,7 @@ struct AutoExposureSession::Impl {
     }
     template<class F> CommandResult launch(F fn,bool cleanupOnly=false,
         std::function<CommandResult(const aeos::Snapshot &)> validate={}) {
-        const auto generation=cancelGeneration.load();
+        const auto launchGeneration=cancelGeneration.load();
         if (!cleanupOnly) {
             const auto access = requireEngineerAccess("launch");
             if (!access.ok()) return access;
@@ -680,7 +680,7 @@ struct AutoExposureSession::Impl {
             if(cleanupOnly) {
                 if(!leaseId.load() || !cancelFlag.load()) return CommandResult::success();
             } else {
-                if(generation!=cancelGeneration.load() || (cancelFlag.load() && leaseId.load()))
+                if(launchGeneration!=cancelGeneration.load() || (cancelFlag.load() && leaseId.load()))
                     return rejected(QStringLiteral("AEOS 已取消或正在安全停止"));
                 if(validate) {
                     const auto result=validate(view);

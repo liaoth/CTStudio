@@ -40,6 +40,8 @@ struct SampleTiming {
     SystemClock::time_point hostUtc{};
     TimestampOrigin origin = TimestampOrigin::HostReceiptOnly;
     bool timeSynchronized = false;
+    SteadyClock::time_point feedbackMonotonic{};
+    SteadyClock::time_point dequeueMonotonic{};
 };
 
 enum class AssociationKind {
@@ -55,6 +57,7 @@ struct SampleAssociation {
     std::optional<double> actualAngleDeg;
     std::optional<double> actualSzMm;
     std::optional<double> actualDzMm;
+    std::optional<double> actualTxMm;
     double exposureAngleSpanDeg = 0.0;
     AssociationKind kind = AssociationKind::StaticPosition;
     bool trusted = false;
@@ -91,6 +94,9 @@ struct ImageFrame {
     // Transient full detector frame for the preview calibration worker only.
     std::shared_ptr<const std::vector<std::uint16_t>> previewSource;
 };
+
+struct AreaScanRoi;
+ErrorInfo applyAreaRecipeRoi(ImageFrame &frame, const AreaScanRoi &roi);
 
 struct LineSampleMeta {
     std::uint64_t lineSequence = 0;

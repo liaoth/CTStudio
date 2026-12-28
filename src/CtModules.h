@@ -99,6 +99,7 @@ public:
     std::function<void(ImageWindow *,
                        std::function<void(bool saved, bool canceled, const QString &error)>)>
         onSaveDocumentOverride;
+    bool reconstructionEnabled=true;
     std::function<void()> onQuitRequested;
 
     FilterParameterDialog *filterDialog() const;
@@ -268,5 +269,8 @@ private:
 };
 
 void applySavedShortcuts(workbench::CommandRegistry &registry);
+
+int snapshotWorkspace(workbench::WorkbenchShell &,ImageModule &,DeviceModule &,
+                      acq::AcquisitionRuntime &,const QString &directory);
 
 } // namespace ct

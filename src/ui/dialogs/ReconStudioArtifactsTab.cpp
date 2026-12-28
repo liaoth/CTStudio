@@ -415,12 +415,14 @@ void HelicalReconStudioDialog::onRunAutoBhc() {
     auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([alive, self, info, geom, roi, dfCache = dfSnap, zMm, profile, reqBackend, cancel]() mutable {
+    QThreadPool::globalInstance()->start([request=offlineRequest(), alive, self, info, geom, roi, dfCache = dfSnap, zMm, profile, reqBackend, cancel]() mutable {
         recon::AutoBhcEstimateResult res;
         QString dfErr;
         const bool isSinogram = (geom.modality == recon::ReconModality::FanBeam &&
                                  geom.fanInputLayout == recon::FanInputLayout::SingleSinogram2D);
-        if (!isSinogram && !recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr)) {
+        recon::ReconComputeLease compute(false);
+        if (!request(compute, dfErr, nullptr) ||
+            (!isSinogram && !recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr))) {
             res.errorText = dfErr;
         } else {
             res = recon::estimateAutoBhcStrength(info, geom, roi, dfCache.darkPixels, dfCache.airPixels,
@@ -435,6 +437,7 @@ void HelicalReconStudioDialog::onRunAutoBhc() {
                 self->progressBar_->setRange(0, 100);
                 self->progressBar_->setValue(100);
                 if (!res.ok) {
+                    if (self->finishIfCanceled()) return;
                     self->setBusyState(false, ct::i18n::tr("Auto-BHC Failed"));
                     self->telemetryLabel_->setText(res.errorText);
                     return;

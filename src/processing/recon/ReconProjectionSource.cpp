@@ -54,6 +54,22 @@ bool computeFileSha256AndSize(const QString &path, QString *outSha256, qint64 *o
     return true;
 }
 
+bool computeFilePrefixSha256(QFile &f, qint64 prefixLen, QString *outSha256) {
+    if (prefixLen < 0 || !f.seek(0)) return false;
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    qint64 remaining = prefixLen;
+    char buf[65536];
+    while (remaining > 0) {
+        const qint64 want = std::min<qint64>(remaining, static_cast<qint64>(sizeof(buf)));
+        const qint64 n = f.read(buf, want);
+        if (n <= 0) return false;
+        h.addData(QByteArrayView(buf, n));
+        remaining -= n;
+    }
+    if (outSha256) *outSha256 = QString::fromLatin1(h.result().toHex());
+    return true;
+}
+
 RawProjectionPixelType mapPixelFormatString(const QString &fmt) {
     const QString low = fmt.trimmed().toLower();
     if (low == QStringLiteral("float32") || low == QStringLiteral("f32")) return RawProjectionPixelType::Float32;
@@ -141,6 +157,8 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
     header_ = {};
     watermark_ = {};
     lastParsedJsonlOffset_ = 0;
+    lastParsedPrefixSha256_.clear();
+    jsonlObserved_ = false;
     recordsByIndex_.clear();
     untrustedCount_ = 0;
     outOfToleranceCount_ = 0;
@@ -209,6 +227,23 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
     h.helical.szToObjectZSign = (hel.value(QStringLiteral("szToObjectZSign")).toInt(1) < 0) ? -1 : 1;
 
     const QJsonObject geomObj = root.value(QStringLiteral("geometry")).toObject();
+    if (root.contains(QStringLiteral("stationCalibrated"))) {
+        const QJsonValue v = root.value(QStringLiteral("stationCalibrated"));
+        if (!v.isBool()) {
+            if (error) *error = QStringLiteral("scan_session.json stationCalibrated must be a boolean");
+            return false;
+        }
+        h.stationCalibrated = v.toBool();
+    } else if (geomObj.contains(QStringLiteral("stationCalibrated"))) {
+        const QJsonValue v = geomObj.value(QStringLiteral("stationCalibrated"));
+        if (!v.isBool()) {
+            if (error) *error = QStringLiteral("scan_session.json geometry.stationCalibrated must be a boolean");
+            return false;
+        }
+        h.stationCalibrated = v.toBool();
+    } else {
+        h.stationCalibrated = true;
+    }
     h.geomCalibVersion = geomObj.value(QStringLiteral("geomCalibVersion")).toString();
     h.sodMm = geomObj.value(QStringLiteral("sodMm")).toDouble(0.0);
     h.sddMm = geomObj.value(QStringLiteral("sddMm")).toDouble(0.0);
@@ -387,6 +422,7 @@ bool CommittedStreamProjectionSource::refresh(ProjectionSourceWatermark *outWate
     watermark_.ignoredTrailingPartialLine = false;
     const QString jsonlPath = QDir(runDir_).filePath(QStringLiteral("projections.committed.jsonl"));
     if (QFileInfo::exists(jsonlPath)) {
+        jsonlObserved_ = true;
         QFile jf(jsonlPath);
         if (!jf.open(QIODevice::ReadOnly)) {
             if (error) *error = QStringLiteral("Cannot open projections.committed.jsonl");
@@ -399,6 +435,18 @@ bool CommittedStreamProjectionSource::refresh(ProjectionSourceWatermark *outWate
             if (outWatermark) *outWatermark = watermark_;
             if (error) *error = watermark_.conflictReason;
             return false;
+        }
+        if (lastParsedJsonlOffset_ > 0) {
+            QString curPrefixSha;
+            if (!computeFilePrefixSha256(jf, lastParsedJsonlOffset_, &curPrefixSha) ||
+                curPrefixSha != lastParsedPrefixSha256_) {
+                watermark_.hasConflict = true;
+                watermark_.conflictReason =
+                    QStringLiteral("projections.committed.jsonl already-committed prefix was modified on disk");
+                if (outWatermark) *outWatermark = watermark_;
+                if (error) *error = watermark_.conflictReason;
+                return false;
+            }
         }
         if (fileSize > lastParsedJsonlOffset_) {
             jf.seek(lastParsedJsonlOffset_);
@@ -495,7 +543,16 @@ bool CommittedStreamProjectionSource::refresh(ProjectionSourceWatermark *outWate
                 pos = nextPos;
             }
             lastParsedJsonlOffset_ += pos;
+            if (lastParsedJsonlOffset_ > 0) {
+                computeFilePrefixSha256(jf, lastParsedJsonlOffset_, &lastParsedPrefixSha256_);
+            }
         }
+    } else if (jsonlObserved_ && lastParsedJsonlOffset_ > 0) {
+        watermark_.hasConflict = true;
+        watermark_.conflictReason = QStringLiteral("projections.committed.jsonl disappeared after session open");
+        if (outWatermark) *outWatermark = watermark_;
+        if (error) *error = watermark_.conflictReason;
+        return false;
     }
 
     recomputeWatermark();
@@ -607,6 +664,23 @@ bool CommittedStreamProjectionSource::loadProjectionPixels(int projectionIndex1B
                                                            QString *error) const {
     CommittedProjectionRecord rec;
     if (!readProjectionRecord(projectionIndex1Based, &rec, error)) return false;
+    if (!isSafeRelativePath(rec.relativePath)) {
+        if (error) *error = QStringLiteral("Rejected unsafe relative path: %1").arg(rec.relativePath);
+        return false;
+    }
+    if (rec.sha256.size() == 64) {
+        QString actualSha;
+        qint64 actualSize = 0;
+        const QString absPath = QDir(runDir_).filePath(rec.relativePath);
+        if (!computeFileSha256AndSize(absPath, &actualSha, &actualSize, error)) return false;
+        if (actualSize != rec.byteLength || actualSha.compare(rec.sha256, Qt::CaseInsensitive) != 0) {
+            if (error) {
+                *error = QStringLiteral("Projection #%1 image file mismatch vs committed byteLength/sha256")
+                             .arg(projectionIndex1Based);
+            }
+            return false;
+        }
+    }
     return loadImageFileBySpec(rec.relativePath,
                                rec.pixelFormat,
                                rec.storageContainer,

@@ -33,6 +33,37 @@ QString yearDir(const QString &root) {
     return QDir(root).filePath(QString::number(QDate::currentDate().year()));
 }
 QString numbered(quint64 n) { return QString::number(n).rightJustified(6, '0'); }
+bool matchesFile(const QString &path,const QJsonValue &digest,qint64 size=-1) {
+    QFile file(path);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    return !QFileInfo(path).isSymLink() && file.open(QIODevice::ReadOnly) &&
+           (size<0 || file.size()==size) && hash.addData(&file) && file.error()==QFileDevice::NoError &&
+           hash.result().toHex()==digest.toString().toLatin1().toLower();
+}
+
+// Only committed pairs may supply pixels and poses, including after a crash.
+bool verifyCapture(const QString &run,const QJsonObject &manifest,quint64 expected,QStringList &indices) {
+    if (manifest["formatVersion"].toInt()!=1 || !expected) return false;
+    for (const QString key:{"recipe","devices","calibration","geometry"})
+        if (!matchesFile(run+"/"+key+".json",manifest[key+"Sha256"])) return false;
+    quint64 samples=0;
+    for (const auto &item:manifest["committedChunks"].toArray()) {
+        const auto entry=item.toObject();
+        const auto id=indices.size()+1;
+        const auto suffix=numbered(id);
+        const auto name="samples-"+suffix+".jsonl";
+        const auto data="chunk-"+suffix+".bin";
+        const auto count=entry["samples"].toInteger();
+        const auto size=entry["bytes"].toInteger();
+        if (entry["index"].toInteger()!=id || entry["indexFile"]!=name || entry["file"]!=data ||
+            count<=0 || quint64(count)>expected-samples || size<=0 ||
+            !matchesFile(run+"/index/"+name,entry["indexSha256"]) ||
+            !matchesFile(run+"/data/"+data,entry["sha256"],size)) return false;
+        indices.append(name);
+        samples+=quint64(count);
+    }
+    return samples==expected;
+}
 } // namespace
 bool CaptureOptions::prepare() const {
     if (root.isEmpty() || !QDir::isAbsolutePath(root) ||
@@ -206,20 +237,38 @@ QString exportCapture(const QString &run, const QString &dest, const ScanRecipe 
     const auto sealed = run + "/output-geometry.json";
     if (!QFile::exists(sealed) && !saveFile(sealed, QJsonDocument(frozen).toJson()))
         return "保存几何记录失败";
-    for (const auto item : manifest["committedChunks"].toArray()) {
-        const auto entry = item.toObject();
-        QFile chunk(run + "/data/chunk-" + numbered(entry["index"].toInt()) + ".bin");
-        QCryptographicHash hash(QCryptographicHash::Sha256);
-        if (!chunk.open(QIODevice::ReadOnly) || !hash.addData(&chunk) ||
-            hash.result().toHex() != entry["sha256"].toString().toLatin1().toLower())
-            return "采集分块校验失败";
-    }
+    QStringList indices;
+    if (!verifyCapture(run,manifest,expected,indices))
+        return "采集快照、分块或索引校验失败，已保留原始数据";
     const bool ct = r.kind == ScanKind::AreaStepCT || r.kind == ScanKind::AreaContinuousCT;
     const bool line = r.kind == ScanKind::LineCT || r.kind == ScanKind::LineDR;
     const QString ext = ct || r.kind == ScanKind::LineCT ? opt.ct : opt.dr;
     const int group = std::max(1, int(r.kind == ScanKind::AreaDR       ? r.averageFrames
                                       : r.kind == ScanKind::AreaStepCT ? r.framesPerProjection
                                                                        : 1));
+    // Preserve measured axes when the temporary chunk store is released.
+    // Recovery also uses the frozen recipe, never a workstation default.
+    const auto frozenMeta = readObject(run + "/recipe.json");
+    const auto pattern = frozenMeta["scanPattern"].toString();
+    const bool helical = pattern == "Helical";
+    const bool txOffset = pattern == "TxOffset";
+    if (ct && !frozenMeta.isEmpty() &&
+        (helical || txOffset || r.scanPattern == CtScanPattern::Helical || r.scanPattern == CtScanPattern::TxOffset)) {
+        // RunStore deliberately strips the workstation path from portable snapshots.
+        auto portable = frozenMeta;
+        portable.insert("projectRoot",QStringLiteral(""));
+        ScanRecipe checked;
+        if (!recipeFromJson(portable, &checked, nullptr, false) ||
+            checked.kind != ScanKind::AreaStepCT || !checked.areaRoi.isValid() ||
+            quint64(checked.projectionCount)*checked.framesPerProjection != expected ||
+            checked.framesPerProjection != quint32(group) || checked.scanSpanDeg != r.scanSpanDeg ||
+            (!helical && !txOffset))
+            return "投影轨迹或源帧数与冻结配方不一致";
+    }
+    QSaveFile poses(dest + "/ProjectionPoses.jsonl");
+    if (ct && !poses.open(QIODevice::WriteOnly)) return "无法创建投影位姿索引";
+    QCryptographicHash posesHash(QCryptographicHash::Sha256);
+    QJsonArray framePoses;
     QJsonArray files, angles;
     QByteArray csv = "Index,AngleDeg\r\n";
     QString err;
@@ -255,7 +304,11 @@ QString exportCapture(const QString &run, const QString &dest, const ScanRecipe 
             if (!data.open(QIODevice::ReadOnly))
                 return "无法读取线阵图像";
             const auto output = stem + "." + ext;
-            if (!save(dest + "/" + output, data.readAll()))
+            const auto pixels=data.readAll();
+            if (data.error()!=QFileDevice::NoError || meta["artifactName"]!=stem ||
+                QCryptographicHash::hash(pixels,QCryptographicHash::Sha256).toHex()!=meta["sha256"].toString().toLatin1())
+                return "线阵图像校验失败";
+            if (!save(dest + "/" + output, pixels))
                 return err;
             files.append(output);
         }
@@ -264,13 +317,14 @@ QString exportCapture(const QString &run, const QString &dest, const ScanRecipe 
         std::vector<quint64> sums;
         quint64 count = 0;
         double angle = 0;
-        for (const auto &name : index.entryList({"samples-*.jsonl"}, QDir::Files, QDir::Name)) {
+        for (const auto &name : indices) {
             QFile idx(index.filePath(name));
             if (!idx.open(QIODevice::ReadOnly))
                 return "无法读取采集索引";
             QFile chunk(run + "/data/chunk-" + QFileInfo(name).completeBaseName().mid(8) + ".bin");
             if (!chunk.open(QIODevice::ReadOnly))
                 return "无法读取采集帧";
+            const auto first=count;
             while (!idx.atEnd()) {
                 const auto row = QJsonDocument::fromJson(idx.readLine()).object();
                 if (!count) {
@@ -282,7 +336,8 @@ QString exportCapture(const QString &run, const QString &dest, const ScanRecipe 
                 if (w <= 0 || h <= 0 || row["width"].toInt() != w || row["height"].toInt() != h ||
                     row["byteLength"].toInteger() != len || !row["valid"].toBool() ||
                     row["sequence"].toInteger() != qint64(count + 1) ||
-                    !chunk.seek(row["byteOffset"].toInteger(-1)))
+                    row["validBits"].toInt()!=bits || row["byteOffset"].toInteger(-1)!=chunk.pos() ||
+                    len>chunk.size()-chunk.pos())
                     return "帧序号、尺寸或状态异常";
                 sumKv += row["actualKv"].toDouble();
                 sumUa += row["actualMicroAmp"].toDouble();
@@ -293,6 +348,15 @@ QString exportCapture(const QString &run, const QString &dest, const ScanRecipe 
                     if (count % group && std::abs(a - angle) > 0.001)
                         return "同组投影角度不一致";
                     angle = a;
+                    if ((txOffset || helical) && !row["actualTxMm"].isDouble())
+                        return "缺少转台 TX 实测位置";
+                    if (helical && (!row["actualSzMm"].isDouble() || !row["actualDzMm"].isDouble()))
+                        return "缺少螺旋 SZ/DZ 实测位置";
+                    QJsonObject pose;
+                    for (const char *key : {"sequence", "epoch", "deviceHardwareSequence",
+                                            "actualAngleDeg", "actualTxMm", "actualSzMm", "actualDzMm"})
+                        if (row.contains(key)) pose.insert(key,row[key]);
+                    framePoses.append(pose);
                 }
                 auto data = chunk.read(len);
                 if (data.size() != len)
@@ -315,11 +379,25 @@ QString exportCapture(const QString &run, const QString &dest, const ScanRecipe 
                     return err.isEmpty() ? QString("图像导出失败") : err;
                 files.append(file);
                 if (ct) {
+                    QFile projection(dest + "/Projections/" + file);
+                    QCryptographicHash digest(QCryptographicHash::Sha256);
+                    if (!projection.open(QIODevice::ReadOnly) || !digest.addData(&projection))
+                        return "无法校验投影文件";
+                    QJsonObject entry{{"schemaVersion",1}, {"projectionIndex",qint64(count/group)},
+                                      {"file","Projections/"+file}, {"byteCount",projection.size()},
+                                      {"sha256",QString::fromLatin1(digest.result().toHex())},
+                                      {"sourceFrames",framePoses}};
+                    const auto record = QJsonDocument(entry).toJson(QJsonDocument::Compact) + '\n';
+                    if (poses.write(record) != record.size()) return "写入投影位姿索引失败";
+                    posesHash.addData(record);
+                    framePoses = {};
                     angles.append(angle);
                     csv +=
                         QByteArray::number(count / group) + "," + QByteArray::number(angle, 'g', 16) + "\r\n";
                 }
             }
+            if (first==count || !chunk.atEnd() || idx.error()!=QFileDevice::NoError)
+                return "采集索引与分块长度不一致";
         }
         if (count != expected || count % group)
             return "采集帧数量不匹配";
@@ -329,12 +407,12 @@ QString exportCapture(const QString &run, const QString &dest, const ScanRecipe 
     if (line && !QDir(dest).mkpath("Index"))
         return "无法创建线阵索引";
     if (line)
-        for (const auto &f : QDir(run + "/index").entryList({"*.jsonl"}, QDir::Files))
+        for (const auto &f : indices)
             if (!QFile::copy(run + "/index/" + f, dest + "/Index/" + f))
                 return "线阵角度索引保存失败";
     const auto geometry = geo.vg(w, h, r.scanSpanDeg, angles);
     QJsonObject info{{"schemaVersion", 1},
-                     {"recipe", readObject(run + "/recipe.json")},
+                     {"recipe", frozenMeta},
                      {"devices", readObject(run + "/devices.json")},
                      {"calibration", readObject(run + "/calibration.json")},
                      {"width", w},
@@ -367,13 +445,17 @@ QString exportCapture(const QString &run, const QString &dest, const ScanRecipe 
         info.insert("objectPixelMm",
                     QJsonArray{geo.pitchX * geo.sod / geo.sdd, geo.pitchY * geo.sod / geo.sdd});
     }
-    if (!saveFile(dest + "/Acquisition.json", QJsonDocument(info).toJson()))
-        return "保存采集参数失败";
     if (ct) {
+        if (!poses.commit()) return "提交投影位姿索引失败";
+        info.insert("projectionPoses","ProjectionPoses.jsonl");
+        info.insert("projectionPosesSha256",QString::fromLatin1(posesHash.result().toHex()));
         if (!saveFile(dest + "/Angles.csv", csv))
             return "保存投影角度失败";
         if (geometry.isEmpty())
             return "缺少有效几何标定，已保留原始数据";
+    }
+    // The legacy VG description only represents a stationary centred turntable.
+    if (ct && !helical && !txOffset) {
         QJsonObject images{{"directory", "Projections/"},
                            {"files", files},
                            {"dataType", "UInt16"},
@@ -387,6 +469,9 @@ QString exportCapture(const QString &run, const QString &dest, const ScanRecipe 
         if (!saveFile(dest + "/VG_Reconstruction.json", QJsonDocument(vg).toJson()))
             return "VG 重建参数写入失败";
     }
+    // Publish the descriptor last so that an interrupted export is distinguishable.
+    if (!saveFile(dest + "/Acquisition.json", QJsonDocument(info).toJson()))
+        return "保存采集参数失败";
     return {};
 }
 

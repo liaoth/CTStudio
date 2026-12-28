@@ -2,6 +2,10 @@
 
 CTStudio 是基于 Qt 6 Widgets、SARibbon、Qt Advanced Docking System 与 OpenCV 4.12 的工业 DR／CT 图像采集、处理与计量桌面工作台。通用窗口外壳由可安装的 [WorkbenchKit](docs/WORKBENCHKIT.md) 提供；CTStudio 在启动时编译注册图像、设备、日志和设置模块，默认最大化启动，支持全停靠窗口自动隐藏（Auto-Hide）与 Visual Studio 2026 Fluent UI 深色／浅色／Cool Breeze／高对比度主题。
 
+## 查看采集与重建界面
+
+默认单机首页可点“采集配方”或“CT 重建”。Windows 部署目录下，双击 `bin/CTStudio-Reconstruction-Offline.cmd` 可直接打开重建工作台，不用配置 JSON。双击 `bin/CTStudio-Acquisition-Simulation.cmd` 查看临时模拟面阵步进配方，数据随临时项目清理。两种入口不修改已保存的启动模式。启用自动接收前请先阅读[部署说明](docs/CT_STATION_RECEIVER.md)。
+
 ## 当前状态与工程入口
 
 主程序、WorkbenchKit及两类独立设备库均已存在；采集流程可在模拟系统运行。SDK契约测试和模拟成功不等于真实硬件放行，真机能力仍须按硬件确认表验收。当前实现、目录地图和限制见[PROJECT_STATUS](docs/PROJECT_STATUS.md)，当前未闭环代码审核台账见[代码审核与未闭环台账（2026-12-20）](docs/CODE_AUDIT_2026-12-20.md)。

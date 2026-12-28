@@ -247,6 +247,9 @@ void testCancelMaintenanceFallbackAndStaleCarryover() {
         std::chrono::steady_clock::time_point frozenAt = std::chrono::steady_clock::now();
         std::mutex gateMutex;
         std::condition_variable gateCv;
+        std::atomic<bool> missingOffFeedback{false};
+        bool holdOff = true;
+        bool waitingForOff = false;
         bool holdPollEntry = false;
         bool holdPollExit = false;
         bool waitingAtEntry = false;
@@ -348,6 +351,16 @@ void testCancelMaintenanceFallbackAndStaleCarryover() {
         }
         xrayworx::Result requestXRayOff(xrayworx::Telemetry &t) override {
             xrayOffCalls.fetch_add(1);
+            if (missingOffFeedback.load()) {
+                t.xrayActualOn.reset();
+                return xrayworx::Result::success();
+            }
+            {
+                std::unique_lock lock(gateMutex);
+                waitingForOff = true;
+                gateCv.notify_all();
+                gateCv.wait_for(lock, std::chrono::seconds(2), [&]{return !holdOff;});
+            }
             inMaint.store(false);
             xrayOn.store(false);
             t.tubeState = xrayworx::TubeState::Operational;
@@ -376,13 +389,28 @@ void testCancelMaintenanceFallbackAndStaleCarryover() {
     maint.kind = xrayworx::AutoFunction::Refresh;
     auto maintFut = src.runMaintenance(maint);
     std::this_thread::sleep_for(std::chrono::milliseconds(25));
-    const auto offRes = src.requestXRayOff().get();
+    auto off = src.requestXRayOff();
+    {
+        std::unique_lock lock(backend->gateMutex);
+        EXPECT(backend->gateCv.wait_for(lock, std::chrono::seconds(1), [&]{return backend->waitingForOff;}));
+        EXPECT(maintFut.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout);
+        backend->holdOff = false;
+        backend->gateCv.notify_all();
+    }
+    const auto offRes = off.get();
     EXPECT(!offRes);
+    EXPECT(src.snapshot().state == xrayworx::State::Faulted);
     EXPECT(backend->cancelMaintCalls.load() >= 1);
     EXPECT(backend->xrayOffCalls.load() >= 1);
     EXPECT(src.snapshot().telemetry.confirmedXRayOff());
     const auto maintRes = maintFut.get();
     EXPECT(!maintRes);
+    EXPECT(static_cast<bool>(src.resetFault().get()));
+
+    backend->missingOffFeedback.store(true);
+    EXPECT(src.requestXRayOff().get().code == xrayworx::ErrorCode::StaleState);
+    EXPECT(src.snapshot().state == xrayworx::State::Faulted);
+    backend->missingOffFeedback.store(false);
     EXPECT(static_cast<bool>(src.resetFault().get()));
 
     // N5: Carried-over fresh=true with an old updatedAtMono MUST expire inside query() ITSELF

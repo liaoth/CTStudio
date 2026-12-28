@@ -847,10 +847,10 @@ std::optional<ImageFrame> VarexD4343Adapter::pollFrame(std::chrono::milliseconds
 
     std::unique_lock<std::mutex> lock(impl_->mutex);
     impl_->lastFreshAt = SteadyClock::now();
-    if (impl_->currentEpoch == 0) {
-        // Late frame arriving after stop/switch: discard via epoch barrier (T05)!
+    // Discard late frames after stop/switch. Simulate a gap on demand during free run.
+    if (!impl_->currentEpoch || (!impl_->opts.useRealHardware && impl_->opts.simLoseFrame &&
+        impl_->activeCfg.trigger == TriggerMode::FreeRunning && vframe->sequence == 2))
         return std::nullopt;
-    }
     ImageFrame out;
     out.identity.runId = impl_->activeRunId;
     out.identity.pairId = impl_->activePair;
@@ -863,7 +863,7 @@ std::optional<ImageFrame> VarexD4343Adapter::pollFrame(std::chrono::milliseconds
     out.height = vframe->height;
     out.strideBytes = vframe->strideBytes;
     out.validBits = vframe->validBits;
-    out.timing.hostMonotonic = SteadyClock::now();
+    out.timing.hostMonotonic = vframe->receivedMonotonic;
     out.timing.hostUtc = vframe->receivedAt;
     out.timing.origin = TimestampOrigin::HostReceiptOnly;
     out.corrections = impl_->corrState;

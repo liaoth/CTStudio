@@ -5,6 +5,7 @@
 #include "processing/recon/ReconScheduler.h"
 #include "ui/components/UiPrimitives.h"
 #include "ui/theme/IconManager.h"
+#include "ui/theme/ThemeManager.h"
 
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -57,18 +58,19 @@ QLabel *makeNoteLabel(const QString &text = {}) {
     return lbl;
 }
 
-QFormLayout *addScrollFormTab(QTabWidget *tabs, const QString &title) {
+QFormLayout *addScrollFormTab(QTabWidget *tabs, const QString &title, const QString &detail = {}) {
     auto *body = new QWidget;
     auto *form = new QFormLayout(body);
     form->setContentsMargins(10, 8, 12, 10);
     form->setVerticalSpacing(7);
     form->setHorizontalSpacing(10);
-    form->setRowWrapPolicy(QFormLayout::DontWrapRows);
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
     form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     auto *scroll = ui::wrapScrollableBody(body, tabs);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    tabs->addTab(scroll, title);
+    const int index = tabs->addTab(scroll, title);
+    if (!detail.isEmpty()) tabs->setTabToolTip(index, detail);
     return form;
 }
 
@@ -77,7 +79,7 @@ QFormLayout *addScrollFormTab(QTabWidget *tabs, const QString &title) {
 void HelicalReconStudioDialog::buildParameterTabs() {
     paramTabs_ = new QTabWidget(this);
     paramTabs_->setObjectName(QStringLiteral("HelicalParamTabs"));
-    paramTabs_->setMinimumWidth(280);
+    paramTabs_->setMinimumWidth(theme::metrics().controlHeight*12);
     paramTabs_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
 
     // -------------------------------------------------------------------------
@@ -88,20 +90,17 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     inputDirEdit_ = new QLineEdit;
     inputDirEdit_->setObjectName(QStringLiteral("HelicalInputDirEdit"));
     inputDirEdit_->setPlaceholderText(ct::i18n::tr("Select projection folder (.rvct / .tif / raw / CTStudio)..."));
-    auto *browseInBtn = new QPushButton(ct::i18n::tr("Browse"));
-    browseInBtn->setAutoDefault(false);
-    IconManager::instance().bind(browseInBtn, QStringLiteral("folder_open"), 16);
-    connect(browseInBtn, &QPushButton::clicked, this, &HelicalReconStudioDialog::onBrowseInputDir);
-    auto *inRow = new QHBoxLayout;
-    inRow->setContentsMargins(0, 0, 0, 0);
-    inRow->setSpacing(4);
-    inRow->addWidget(inputDirEdit_, 1);
-    inRow->addWidget(browseInBtn);
-    fGeom->addRow(ct::i18n::tr("Projection Dir"), inRow);
+    inputDirEdit_->setClearButtonEnabled(true);
 
+    const auto section=[&](const QString &name) {
+        auto *label=new QLabel(name);
+        label->setObjectName("CtInspectorHeading");
+        fGeom->addRow(label);
+    };
+    section(ct::i18n::tr("Projection data"));
     datasetSummaryLabel_ = makeNoteLabel(ct::i18n::tr("No dataset loaded"));
     fGeom->addRow(ct::i18n::tr("Detected Meta"), datasetSummaryLabel_);
-    fGeom->addRow(ui::createDividerLine(paramTabs_));
+    section(ct::i18n::tr("Imaging geometry"));
 
     sodSpin_ = makeDblSpin(1.0, 5000.0, 500.0, 4, 0.5, QStringLiteral(" mm"));
     sddSpin_ = makeDblSpin(2.0, 10000.0, 1000.0, 4, 0.5, QStringLiteral(" mm"));
@@ -122,6 +121,7 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     auto *voxRow = new QHBoxLayout;
     voxRow->setContentsMargins(0, 0, 0, 0);
     voxRow->setSpacing(4);
+    voxelSizeSpin_->setMinimumWidth(voxelSizeSpin_->sizeHint().width() + theme::metrics().formGap);
     voxRow->addWidget(voxelSizeSpin_, 1);
     voxRow->addWidget(autoVoxBtn);
 
@@ -149,6 +149,7 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     fGeom->addRow(ct::i18n::tr("SDD"), sddSpin_);
     fGeom->addRow(ct::i18n::tr("Detector Pixel Size"), pixelSizeSpin_);
     fGeom->addRow(ct::i18n::tr("Voxel Size"), voxRow);
+    section(ct::i18n::tr("Detector and rotation"));
     fGeom->addRow(ct::i18n::tr("Total Frames"), totalFramesSpin_);
     fGeom->addRow(ct::i18n::tr("Detector Rows (H)"), detRowsSpin_);
     fGeom->addRow(ct::i18n::tr("Detector Cols (W)"), detColsSpin_);
@@ -196,7 +197,7 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     // -------------------------------------------------------------------------
     // Tab 2: Dark / Air Normalization & COR Calibration
     // -------------------------------------------------------------------------
-    QFormLayout *fCor = addScrollFormTab(paramTabs_, ct::i18n::tr("Dark / Air / COR"));
+    QFormLayout *fCor = addScrollFormTab(paramTabs_, ct::i18n::tr("COR setup"), ct::i18n::tr("Dark / Air / COR"));
 
     corSpin_ = makeDblSpin(0.0, 16384.0, 1011.0, 2, 0.5, QStringLiteral(" px"));
     auto *corBox = new QVBoxLayout;
@@ -294,7 +295,7 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     // -------------------------------------------------------------------------
     // Tab 4: ROI & Full-Volume Export
     // -------------------------------------------------------------------------
-    QFormLayout *fRoi = addScrollFormTab(paramTabs_, ct::i18n::tr("ROI / Export"));
+    QFormLayout *fRoi = addScrollFormTab(paramTabs_, ct::i18n::tr("ROI output"), ct::i18n::tr("ROI / Export"));
 
     xMinSpin_ = makeDblSpin(-500.0, 500.0, -34.0, 2, 1.0, QStringLiteral(" mm"));
     xMaxSpin_ = makeDblSpin(-500.0, 500.0, 34.0, 2, 1.0, QStringLiteral(" mm"));
@@ -385,7 +386,7 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     // -------------------------------------------------------------------------
     // Tab 5: Dynamic Hardware Scheduler
     // -------------------------------------------------------------------------
-    QFormLayout *fHw = addScrollFormTab(paramTabs_, ct::i18n::tr("Hardware Schedule"));
+    QFormLayout *fHw = addScrollFormTab(paramTabs_, ct::i18n::tr("Compute"), ct::i18n::tr("Hardware Schedule"));
     hwDetectedLabel_ = makeNoteLabel(QStringLiteral("—"));
     fHw->addRow(ct::i18n::tr("Detected Hardware"), hwDetectedLabel_);
 

@@ -4,7 +4,7 @@
 #include <QScopeGuard>
 #include <utility>
 #include "RunStore.h"
-
+#include "StationRecipeStore.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -13,16 +13,14 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
-
+#include <QThread>
 #include <cstdio>
 #include <fstream>
 #include <iomanip>
 #include <mutex>
 #include <sstream>
-
 namespace ct::acq {
 namespace {
-
 std::uint32_t computeCrc32(const std::uint8_t *data, std::size_t len,
                            std::uint32_t seed = 0xFFFFFFFFU) {
     std::uint32_t crc = seed;
@@ -35,13 +33,11 @@ std::uint32_t computeCrc32(const std::uint8_t *data, std::size_t len,
     }
     return ~crc;
 }
-
 std::string toHex32(std::uint32_t v) {
     std::ostringstream oss;
     oss << std::hex << std::setfill('0') << std::setw(8) << v;
     return oss.str();
 }
-
 std::string sha256File(const std::filesystem::path &path) {
     QFile f(QString::fromStdWString(path.wstring()));
     if (!f.open(QIODevice::ReadOnly)) return {};
@@ -49,28 +45,31 @@ std::string sha256File(const std::filesystem::path &path) {
     if (!hash.addData(&f)) return {};
     return QString::fromLatin1(hash.result().toHex()).toStdString();
 }
-
 std::string sha256Bytes(const QByteArray &bytes) {
     return QString::fromLatin1(
                QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex())
         .toStdString();
 }
-
 bool atomicWriteJson(const std::filesystem::path &target, const QJsonObject &obj,
                      std::string *errOut = nullptr) {
-    QSaveFile file(QString::fromStdWString(target.wstring()));
-    if (!file.open(QIODevice::WriteOnly)) {
-        if (errOut) *errOut = file.errorString().toStdString();
+    const auto payload=QJsonDocument(obj).toJson(QJsonDocument::Indented);
+    for (int attempt=0;;++attempt) {
+        QSaveFile file(QString::fromStdWString(target.wstring()));
+        if (file.open(QIODevice::WriteOnly) && file.write(payload)==payload.size()) {
+            if (file.commit()) return true;
+#ifdef Q_OS_WIN
+            // A concurrent reader without delete sharing can briefly block replacement.
+            if (target.filename()=="manifest.json" && attempt<4 &&
+                (file.error()==QFileDevice::RenameError || file.error()==QFileDevice::PermissionsError)) {
+                QThread::msleep(12);
+                continue;
+            }
+#endif
+        }
+        if (errOut) *errOut=file.errorString().toStdString();
         return false;
     }
-    const QByteArray payload = QJsonDocument(obj).toJson(QJsonDocument::Indented);
-    if (file.write(payload) != payload.size() || !file.commit()) {
-        if (errOut) *errOut = file.errorString().toStdString();
-        return false;
-    }
-    return true;
 }
-
 QJsonObject correctionJson(const CorrectionState &c) {
     return QJsonObject{
         {QStringLiteral("rawUncorrected"), c.rawUncorrected},
@@ -80,9 +79,7 @@ QJsonObject correctionJson(const CorrectionState &c) {
         {QStringLiteral("hostDarkSubtracted"), c.hostDarkSubtracted},
         {QStringLiteral("hostGainNormalized"), c.hostGainNormalized}};
 }
-
 } // namespace
-
 struct RunStore::Impl {
     struct CommittedChunk {
         int index = 0;
@@ -91,12 +88,10 @@ struct RunStore::Impl {
         std::uint64_t bytes = 0;
         std::uint64_t sampleCount = 0;
         std::string crc32Hex;
-        std::string sha256Hex;
+        std::string sha256Hex, indexSha;
     };
-
     std::size_t chunkTargetBytes = 8ULL * 1024ULL * 1024ULL;
     mutable std::mutex mutex;
-
     std::unique_ptr<detail::RunWriteLease> active;
     bool injectedWriteFail = false;
     CreateFailure createFailure = CreateFailure::None;
@@ -106,7 +101,6 @@ struct RunStore::Impl {
     std::uint64_t plannedSamples = 0;
     std::uint64_t committedSamples = 0;
     SystemClock::time_point startedAt{};
-
     std::filesystem::path runDir;
     std::string recipeSha256;
     std::string devicesSha256;
@@ -114,7 +108,6 @@ struct RunStore::Impl {
     std::string calibrationSha256;
     std::string autoExposureReportSha256;
     std::string autoExposureContextSha256;
-
     int openChunkIndex = 0;
     std::filesystem::path openChunkPartPath;
     std::filesystem::path openIndexPartPath;
@@ -123,19 +116,15 @@ struct RunStore::Impl {
     std::uint64_t openChunkBytes = 0;
     std::uint64_t openChunkSamples = 0;
     std::uint32_t runningCrcSeed = 0xFFFFFFFFU;
-
     std::vector<CommittedChunk> committedChunks;
-
     bool openNextPartFilesLocked(std::string *err, bool failIndexOpen = false) {
         ++openChunkIndex;
         std::ostringstream cName;
         cName << "chunk-" << std::setfill('0') << std::setw(6) << openChunkIndex;
         openChunkPartPath = runDir / "data" / (cName.str() + ".bin.part");
-
         std::ostringstream iName;
         iName << "samples-" << std::setfill('0') << std::setw(6) << openChunkIndex;
         openIndexPartPath = runDir / "index" / (iName.str() + ".jsonl.part");
-
         chunkStream.open(openChunkPartPath, std::ios::binary | std::ios::trunc);
         if (!failIndexOpen) indexStream.open(openIndexPartPath, std::ios::binary | std::ios::trunc);
         if (!chunkStream.is_open() || !indexStream.is_open()) {
@@ -209,6 +198,7 @@ struct RunStore::Impl {
                 {QStringLiteral("bytes"), static_cast<qint64>(c.bytes)},
                 {QStringLiteral("samples"), static_cast<qint64>(c.sampleCount)},
                 {QStringLiteral("crc32"), QString::fromStdString(c.crc32Hex)},
+                {"indexSha256", QString::fromStdString(c.indexSha)},
                 {QStringLiteral("sha256"), QString::fromStdString(c.sha256Hex)}});
         }
         m.insert(QStringLiteral("committedChunks"), chunksArr);
@@ -269,6 +259,8 @@ struct RunStore::Impl {
         cc.sampleCount = openChunkSamples;
         cc.crc32Hex = toHex32(~runningCrcSeed);
         cc.sha256Hex = chunkSha;
+        cc.indexSha = sha256File(finalIndexPath);
+        if (cc.indexSha.empty()) return ErrorInfo::make(ErrorCategory::Storage,"RunStore","index","Frame index checksum failed");
 
         const std::uint64_t addedSamples = openChunkSamples;
         committedChunks.push_back(std::move(cc));
@@ -386,6 +378,13 @@ ErrorInfo RunStore::createRun(const std::filesystem::path &projectRoot,
     // (including universal areaRoi, prePositioning, and scanPattern via canonical serializer).
     QJsonObject recipeObj = recipeToJson(frozenRecipe, /*includeFormatVersion=*/true);
     recipeObj.remove(QStringLiteral("projectRoot"));
+    if (!snapshots.stationProject.empty()) {
+        const auto binding=bindStationRecipe(QString::fromStdWString(snapshots.stationProject.wstring()),
+                                             QString::fromStdString(runId),recipeObj);
+        if (binding.isEmpty()) return ErrorInfo::make(ErrorCategory::Storage,"RunStore",
+                                                      "stationRecipe","Cannot freeze reconstruction recipe");
+        recipeObj["stationRecipe"]=binding;
+    }
 
     QJsonObject devicesObj{
         {QStringLiteral("formatVersion"), 1},
@@ -407,6 +406,13 @@ ErrorInfo RunStore::createRun(const std::filesystem::path &projectRoot,
         {QStringLiteral("centerOfRotationOffsetPx"), snapshots.geometry.centerOfRotationOffsetPx},
         {QStringLiteral("detectorTiltDeg"), snapshots.geometry.detectorTiltDeg},
         {QStringLiteral("detectorOffsetXMm"), snapshots.geometry.detectorOffsetXMm}};
+
+    for (const auto &mode : snapshots.detector.capabilities.modes)
+        if (mode.modeId == frozenRecipe.detectorModeId)
+            geomObj.insert("bin",QJsonArray{mode.binX,mode.binY});
+    const auto &config = snapshots.detector.activeConfig;
+    geomObj.insert("appliedCorrections",QJsonObject{{"offsetApplied",config.enableOffsetCorr},
+        {"gainApplied",config.enableGainCorr},{"defectMapApplied",config.enableDefectCorr}});
 
     QJsonObject calObj{
         {QStringLiteral("formatVersion"), 1},
@@ -531,6 +537,17 @@ ErrorInfo RunStore::appendFrame(const ImageFrame &frame) {
         {QStringLiteral("xrayReady"), frame.context.xrayReadyThroughout},
         {QStringLiteral("valid"), frame.valid},
         {QStringLiteral("trustedAssociation"), frame.association.trusted}};
+    const auto ns=[](SteadyClock::time_point t) {
+        return qint64(std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
+    };
+    if (frame.timing.origin==TimestampOrigin::HostReceiptOnly && ns(frame.timing.hostMonotonic)>0)
+        idx.insert("hostReceiptNs",ns(frame.timing.hostMonotonic));
+    if (ns(frame.timing.feedbackMonotonic)>0) idx.insert("feedbackNs",ns(frame.timing.feedbackMonotonic));
+    if (ns(frame.timing.dequeueMonotonic)>0) idx.insert("consumerNs",ns(frame.timing.dequeueMonotonic));
+    const auto &map = frame.imageMap;
+    if (map.valid()) idx.insert("detectorMap",QJsonArray{map.rawW,map.rawH,map.turns,map.flipX,map.flipY,map.x,map.y,map.w,map.h});
+    idx.insert("settledEncoder",frame.association.kind == AssociationKind::StepSettledEncoder);
+    idx.insert("corrections",correctionJson(frame.corrections));
     if (frame.association.triggerId.has_value()) {
         idx.insert(QStringLiteral("triggerId"),
                    static_cast<qint64>(*frame.association.triggerId));
@@ -540,6 +557,9 @@ ErrorInfo RunStore::appendFrame(const ImageFrame &frame) {
                    *frame.association.actualAngleDeg);
     }
 
+    if (frame.association.actualSzMm) idx.insert("actualSzMm",*frame.association.actualSzMm);
+    if (frame.association.actualDzMm) idx.insert("actualDzMm",*frame.association.actualDzMm);
+    if (frame.association.actualTxMm) idx.insert("actualTxMm",*frame.association.actualTxMm);
     if (frame.identity.deviceHardwareSequence.has_value()) {
         idx.insert(QStringLiteral("deviceHardwareSequence"),
                    static_cast<qint64>(*frame.identity.deviceHardwareSequence));
@@ -912,6 +932,8 @@ std::vector<RunSummary> RunStore::inspectAndRecoverProject(
             }
             std::uint64_t indexedSamples = 0;
             if (!std::filesystem::exists(iPath, ec) ||
+                (co.contains("indexSha256") && (co["indexSha256"].toString().size()!=64 ||
+                 sha256File(iPath)!=co["indexSha256"].toString().toStdString())) ||
                 !detail::countJsonlIndexSamples(iPath, &indexedSamples) ||
                 indexedSamples != expectedSamples) {
                 integrityErrors.push_back("索引文件缺失或样本数不匹配：" + idxQ.toStdString());

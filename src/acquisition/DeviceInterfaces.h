@@ -188,6 +188,13 @@ public:
             "当前后端不支持多轴并发定位"), req.commandId);
     }
 
+    // Nonblocking start. Completion, cancellation and faults are observed through
+    // snapshot()/stopAll(). Never substitute two serialized position commands.
+    virtual CommandResult startFreeRunningMove(const FreeRunningMove &, const CommandRequest &req) {
+        return CommandResult::rejected(ErrorInfo::make(ErrorCategory::CapabilityUnsupported,
+            "MOTION","startFreeRunningMove","Bounded free-running motion is unavailable"),req.commandId);
+    }
+
     // Coordinated SZ/DZ trajectory for Line DR (Section 3.3 & 8.3)
     virtual CommandResult prepareSzDzTrajectory(const SzDzLinkageTrajectory &traj,
                                                 const CommandRequest &req) = 0;

@@ -1,5 +1,65 @@
 # 测试登记
 
+- `CtTrajectory.HardwareSavesPreserveDamagedOrNewerDeploymentAndRuntime`、`CtAcquisition.AuditRegressionRealCalibrationGateDisconnectTruthEStopAndSimMotion` 覆盖三设备配置拒绝、回退和并发写回。`CtAcquisition.RecoverCompletedExportChecksIndependentGroupMeans` 核对均值并注入分块、索引和配方损坏。
+- `CtTrajectory.StepRejectsDriftOfNonMovingAxes` 检查步进漂移。`OpcMotion.FlightRejectsRepositionedOriginBeforeAnyWrite` 和 `OpcMotion.FlightFailsWhenFollowerStopsShortWithinCouplingBand` 检查起点变化及从轴停偏。独立 `xrayworx.core` 在关束回调中阻塞模拟后端，确认维护任务不会提前完成，并注入缺失反馈。
+
+- `CtOpcMotionTest.exe --gtest_filter=OpcMotion.Flight*` 覆盖本地回环三轨迹关束预定位、独立速度、联动丢失、取消和权限拒绝。`CtAcquisitionTest.exe --gtest_filter=CtTrajectory.Plc*` 覆盖合成帧预转排除、首帧相位、反馈速度和时序标定。无现场设备。
+
+- `CtAcquisitionTest.exe --gtest_filter=CtTrajectory.FreeRunningLeadIn*:CtTrajectory.FreeRunningExecutor*:CtTrajectory.PreviewCropAndModeChange` 验证 10° 正反预转、升程符号、起始侧软限位、加速余量、速度反馈与位置斜率不符、过早取帧、三轨迹投影数和停止。仅使用模拟设备。
+
+- `CtAcquisitionTest.exe --gtest_filter=CtTrajectory.Step*:CtTrajectory.FreeRunning*:CtAcquisition.T14*:CtAcquisition.T15*` 覆盖步进流的到位边界、原始帧号、设备启停次数和断帧，以及自由运行和编码触发回归。仅使用模拟设备。
+- `CtOpcMotionTest.exe --gtest_filter=OpcMotion.StepCancel*:OpcMotion.AuditRegressionJog*:OpcMotion.StopPreempts*` 覆盖参数写入前、运动触发前及运动中取消，用本地回环 PLC 验证无重复执行和停止反馈。
+
+## 计算调度与重算
+
+- CtComputeLease 使用子进程检查等待和恢复通知。CtReconTest.SafetyRegressionsResumeTruncatedTiffCacheLowRamAndUnavailable 和 HelicalReconTest.BatchResumeRejectsParameterMismatchAndCorruptSlices 调用 SlabGateChecks，比较不中断、让出、取消后续算三种导出的 TIFF。
+- 三个 CtStation.*Phantom* 用例覆盖另存重算、范围错配、取消、原结果与配方不变、失败和异任务历史过滤。模拟接收视图快照还会选择历史参数并检查重算按钮返回值。
+- 视觉测试可将 TEMP、TMP 指向同一独立测试目录，CT_TEST_COMPUTE_ROOT 指向其 CTStudio-Reconstruction 子目录，并提供 CT_HELICAL_REAL_VISUAL_DIR，检查在线等待、停止和保留投影。仅在测试隔离目录使用。
+
+## 工作站界面回放
+
+`CtVisual.HelicalReconStudioRendersCleanlyInDarkAndLight` 检查空工作台的示意图、加载入口和叠加模式可见性。传入 `CT_HELICAL_REAL_VISUAL_DIR` 时同时检查成功加载后的视图切换并保留窄窗口快照。使用模拟数据时，先将 `CT_STATION_SNAPSHOT_DIR` 指向新的空目录运行 `CtStation.CircularPhantomAutomaticallyExportsOnCompletion`，再以其 Projections 子目录回放。截图与测试投影仅保存在构建输出区。
+
+## 连续采集桌面联调
+
+`CtTrajectory.PreviewCropAndModeChange` 覆盖三种自由运行模拟配方、触发模式切换、预览独立性、ROI 取消与确认、圆周按钮执行和停机。用 CT_STEP_SNAPSHOTS 留存图像。独立重建复核见 [工作站验收记录](../CT_STATION_ACCEPTANCE.md)。
+
+## 工作站首页与空配置
+
+`CtStation.OfflineModesDoNotRequireNetworkOrReceiverFiles` 覆盖空路径保存、重读、非空非法路径、模式间隔离与缓存策略。运行 `CTStudio.exe --station-view reconstruction --ui-snapshot <新目录> --no-restore --software-render --lang zh_CN`，分别替换为 acquisition、single 和 en_US。检查四主题按钮可见性、采集模拟轨迹和实际 CT 重建窗口。带临时接收器的验收继续使用 `--station-preview --ui-snapshot <新目录>`。
+
+## 工作站与连续回放验收
+
+- `python tools/verify-ct-station.py out/ct-release --rounds 10` 串行调用 CtAcquisitionTest 的模拟用例。每轮包含六种扫描组合、步间出束及代次计数、暂停、取消与丢帧、两轮分块恢复和异常归档拒绝。使用已部署的构建目录或设置好 Qt、运行库路径的命令行。默认 1 轮。每次使用新的 out/station-simulation-* 目录，保存逐次日志和 Google Test XML，缺项、跳过、超时和失败均返回非零。只用于软件检查。
+- `CtReconTest.exe --gtest_filter=CtComputeLease.*` 使用同一程序的临时子进程，验证离线先持有、在线请求、边界交接、在线退出、离线自动恢复、取消撤回和目录错误。测试不连接设备。
+- `CtStation.TxPhantomAutomaticallyExportsOnCompletion` 对完整归档重启一次，检查复用原目录。截断第一张切片且保持数量不变，再启动须重建到新目录且不销毁旧目录。另检查宽度与实际 TIFF 不一致时拒绝。
+
+- `CtAcquisitionTest.exe --gtest_filter=CtTrajectory.FreeRunning*` 用模拟设备执行三轨迹，核对时序扩展持久化、起点、模式、速度、联动、ROI 分块、触发计数空值、停机、主动取消和丢帧 SequenceGap。和 T15、T17 联跑确认外触发计数与故障检测。
+- 独立构建 devices/varex4343he，执行 varex.core 和 varex.qt，安装到临时目录后从 examples 单独配置并编译 Core 和 Qt 示例，验证 find_package。
+
+- `CtAcquisitionTest.exe --gtest_filter=CtTrajectory.Continuous*` 覆盖三轨迹双向时序回放、交替先到的反馈与帧、跨零与多圈、ROI 像素及落盘标志。故障输入包括硬件与软件序号不连续、断线换代、坏质量、同步失效、帧积压、尾帧缺反馈和结束后迟到数据。故障用例使用虚拟时钟。4343HE 模拟适配器测试保留实际收帧时刻，使用合成轴反馈，不发运动与出束命令。
+- `CtAcquisitionTest` 的关机保护用例创建真实文档视口，和主程序一样在创建 QApplication 前设置原生同级窗口属性并调用 ViewportRenderSettings::configureApplicationOpenGL。桌面回归请保留默认渲染环境，使用离屏或强制软件渲染时须分别记录。
+
+- `CtStation.DeploymentIsVersionedAndDoesNotReplaceDamagedSettings` 校验布局隔离、路径和损坏配置保护。`DesktopReceiverStopsWithoutMarkerAndPublishesOnlyProgress` 核对单机源、心跳、进程内取消与停止回执。
+- `CtStation.RecipeFeedbackIsFrozenIdempotentAndScoped` 覆盖不可变快照、不同轨迹、篡改、丢失回执重试和并发旧版冲突。三种模体经桌面接收入口计算。圆周与 TX 在 32 帧检查预览，螺旋在分层就绪后检查。
+- `CtTrajectory.ContinuousReplayAllDirectionsWithWrapAndModeChecks` 以模拟数据回放三种轨迹正反向，检查跨圈、升降、序号、反馈过期和模式变化，不启用设备。
+- `CTStudio.exe --station-preview --ui-snapshot <临时目录> --software-render --lang zh_CN` 自动截取重建工作台、进度和配置界面。设置 CT_STATION_SNAPSHOT_DIR 到同一临时目录运行圆周模体测试，可生成 trial.png 供试算窗口截图。该入口使用隔离目录，无设备初始化，不保存生产布局。
+
+## 步进双机模拟
+
+CTest 的 `CtStation` 独立串行运行，时间预算 300 秒，自动传入同构建的 CTStudio 路径。常规 `CtAcquisition` 保持 180 秒，排除重复运行的模体用例。F12 回归在测试回调中模拟 20 ms 发令延迟，探测器阻塞时仍须在原有 3 秒内读到实际关束及停轴确认。
+
+`CtAcquisitionTest --gtest_filter=CtStation.*` 使用临时目录，覆盖跨块多帧平均恢复、半行中断、篡改、未标定与中止拒绝发布、在线离线一致性。圆周、TX 偏置与螺旋分别以 96 张模拟投影在第 32 张等待试算，模拟共享暂时不可见，恢复后核对切片数和 UInt16 输出。圆周和螺旋补测算法安全暂停、恢复及再次导出。可设置 CT_BRIDGE_PROCESS 为同配置 CTStudio.exe 的绝对路径，附加验证 --ct-receive 单次入口。无实体网卡或设备操作。
+
+## 桌面角色与重建边界
+
+`CtTrajectory.DesktopDoesNotPromoteLegacyAccounts` 验证旧用户无法登录、启动及注销时锁定、工程师无账号管理权限。`CtRecon.MetalThresholdRejectsOverlappingBounds` 核对金属自动阈值上下限倒置时回退及正常金属峰值行为。
+
+## 面阵 CT 轨迹与联动回归
+
+- `CtAcquisitionTest --gtest_filter=CtTrajectory.*:CtAcquisition.ManualSzDz*` 覆盖正反转、插值缺口与漂移拒绝、TX 配方回读及误定位、联动圆周、螺旋行程、ROI 翻转失效、多帧平均、TIFF 文件摘要和投影位姿。指定 `CT_STEP_SNAPSHOTS` 为隔离输出目录可保存深浅主题与框选窗口截图。
+- `CtOpcMotionTest --gtest_filter=OpcMotion.*Gear*:OpcMotion.LinkedTr*:OpcMotion.IdleRealPlcDoorOpen*` 使用回环模拟 PLC，核对同步控制权、TR 点动期间掉同步停止、开门锁定和异步关束回读。故障锁定先于停机回读，两项均须在同一测试期限内满足。
+
 ## 2026-12-26 在线增量重建会话、TX `tau` 偏置与螺旋按层段调度（`feat/online-streaming-recon-tx-offset`）
 
 - 在 `CtReconTest` 中新增 `tests/CtReconStreamingTest.cpp`（6 项端到端与容错测试，`CtRecon` 总计 22 项，离线 21/21 通过 + 1 项可选实机数据跳过），覆盖：
@@ -191,7 +251,7 @@ CtMigration.GroupLaunchersAndApplyBoundaries 覆盖分组入口数量、图标�
 
 CtMigration.EveryRibbonLauncherOpensItsGroupSettings 遍历已注册角标，在模拟运行时切换至所属页签并使用鼠标事件打开设置窗口，核对组名与采集相关字段。GroupLaunchersAndApplyBoundaries 增补采集和 AEOS 默认值持久化及分组重置的隔离检查。三档缩放的运行截图与日志保存在 out/acceptance/group-final。
 
-CtMigration.RibbonMatrix 仅在设置 CTSTUDIO_RIBBON_OUT 后运行。每个 QT_SCALE_FACTOR（1、1.25、1.5、1.75、2）用不同输出目录。测试实际创建模拟主窗口，切换中英文、四套主题、四种窗口状态和八个页签，记录 matrix.csv、截图以及启动器常态和悬停样本。CTSTUDIO_RIBBON_QUICK 只用于开发时预览。EveryRibbonLauncherOpensItsGroupSettings 覆盖 35 个角标和 3 个合并后的辅助定位按钮。进程级缩放测试无法替代在不同 DPI 物理显示器间拖动窗口。
+CtMigration.RibbonMatrix 仅在设置 CTSTUDIO_RIBBON_OUT 后运行。宽窗口使用 1920×1080 逻辑像素，受当前屏幕可用尺寸限制，按实际目标精确断言。较小桌面须另用足够的逻辑分辨率验证 1920×1080。每个 QT_SCALE_FACTOR（1、1.25、1.5、1.75、2）用不同输出目录。测试实际创建模拟主窗口，切换中英文、四套主题、四种窗口状态和八个页签，记录 matrix.csv、截图以及启动器常态和悬停样本。CTSTUDIO_RIBBON_QUICK 只用于开发时预览。EveryRibbonLauncherOpensItsGroupSettings 覆盖 35 个角标和 3 个合并后的辅助定位按钮。进程级缩放测试无法替代在不同 DPI 物理显示器间拖动窗口。
 
 本轮 Release 截图位于 out/acceptance/ribbon-final。index.html 对照中英文发布包整窗和矩阵截图。matrix-all.csv 包含 1280 行数据，合计 13988 次可见命令按钮与 5600 次分组角标检查。CTSTUDIO_LAUNCHER_LOCALE 决定独立点击测试使用的语言，本次 125% 与 200% 使用 en_US，另三档使用 zh_CN。测试还验证了原命令经嵌套菜单的可达性、1280 宽度悬停反馈，以及 200% 下启动器笔画与主题强调色的一致性。标题栏命令搜索检查主窗口的动作绑定。发布包在解压目录中用 --ui-snapshot 和 --software-render 复验。
 

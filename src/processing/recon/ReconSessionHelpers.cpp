@@ -1,6 +1,10 @@
 #include "processing/recon/ReconSessionTypes.h"
+#include "processing/recon/ReconSessionCheckpoint.h"
+#include "processing/helical/HelicalDatasetIO.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
+#include <QDir>
 #include <QJsonArray>
 #include <QJsonObject>
 
@@ -529,6 +533,208 @@ AngularCoverageReport evaluateMeasuredAngularCoverage(const std::vector<double> 
     rep.effectiveSpanDeg = rep.unwrappedSpanDeg + closingStep;
     rep.validSequence = true;
     return rep;
+}
+
+QString makeReconRoiSignature(const ReconRoiBox &roi, const ReconGeometry &g) {
+    return QStringLiteral("%1,%2,%3,%4,%5,%6|%7,%8")
+        .arg(roi.xMinMm, 0, 'f', 4)
+        .arg(roi.xMaxMm, 0, 'f', 4)
+        .arg(roi.yMinMm, 0, 'f', 4)
+        .arg(roi.yMaxMm, 0, 'f', 4)
+        .arg(roi.zMinMm, 0, 'f', 4)
+        .arg(roi.zMaxMm, 0, 'f', 4)
+        .arg(g.voxelWidthMm, 0, 'f', 6)
+        .arg(g.voxelHeightMm, 0, 'f', 6);
+}
+
+QString computeReconOptionsDigestSha256(const ReconSessionHeader &header,
+                                        const ReconRoiBox &roi,
+                                        const IncrementalSessionOptions &opts) {
+    const ReconGeometry g = header.toBaseReconGeometry();
+    const QString canonical = QStringLiteral(
+        "run=%1|sha=%2|calib=%3|mod=%4|roi=%5|kern=%6|bit=%7|pfx=%8|"
+        "rar=%9:%10:%11:%12|bhc=%13:%14:%15:%16:%17:%18|mar=%19:%20:%21:%22|tau=%23")
+        .arg(header.runId)
+        .arg(header.rawSessionSha256)
+        .arg(header.geomCalibVersion)
+        .arg(static_cast<int>(header.modality))
+        .arg(makeReconRoiSignature(roi, g))
+        .arg(static_cast<int>(opts.filterKernel))
+        .arg(static_cast<int>(opts.exportOpts.bitDepth))
+        .arg(opts.exportOpts.filePrefix)
+        .arg(opts.artifacts.ring.enabled ? 1 : 0)
+        .arg(static_cast<int>(opts.artifacts.ring.method))
+        .arg(opts.artifacts.ring.strength, 0, 'f', 4)
+        .arg(opts.artifacts.ring.radiusPx)
+        .arg(opts.artifacts.bhc.enabled ? 1 : 0)
+        .arg(static_cast<int>(opts.artifacts.bhc.method))
+        .arg(opts.artifacts.bhc.strengthPct, 0, 'f', 3)
+        .arg(opts.artifacts.bhc.polyCoeffs[0], 0, 'f', 6)
+        .arg(opts.artifacts.bhc.polyCoeffs[1], 0, 'f', 6)
+        .arg(opts.artifacts.bhc.polyCoeffs[2], 0, 'f', 6)
+        .arg(opts.artifacts.mar.enabled ? 1 : 0)
+        .arg(static_cast<int>(opts.artifacts.mar.method))
+        .arg(opts.artifacts.mar.metalThreshold, 0, 'f', 5)
+        .arg(opts.artifacts.mar.strengthPct, 0, 'f', 3)
+        .arg(header.txOffset.effectiveTauMm(), 0, 'f', 5);
+    const QByteArray utf8 = canonical.toUtf8();
+    return QString::fromLatin1(QCryptographicHash::hash(utf8, QCryptographicHash::Sha256).toHex());
+}
+
+QString resolveTaskCheckpointDir(const IncrementalSessionOptions &opts, const QString &runId) {
+    if (opts.exportOpts.outputDir.trimmed().isEmpty()) return {};
+    const QString tid = opts.taskId.trimmed().isEmpty() ? runId : opts.taskId.trimmed();
+    QString seg;
+    seg.reserve(tid.size());
+    for (QChar ch : tid) {
+        seg.append((ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('-')) ? ch : QLatin1Char('_'));
+    }
+    return QDir(opts.exportOpts.outputDir)
+        .filePath(QStringLiteral(".recon_checkpoints/%1").arg(seg.isEmpty() ? QStringLiteral("default_task") : seg));
+}
+
+QString sessionSliceTiffPath(const QString &outputDir, const QString &filePrefix, int sliceIndex) {
+    return QDir(outputDir).filePath(
+        QStringLiteral("%1_%2.tif").arg(filePrefix).arg(sliceIndex, 4, 10, QLatin1Char('0')));
+}
+
+bool verifyExportedSliceFiles(const QString &outputDir,
+                              const QString &filePrefix,
+                              int expectedWidth,
+                              int expectedHeight,
+                              OutputBitDepth bitDepth,
+                              int sliceCount,
+                              int *outFirstInvalidSlice,
+                              QString *outError) {
+    if (outFirstInvalidSlice) *outFirstInvalidSlice = -1;
+    if (sliceCount < 0) {
+        if (outError) *outError = QStringLiteral("Invalid negative exported slice count");
+        return false;
+    }
+    const auto hDepth = (bitDepth == OutputBitDepth::Float32)
+                            ? helical::OutputBitDepth::Float32
+                            : helical::OutputBitDepth::UInt16;
+    for (int iz = 0; iz < sliceCount; ++iz) {
+        const QString path = sessionSliceTiffPath(outputDir, filePrefix, iz);
+        if (!helical::validateExistingSliceTiff(path, expectedWidth, expectedHeight, hDepth)) {
+            if (outFirstInvalidSlice) *outFirstInvalidSlice = iz;
+            if (outError) {
+                *outError = QStringLiteral("Exported slice TIFF #%1 is missing or corrupt: %2").arg(iz).arg(path);
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+SessionExportOutcome exportAndVerifySessionSlices(
+    const QString &outputDir,
+    const ReconExportOptions &exportOpts,
+    int nx,
+    int ny,
+    int totalNz,
+    double voxelSizeMm,
+    const std::vector<SessionExportSliceRef> &slabs,
+    int *ioExportedSliceCount,
+    float *ioExportFloatMin,
+    float *ioExportFloatMax,
+    const std::atomic<bool> *pauseRequested,
+    const std::function<bool(int exportedSoFar, QString *outErr)> &onPauseAtSlice,
+    QString *outError) {
+    if (!ioExportedSliceCount || !ioExportFloatMin || !ioExportFloatMax || nx <= 0 || ny <= 0 || totalNz <= 0) {
+        if (outError) *outError = QStringLiteral("Invalid export slice parameters");
+        return SessionExportOutcome::Failed;
+    }
+    const std::size_t sliceN = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+    int coveredZ = 0;
+    for (const auto &sp : slabs) {
+        if (!sp.volume || sp.zCount <= 0 || sp.zStart != coveredZ ||
+            sp.volume->size() < static_cast<std::size_t>(sp.zCount) * sliceN) {
+            if (outError) *outError = QStringLiteral("Export slab buffer layout is incomplete or uninitialized");
+            return SessionExportOutcome::Failed;
+        }
+        coveredZ += sp.zCount;
+    }
+    if (coveredZ != totalNz) {
+        if (outError) *outError = QStringLiteral("Export slab coverage (%1) does not match totalNz (%2)").arg(coveredZ).arg(totalNz);
+        return SessionExportOutcome::Failed;
+    }
+
+    QDir().mkpath(outputDir);
+
+    // Never trust persisted exportedSliceCount alone: verify actual TIFF files on disk before skipping!
+    int exportedCount = std::clamp(*ioExportedSliceCount, 0, totalNz);
+    if (exportedCount > 0) {
+        int firstBad = -1;
+        if (!verifyExportedSliceFiles(outputDir, exportOpts.filePrefix, nx, ny, exportOpts.bitDepth,
+                                      exportedCount, &firstBad, nullptr)) {
+            exportedCount = std::max(0, firstBad);
+            *ioExportedSliceCount = exportedCount;
+        }
+    }
+
+    if (exportedCount == 0 || !std::isfinite(*ioExportFloatMin) || !std::isfinite(*ioExportFloatMax) ||
+        *ioExportFloatMax <= *ioExportFloatMin + 1e-9f) {
+        float fMin = 0.0f, fMax = 1.0f;
+        bool hasVal = false;
+        for (const auto &sp : slabs) {
+            for (float v : *sp.volume) {
+                if (!std::isfinite(v)) continue;
+                if (!hasVal) { fMin = fMax = v; hasVal = true; }
+                else { fMin = std::min(fMin, v); fMax = std::max(fMax, v); }
+            }
+        }
+        if (!hasVal || fMax <= fMin + 1e-9f) { fMin = 0.0f; fMax = 1.0f; }
+        *ioExportFloatMin = fMin;
+        *ioExportFloatMax = fMax;
+    }
+    const float fMin = *ioExportFloatMin;
+    const float fMax = *ioExportFloatMax;
+
+    for (const auto &sp : slabs) {
+        for (int lz = 0; lz < sp.zCount; ++lz) {
+            const int iz = sp.zStart + lz;
+            if (iz < exportedCount) continue;
+            if (pauseRequested && pauseRequested->load(std::memory_order_acquire)) {
+                *ioExportedSliceCount = exportedCount;
+                if (onPauseAtSlice && !onPauseAtSlice(exportedCount, outError)) {
+                    return SessionExportOutcome::Failed;
+                }
+                return SessionExportOutcome::Paused;
+            }
+            const float *slicePtr = sp.volume->data() + static_cast<std::size_t>(lz) * sliceN;
+            const QString path = sessionSliceTiffPath(outputDir, exportOpts.filePrefix, iz);
+            QString wErr;
+            const bool ok = (exportOpts.bitDepth == OutputBitDepth::Float32)
+                                ? helical::saveSliceTiffFloat32(path, slicePtr, nx, ny, voxelSizeMm, &wErr)
+                                : helical::saveSliceTiffUInt16(path, slicePtr, nx, ny, fMin, fMax, voxelSizeMm, &wErr);
+            if (!ok) {
+                if (outError) *outError = wErr;
+                return SessionExportOutcome::Failed;
+            }
+            exportedCount = iz + 1;
+            *ioExportedSliceCount = exportedCount;
+        }
+    }
+
+    int firstBad = -1;
+    QString verifyErr;
+    if (!verifyExportedSliceFiles(outputDir, exportOpts.filePrefix, nx, ny, exportOpts.bitDepth,
+                                  totalNz, &firstBad, &verifyErr)) {
+        if (outError) {
+            *outError = QStringLiteral("Pre-publish exported slice verification failed: %1").arg(verifyErr);
+        }
+        return SessionExportOutcome::Failed;
+    }
+    if (*ioExportedSliceCount != totalNz) {
+        if (outError) {
+            *outError = QStringLiteral("Exported slice count mismatch (%1 != %2)")
+                            .arg(*ioExportedSliceCount)
+                            .arg(totalNz);
+        }
+        return SessionExportOutcome::Failed;
+    }
+    return SessionExportOutcome::Completed;
 }
 
 } // namespace ct::recon

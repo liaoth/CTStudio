@@ -32,7 +32,7 @@ public:
     PauseYieldStatus pauseStatus() const override;
     void abort(const QString &reason) override;
 
-    SessionRunState state() const override { return state_; }
+    SessionRunState state() const override { return loadState(); }
     SessionProgress progress() const override { return progress_; }
     PendingWorkReport pendingWork() const override { return pendingWork_; }
 
@@ -53,11 +53,27 @@ private:
         std::vector<float> volume;     // zCount * ny * nx
     };
 
+    static bool isTerminalState(SessionRunState s) noexcept {
+        return s == SessionRunState::Completed || s == SessionRunState::Aborted ||
+               s == SessionRunState::Conflict || s == SessionRunState::Failed;
+    }
+    SessionRunState loadState() const noexcept { return state_.load(std::memory_order_acquire); }
+    void storeState(SessionRunState s) noexcept { state_.store(s, std::memory_order_release); }
+    bool tryTransitionState(SessionRunState expected, SessionRunState desired) noexcept {
+        return state_.compare_exchange_strong(expected, desired,
+                                              std::memory_order_acq_rel, std::memory_order_acquire);
+    }
+    void finalizeTerminalStateLocked(SessionRunState terminalState);
+
     bool checkOrPersistRestartState(QString *error);
     bool writeStateFile(const QString &note) const;
     bool tryRestoreCheckpointOnOpen(QString *error);
-    bool saveCurrentCheckpoint(SessionExecutionPhase phase, ResumeGranularity gran, QString *error = nullptr) const;
-    bool parkAtSafeBoundary(SessionExecutionPhase phase, ResumeGranularity gran, const QString &note);
+    void resetLiveStateForFallback();
+    bool saveCurrentCheckpoint(SessionExecutionPhase phase, ResumeGranularity gran,
+                               SessionRunState persistState, QString *error = nullptr,
+                               int *outConsumedCount = nullptr, QString *outConsumedPrefixSha = nullptr) const;
+    bool parkAtSafeBoundary(SessionExecutionPhase phase, ResumeGranularity gran,
+                            const QString &note, QString *outError = nullptr);
     void setCurrentPhase(SessionExecutionPhase phase, bool nonInterruptible = false, const QString &note = QString());
     bool trySolveAutoCorIfReady(int contiguousCount, const std::atomic<bool> *cancelFlag, QString *error);
     bool computeStage2HelicalStripeCorrection(const std::atomic<bool> *cancelFlag, QString *error);
@@ -71,7 +87,7 @@ private:
     helical::HelicalGeometryParams hParams_;
     ReconRoiBox roi_;
     IncrementalSessionOptions options_;
-    SessionRunState state_ = SessionRunState::Idle;
+    std::atomic<SessionRunState> state_{SessionRunState::Idle};
     SessionProgress progress_;
     PendingWorkReport pendingWork_;
 
@@ -95,6 +111,8 @@ private:
     QString paramDigestSha256_;
     int stage2CompletedSlabCount_ = 0;
     int exportedSliceCount_ = 0;
+    int consumedProjectionCount_ = 0;
+    QString consumedPrefixSha256_;
     float exportFloatMin_ = 0.0f;
     float exportFloatMax_ = 1.0f;
 };

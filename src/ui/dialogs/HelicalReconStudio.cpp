@@ -5,6 +5,8 @@
 #include "processing/helical/HelicalEngine.h"
 #include "processing/recon/ReconScheduler.h"
 #include "ui/components/ImageCanvas.h"
+#include "ui/components/ProjectionDiagram.h"
+#include "ui/theme/ThemeManager.h"
 #include "ui/components/UiPrimitives.h"
 #include "ui/dialogs/DeviceCenterHelpers.h"
 #include "ui/theme/IconManager.h"
@@ -61,18 +63,31 @@ HelicalReconStudioDialog::HelicalReconStudioDialog(QWidget *parent) : QDialog(pa
     root->setContentsMargins(10, 8, 10, 10);
     root->setSpacing(8);
 
-    auto *header = ui::buildPanelHeader(
-        ct::i18n::tr("CT Reconstruction"),
-        ct::i18n::tr("Unified LLNL/LEAP CBCT and Native Katsevich Helical engine · Orthogonal ROI · Two-stage COR"),
-        &statusLed_, &statusBadge_, this);
-    root->addWidget(header);
-    ui::setPropertyIfChanged(statusLed_, "status", QStringLiteral("ready"));
-    ui::setTextIfChanged(statusBadge_, ct::i18n::tr("Idle"));
-
-    root->addWidget(buildModalityBar());
-
+    const auto m=theme::metrics();
+    auto *headRow=new QHBoxLayout;
+    headRow->setSpacing(m.groupGap);
+    headRow->addWidget(ui::buildPanelHeader(ct::i18n::tr("CT Reconstruction"),{},
+                                              &statusLed_,&statusBadge_,this));
+    headRow->addWidget(buildModalityBar(),1);
+    root->addLayout(headRow);
+    root->addWidget(ui::createDividerLine(this));
     buildParameterTabs();
     buildWorkspaceAndFooter();
+
+    auto *input=new QHBoxLayout;
+    input->setSpacing(m.formGap);
+    auto *source=new QLabel(ct::i18n::tr("Projection Dir"),this);
+    source->setBuddy(inputDirEdit_);
+    browseInput_=new QPushButton(ct::i18n::tr("Browse"),this);
+    browseInput_->setAutoDefault(false);
+    IconManager::instance().bind(browseInput_,QStringLiteral("folder_open"),m.groupGap);
+    connect(browseInput_,&QPushButton::clicked,this,&HelicalReconStudioDialog::onBrowseInputDir);
+    connect(inputDirEdit_,&QLineEdit::returnPressed,loadBtn_,&QPushButton::click);
+    input->addWidget(source);
+    input->addWidget(inputDirEdit_,1);
+    input->addWidget(browseInput_);
+    input->addWidget(loadBtn_);
+    root->addLayout(input);
 
     // Free horizontal splitter (NO max width lock on left paramTabs_!)
     auto *hSplitter = new QSplitter(Qt::Horizontal, this);
@@ -95,7 +110,8 @@ HelicalReconStudioDialog::HelicalReconStudioDialog(QWidget *parent) : QDialog(pa
     hSplitter->addWidget(vSplitter);
     hSplitter->setStretchFactor(0, 0);
     hSplitter->setStretchFactor(1, 1);
-    hSplitter->setSizes({490, 890});
+    const int inspector=std::max(m.controlHeight*13,paramTabs_->minimumWidth());
+    hSplitter->setSizes({inspector,width()-inspector});
 
     root->addWidget(hSplitter, 1);
     root->addWidget(ui::createDividerLine(this));
@@ -114,7 +130,6 @@ HelicalReconStudioDialog::HelicalReconStudioDialog(QWidget *parent) : QDialog(pa
 
     auto *btnRow = new QHBoxLayout;
     btnRow->setSpacing(6);
-    btnRow->addWidget(loadBtn_);
     btnRow->addWidget(autoCorBtn_);
     btnRow->addWidget(previewBtn_);
     btnRow->addWidget(openMainBtn_);
@@ -145,7 +160,14 @@ void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
     viewTabs_->setMinimumHeight(240);
 
     // View Tab 0: VG-style side-by-side 4-angle dual-overlay ROI canvases (0°+180° Y-Z and 90°+270° X-Z)
-    auto *scoutPage = new QWidget(viewTabs_);
+    auto *scoutHost = new QWidget(viewTabs_);
+    auto *hostLayout = new QVBoxLayout(scoutHost);
+    hostLayout->setContentsMargins(0,0,0,0);
+    emptyScouts_=new ui::ProjectionDiagram(ui::ProjectionDiagram::View::Reconstruction,scoutHost);
+    hostLayout->addWidget(emptyScouts_);
+    auto *scoutPage = new QWidget(scoutHost);
+    scoutControls_=scoutPage;
+    hostLayout->addWidget(scoutPage);
     auto *scoutCol = new QVBoxLayout(scoutPage);
     scoutCol->setContentsMargins(6, 6, 6, 6);
     scoutCol->setSpacing(6);
@@ -155,15 +177,27 @@ void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
     auto *modeLbl = new QLabel(ct::i18n::tr("Overlay Mode"), scoutPage);
     modeLbl->setObjectName(QStringLiteral("PanelField"));
     scoutOverlayCombo_ = new QComboBox(scoutPage);
+    scoutOverlayCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    scoutOverlayCombo_->setMinimumContentsLength(12);
+    scoutOverlayCombo_->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
     scoutOverlayCombo_->setObjectName(QStringLiteral("HelicalScoutOverlayCombo"));
-    scoutOverlayCombo_->addItem(ct::i18n::tr("Max Envelope (0°+180° / 90°+270° Recommended)"),
-                                static_cast<int>(OrthogonalRoiCanvas::OverlayMode::MaxEnvelope));
-    scoutOverlayCombo_->addItem(ct::i18n::tr("Dual Color (Cyan 0°/90° + Amber 180°/270°)"),
-                                static_cast<int>(OrthogonalRoiCanvas::OverlayMode::DualColor));
-    scoutOverlayCombo_->addItem(ct::i18n::tr("Primary Angles Only (0° / 90°)"),
-                                static_cast<int>(OrthogonalRoiCanvas::OverlayMode::PrimaryOnly));
-    scoutOverlayCombo_->addItem(ct::i18n::tr("Mirrored Opposite Only (180° / 270°)"),
-                                static_cast<int>(OrthogonalRoiCanvas::OverlayMode::OppositeOnly));
+    const auto addMode = [this](const QString &label, const QString &hint, OrthogonalRoiCanvas::OverlayMode mode) {
+        scoutOverlayCombo_->addItem(label, static_cast<int>(mode));
+        scoutOverlayCombo_->setItemData(scoutOverlayCombo_->count()-1, hint, Qt::ToolTipRole);
+    };
+    addMode(ct::i18n::tr("Max envelope"), ct::i18n::tr("Max Envelope (0°+180° / 90°+270° Recommended)"),
+            OrthogonalRoiCanvas::OverlayMode::MaxEnvelope);
+    addMode(ct::i18n::tr("Dual color"), ct::i18n::tr("Dual Color (Cyan 0°/90° + Amber 180°/270°)"),
+            OrthogonalRoiCanvas::OverlayMode::DualColor);
+    addMode(ct::i18n::tr("Primary angles"), ct::i18n::tr("Primary Angles Only (0° / 90°)"),
+            OrthogonalRoiCanvas::OverlayMode::PrimaryOnly);
+    addMode(ct::i18n::tr("Opposite angles"), ct::i18n::tr("Mirrored Opposite Only (180° / 270°)"),
+            OrthogonalRoiCanvas::OverlayMode::OppositeOnly);
+    const auto refreshHint = [this] {
+        scoutOverlayCombo_->setToolTip(scoutOverlayCombo_->currentData(Qt::ToolTipRole).toString());
+    };
+    refreshHint();
+    connect(scoutOverlayCombo_, &QComboBox::currentIndexChanged, this, refreshHint);
     connect(scoutOverlayCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
         const auto m = static_cast<OrthogonalRoiCanvas::OverlayMode>(scoutOverlayCombo_->currentData().toInt());
         if (front0Canvas_) front0Canvas_->setOverlayMode(m);
@@ -195,10 +229,11 @@ void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
         ct::i18n::tr("Frame outer silhouette of 0°+180° & 90°+270° overlays to prevent cone-beam clipping. Blue lines = PI-valid Z; amber line = Preview Z."));
 
     scoutBar->addWidget(modeLbl);
-    scoutBar->addWidget(scoutOverlayCombo_);
+    scoutBar->addWidget(scoutOverlayCombo_,3);
     scoutBar->addWidget(expandRoiBtn);
-    scoutBar->addWidget(scoutHint, 1);
+
     scoutCol->addLayout(scoutBar);
+    scoutCol->addWidget(scoutHint);
 
     auto *scoutRow = new QHBoxLayout;
     scoutRow->setSpacing(8);
@@ -207,7 +242,8 @@ void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
     scoutRow->addWidget(front0Canvas_, 1);
     scoutRow->addWidget(side90Canvas_, 1);
     scoutCol->addLayout(scoutRow, 1);
-    viewTabs_->addTab(scoutPage, ct::i18n::tr("Orthogonal Projection ROI (0°+180° / 90°+270°)"));
+    viewTabs_->addTab(scoutHost, ct::i18n::tr("Projection ROI"));
+    viewTabs_->setTabToolTip(0,ct::i18n::tr("Orthogonal Projection ROI (0°+180° / 90°+270°)"));
 
     connect(front0Canvas_, &OrthogonalRoiCanvas::roiEdited, this,
             [this](double y0, double y1, double z0, double z1) {
@@ -316,16 +352,18 @@ void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
     telemetryLabel_ = new QLabel(ct::i18n::tr("Ready · Select a projection folder to start"), this);
     telemetryLabel_->setObjectName(QStringLiteral("PanelNote"));
 
-    loadBtn_ = new QPushButton(ct::i18n::tr("Load / Build Scouts"), this);
+    loadBtn_ = new QPushButton(ct::i18n::tr("Load projections"), this);
+    loadBtn_->setToolTip(ct::i18n::tr("Load / Build Scouts"));
     loadBtn_->setObjectName(QStringLiteral("HelicalLoadBtn"));
     loadBtn_->setAutoDefault(false);
-    IconManager::instance().bind(loadBtn_, QStringLiteral("folder_open"), 16);
+    IconManager::instance().bind(loadBtn_, QStringLiteral("open"), 16);
 
     autoCorBtn_ = new QPushButton(ct::i18n::tr("One-Click COR"), this);
     autoCorBtn_->setAutoDefault(false);
     IconManager::instance().bind(autoCorBtn_, QStringLiteral("my_location"), 16);
 
     previewBtn_ = new QPushButton(ct::i18n::tr("Preview Slice"), this);
+    previewBtn_->setObjectName(QStringLiteral("HelicalPreviewBtn"));
     previewBtn_->setAutoDefault(false);
     IconManager::instance().bind(previewBtn_, QStringLiteral("eye"), 16);
 
@@ -335,11 +373,12 @@ void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
     openMainBtn_->setEnabled(false);
 
     exportBtn_ = new QPushButton(ct::i18n::tr("Export 16-bit Volume"), this);
-    exportBtn_->setObjectName(QStringLiteral("PrimaryButton"));
+    exportBtn_->setProperty("variant","primary");
     exportBtn_->setAutoDefault(false);
     IconManager::instance().bind(exportBtn_, QStringLiteral("play"), 16);
 
     stopBtn_ = new QPushButton(ct::i18n::tr("Stop"), this);
+    stopBtn_->setObjectName(QStringLiteral("HelicalStopBtn"));
     stopBtn_->setAutoDefault(false);
     ui::styleStopButton(stopBtn_);
     IconManager::instance().bind(stopBtn_, QStringLiteral("dismiss"), 16);
@@ -369,6 +408,13 @@ void HelicalReconStudioDialog::setBusyState(bool busy, const QString &badgeText)
     busy_ = busy;
     const bool hasData = scanInfo_.valid;
     loadBtn_->setEnabled(!busy);
+    browseInput_->setEnabled(!busy);
+    inputDirEdit_->setEnabled(!busy);
+    progressBar_->setVisible(busy);
+    emptyScouts_->setVisible(!lastScouts_.ok);
+    scoutControls_->setVisible(lastScouts_.ok);
+    corStripPanel_->setVisible(hasData && !lastCorCandidates_.empty());
+    ui::setPropertyIfChanged(loadBtn_,"variant",hasData?"secondary":"primary");
     autoCorBtn_->setEnabled(!busy && hasData);
     previewBtn_->setEnabled(!busy && hasData);
     exportBtn_->setEnabled(!busy && hasData);

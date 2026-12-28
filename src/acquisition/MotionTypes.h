@@ -133,6 +133,7 @@ struct MotionSnapshot {
     SteadyClock::time_point updatedAt{};
     bool supportsSynchronizedSzDz = false;
     bool supportsHardwareEncoderTrigger = false;
+    bool supportsFreeRunningMove = false;
     bool trajectoryActive = false;
     bool encoderTriggerArmed = false;
     std::uint64_t emittedTriggerCount = 0;
@@ -165,6 +166,17 @@ struct MotionSnapshot {
         }
         return nullptr;
     }
+    bool verifiedSzDzLink() const noexcept {
+        if (!szDzCouplingOwned || !szDzCoupled || !szDzCouplingAvailable ||
+            szDzConfirmationRequired || quality != DataQuality::Fresh ||
+            connection != ConnectionState::Connected) return false;
+        for (auto id : {AxisId::SZ, AxisId::DZ}) {
+            const auto *a = axis(id);
+            if (!a || !a->configured || !a->enabled || a->faulted ||
+                a->quality != DataQuality::Fresh) return false;
+        }
+        return true;
+    }
     bool allAxesStopped() const noexcept {
         if (connection != ConnectionState::Connected || quality != DataQuality::Fresh) {
             return false;
@@ -174,6 +186,38 @@ struct MotionSnapshot {
         }
         return !trajectoryActive;
     }
+};
+
+// Relative commands must still start at the geometry approved during preflight.
+struct FlightOrigin {
+    double tr, tx, sz, dz;
+    bool linked;
+    static std::optional<FlightOrigin> capture(const MotionSnapshot &s) {
+        const auto *tr=s.axis(AxisId::TR), *tx=s.axis(AxisId::TX);
+        const auto *sz=s.axis(AxisId::SZ), *dz=s.axis(AxisId::DZ);
+        if (!tr || !tx || !sz || !dz) return {};
+        return FlightOrigin{tr->position,tx->position,sz->position,dz->position,s.verifiedSzDzLink()};
+    }
+    template<class WithinTolerance>
+    bool matches(const MotionSnapshot &s, WithinTolerance within, double rotation=0, double lift=0) const {
+        if (s.szDzConfirmationRequired || s.szDzCoupled!=linked || s.szDzCouplingOwned!=linked ||
+            (linked && !s.verifiedSzDzLink())) return false;
+        const auto at=[&](AxisId id,double target) {
+            const auto *a=s.axis(id);
+            return a && a->quality==DataQuality::Fresh && a->configured && a->enabled && a->homed &&
+                   !a->faulted && !a->moving && a->inPosition && within(id,a->position-target);
+        };
+        return at(AxisId::TR,tr+rotation) && at(AxisId::TX,tx) &&
+               at(AxisId::SZ,sz+lift) && at(AxisId::DZ,dz+lift);
+    }
+};
+
+struct FreeRunningMove {
+    std::uint64_t connectionEpoch;
+    double rotationDeg, liftMm, durationSec;
+    double rampSec = 0;
+    std::optional<FlightOrigin> origin;
+    double equivalentCruiseSec() const { return durationSec - rampSec * 0.5; }
 };
 
 struct CollimatorSnapshot {

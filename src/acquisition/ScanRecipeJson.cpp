@@ -56,6 +56,7 @@ bool parseScanKindJson(const QString &s, ScanKind *out) {
 
 bool parseScanPatternJson(const QString &s, CtScanPattern *out) {
     if (s == QStringLiteral("StandardCircular")) { *out = CtScanPattern::StandardCircular; return true; }
+    if (s == QStringLiteral("TxOffset")) { *out = CtScanPattern::TxOffset; return true; }
     if (s == QStringLiteral("OffsetDetector")) { *out = CtScanPattern::OffsetDetector; return true; }
     if (s == QStringLiteral("MultiSegment")) { *out = CtScanPattern::MultiSegment; return true; }
     if (s == QStringLiteral("Helical")) { *out = CtScanPattern::Helical; return true; }
@@ -109,7 +110,7 @@ bool recipeParametersMatch(const ScanRecipe &cand, const ScanRecipe &ref) {
            cand.name == ref.name &&
            cand.pair == ref.pair &&
            cand.kind == ref.kind &&
-           cand.scanPattern == ref.scanPattern &&
+           cand.scanPattern == ref.scanPattern && cand.trajectory == ref.trajectory &&
            nearEq(cand.tubeKv, ref.tubeKv) &&
            nearEq(cand.tubeMicroAmp, ref.tubeMicroAmp) &&
            cand.focalSpot == ref.focalSpot &&
@@ -119,6 +120,7 @@ bool recipeParametersMatch(const ScanRecipe &cand, const ScanRecipe &ref) {
            cand.detectorModeId == ref.detectorModeId &&
            nearEq(cand.rateHz, ref.rateHz) &&
            cand.trigger == ref.trigger &&
+           cand.freeRunningTiming == ref.freeRunningTiming &&
            cand.areaRoi == ref.areaRoi &&
            prePosMatch(cand.prePositioning, ref.prePositioning) &&
            cand.frameCount == ref.frameCount &&
@@ -228,6 +230,17 @@ QJsonObject recipeToJson(const ScanRecipe &r, bool includeFormatVersion) {
         {QStringLiteral("templateCategory"), QString::fromStdString(r.templateCategory)},
         {QStringLiteral("notes"), QString::fromStdString(r.notes)},
         {QStringLiteral("projectRoot"), QString::fromStdWString(r.projectRoot.wstring())}};
+    obj.insert(QStringLiteral("areaTrajectory"), QJsonObject{
+        {"version",1}, {"pitchMm",r.trajectory.pitchMm},
+        {"liftSpeedMmPerSec",r.trajectory.liftSpeedMmPerSec},
+        {"txOffsetMm",r.trajectory.txOffsetMm}, {"txCenterMm",AreaTrajectory::txCenterMm}});
+    if (r.freeRunningTiming) {
+        const auto &t = *r.freeRunningTiming;
+        obj.insert("freeRunningTiming", QJsonObject{
+            {"version",1}, {"modeId",r.detectorModeId}, {"latencyNs",qint64(t.latencyNs)},
+            {"maxGapNs",qint64(t.maxGapNs)}, {"angleToleranceDeg",t.angleToleranceDeg},
+            {"liftToleranceMm",t.liftToleranceMm}});
+    }
     if (includeFormatVersion) {
         obj.insert(QStringLiteral("formatVersion"), 2);
     }
@@ -344,12 +357,32 @@ bool recipeFromJson(const QJsonObject &obj,
     }
 
     // Optional layered extensions (default safely when loading legacy v1 JSON)
+    if (obj.contains("freeRunningTiming")) {
+        const auto t = obj.value("freeRunningTiming").toObject();
+        ContinuousTiming timing{t.value("latencyNs").toInteger(-1),t.value("maxGapNs").toInteger(-1)};
+        if (r.kind != ScanKind::AreaContinuousCT || r.trigger != TriggerMode::FreeRunning ||
+            t.value("version").toInt() != 1 || t.value("modeId").toInt(-1) != r.detectorModeId ||
+            timing.latencyNs < 0 || timing.maxGapNs <= 0 ||
+            !reqDouble(t,"angleToleranceDeg",&timing.angleToleranceDeg) || timing.angleToleranceDeg <= 0 ||
+            !reqDouble(t,"liftToleranceMm",&timing.liftToleranceMm) || timing.liftToleranceMm <= 0)
+            return fail("Invalid free-running timing or detector mode");
+        r.freeRunningTiming = timing;
+    }
     if (obj.contains(QStringLiteral("scanPattern"))) {
         QString patQ;
         if (!reqString(obj, "scanPattern", &patQ) || !parseScanPatternJson(patQ, &r.scanPattern)) {
             return fail("配方 scanPattern 字段无效");
         }
     }
+    if (obj.contains("areaTrajectory")) {
+        const auto t = obj.value("areaTrajectory").toObject();
+        double center = 0;
+        if (t.value("version").toInt() != 1 || !reqDouble(t,"pitchMm",&r.trajectory.pitchMm) ||
+            !reqDouble(t,"liftSpeedMmPerSec",&r.trajectory.liftSpeedMmPerSec) ||
+            !reqDouble(t,"txOffsetMm",&r.trajectory.txOffsetMm) ||
+            !reqDouble(t,"txCenterMm",&center) || !nearEq(center,AreaTrajectory::txCenterMm))
+            return fail("Invalid area trajectory or TX calibration");
+    } else if (r.scanPattern == CtScanPattern::TxOffset) return fail("Missing TX trajectory");
     if (obj.contains(QStringLiteral("areaRoi"))) {
         const auto roiVal = obj.value(QStringLiteral("areaRoi"));
         if (!roiVal.isObject()) return fail("配方 areaRoi 字段必须为对象");

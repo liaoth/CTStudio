@@ -437,6 +437,8 @@ struct ReconExportOptions {
     QString filePrefix = QStringLiteral("slice_");
     ReconBackendKind backend = ReconBackendKind::Auto;
 
+    helical::SlabGate slabGate;
+
     helical::HelicalExportOptions toHelicalExport() const {
         helical::HelicalExportOptions e;
         e.outputDir = outputDir;
@@ -447,6 +449,7 @@ struct ReconExportOptions {
         e.skipExistingSlabs = skipExistingSlabs;
         e.writeMetadataJson = writeMetadataJson;
         e.filePrefix = filePrefix;
+        e.slabGate = slabGate;
         return e;
     }
 };

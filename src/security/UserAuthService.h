@@ -91,6 +91,7 @@ public:
                               const std::string &newPassword);
     void cancelPendingPasswordChange();
     std::string pendingPasswordChangeUserId() const;
+    void requireEngineeringAccounts();
     void logout();
     void lockSession();
     // Apply operator-configured default startup role (Operator / Engineer / Admin)

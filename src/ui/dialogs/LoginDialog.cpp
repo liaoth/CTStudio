@@ -1,6 +1,7 @@
 #include "ui/dialogs/LoginDialog.h"
 
 #include "security/UserAuthService.h"
+#include "i18n/TranslatorLoader.h"
 #include "ui/components/UiPrimitives.h"
 #include "ui/theme/IconManager.h"
 
@@ -39,7 +40,8 @@ LoginDialog::LoginDialog(security::UserAuthService *auth,
         if (userEdit_) {
             userEdit_->setText(QString::fromStdString(auth_->currentUserId()));
         }
-        if (passwordEdit_) passwordEdit_->setFocus();
+        if (userEdit_ && userEdit_->text().isEmpty()) userEdit_->setFocus();
+        else if (passwordEdit_) passwordEdit_->setFocus();
     } else if (userEdit_) {
         userEdit_->setFocus();
     }
@@ -65,14 +67,14 @@ void LoginDialog::buildUi() {
 
     titleLabel_ = new QLabel(
         changePasswordOnly_ ? QCoreApplication::translate("CtStudio", "Change Sign-In Password")
-                            : QCoreApplication::translate("CtStudio", "Sign In or Switch Operator Role"),
+                            : ct::i18n::tr("Sign in or switch account"),
         this);
     titleLabel_->setObjectName(QStringLiteral("SettingsPageTitle"));
     titleRow->addWidget(titleLabel_, 1, Qt::AlignVCenter);
     root->addLayout(titleRow);
 
     subtitleLabel_ = new QLabel(
-        QCoreApplication::translate("CtStudio", "Operators can run approved recipes and beam-off; Engineers/Admins can tune, calibrate, and manage permissions."),
+        ct::i18n::tr("Engineers and administrators can edit all scan parameters. Only administrators manage accounts."),
         this);
     subtitleLabel_->setObjectName(QStringLiteral("SettingsPageSubtitle"));
     subtitleLabel_->setWordWrap(true);
@@ -94,7 +96,7 @@ void LoginDialog::buildUi() {
 
     userEdit_ = new QLineEdit(loginPane_);
     userEdit_->setObjectName(QStringLiteral("LoginUserEdit"));
-    userEdit_->setPlaceholderText(QCoreApplication::translate("CtStudio", "e.g. operator / engineer / admin"));
+    userEdit_->setPlaceholderText(ct::i18n::tr("Engineer or administrator account"));
     passwordEdit_ = new QLineEdit(loginPane_);
     passwordEdit_->setObjectName(QStringLiteral("LoginPasswordEdit"));
     passwordEdit_->setEchoMode(QLineEdit::Password);
@@ -103,7 +105,7 @@ void LoginDialog::buildUi() {
     loginForm->addRow(QCoreApplication::translate("CtStudio", "Password"), passwordEdit_);
 
     auto *hint = new QLabel(
-        QCoreApplication::translate("CtStudio", "Built-in demo accounts: operator / engineer / admin (Admin must change password on first sign-in)"),
+        ct::i18n::tr("Change your password when prompted at first sign-in."),
         loginPane_);
     hint->setObjectName(QStringLiteral("SettingsHint"));
     hint->setWordWrap(true);

@@ -1,5 +1,7 @@
 # XRayWorX API 与线程模型
 
+维护任务结束时，先发布最终状态及故障信息，再交付异步结果。维护期间请求取消、关束或断开时，如取消失败或缺少关束确认，工作线程另行请求关束。即使后续关束成功，取消失败仍会报告。连接状态下的关束成功需要新鲜、可读取且明确为关闭的反馈。断开后的幂等调用不提供现场射线状态证明。
+
 ## 1. 线程所有权
 
 - `XRayWorX::Core` 内部维护一条专用 Windows STA 工作线程（`CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)`），每轮循环调用 `PeekMessageW` 泵送 Win32 消息，确保所有 COM 对象创建、属性读写、`IConnectionPoint` 回调和释放均发生在同一 STA 线程。

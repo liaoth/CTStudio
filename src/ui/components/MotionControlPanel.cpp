@@ -521,8 +521,8 @@ void MotionControlPanel::refreshFromRuntime() {
         }
     }
     const bool linked = s.szDzCouplingOwned || s.szDzCoupled;
-    axesTable_->setEnabled(!linked);
-    if (linked && selectedAxis_ != acq::AxisId::SZ) {
+    axesTable_->setEnabled(!linked || s.verifiedSzDzLink());
+    if (linked && selectedAxis_ != acq::AxisId::SZ && selectedAxis_ != acq::AxisId::TR) {
         saveMotionInputs();
         selectedAxis_ = acq::AxisId::SZ;
         const QSignalBlocker block(axesTable_);
@@ -537,9 +537,8 @@ void MotionControlPanel::refreshFromRuntime() {
     const bool idle = manualPermitted && !opInFlight_.load() && !stopInFlight_.load() && !activeJogAxis_;
     const bool engineer = runtime_->devices().currentRole() != acq::UserRole::Operator && !runtime_->devices().isSessionLocked();
     const bool safety = s.identity.simulated || s.plcSafety.motionAllowed();
-    const bool linkedAllowed = !linked || (selectedAxis_ != acq::AxisId::DZ &&
-        (selectedAxis_ != acq::AxisId::SZ ||
-         (s.szDzCouplingOwned && s.szDzCoupled && s.szDzCouplingAvailable)));
+    const bool linkedAllowed = !linked || (s.verifiedSzDzLink() &&
+        (selectedAxis_ == acq::AxisId::SZ || selectedAxis_ == acq::AxisId::TR));
     const bool canMove = linkedAllowed && fresh && a->ready && (s.identity.simulated || s.controlEnabled) && idle && engineer && safety;
     if (activeJogAxis_ && (!engineer || !manualPermitted)) stopActiveJog();
 

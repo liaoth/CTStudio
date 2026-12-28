@@ -58,6 +58,7 @@ public:
     CommandResult startTrContinuousScan(HardwareTriggerCallback onAngleTrigger,
                                         const CommandRequest &req) override;
 
+    CommandResult startFreeRunningMove(const FreeRunningMove &, const CommandRequest &) override;
     CommandResult stopAll(bool emergency = false) override;
     CommandResult resetFault(const CommandRequest &req) override;
     CommandResult setManualSzDzCoupling(bool enabled, const CommandRequest &req, std::uint64_t confirmExistingEpoch = 0) override;

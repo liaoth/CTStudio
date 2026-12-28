@@ -791,6 +791,23 @@ TEST(CtAcquisition, RecoverCompletedExportChecksIndependentGroupMeans) {
         ASSERT_EQ(data.size(),8);
         EXPECT_EQ(*reinterpret_cast<const uint16_t*>(data.constData()),value);
     }
+    // A valid-looking index may still point to another frame. A snapshot
+    // with changed bytes must not silently replace the original recipe either.
+    for (const QString name:{"/index/samples-000001.jsonl","/recipe.json"}) {
+        QFile file(run+name);
+        ASSERT_TRUE(file.open(QIODevice::ReadOnly));
+        const auto original=file.readAll();
+        file.close();
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        ASSERT_EQ(file.write(" "+original),original.size()+1);
+        file.close();
+        EXPECT_FALSE(recoverCapture(task,opt,recovered).isEmpty());
+        EXPECT_FALSE(QFileInfo::exists(recovered+"/Acquisition.json"));
+        EXPECT_FALSE(QFileInfo::exists(recovered+"/DR_000001.raw"));
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+        ASSERT_EQ(file.write(original),original.size());
+        file.close();
+    }
     QFile corrupt(run+"/data/chunk-000001.bin");
     ASSERT_TRUE(corrupt.open(QIODevice::Append));corrupt.write("x");corrupt.close();
     EXPECT_FALSE(recoverCapture(task,opt,recovered).isEmpty());
@@ -840,6 +857,7 @@ TEST(CtAcquisition, ManualSzDzFollowsOffsetUntilReleased) {
     ASSERT_TRUE(dm.setManualSzDzCoupling(true).ok());
     ASSERT_FALSE(dm.moveAxisRelative(AxisId::DZ, 1.0, 0.5).ok());
     ASSERT_FALSE(dm.moveAxisRelative(AxisId::TX, 1.0, 0.5).ok());
+    ASSERT_TRUE(dm.moveAxisRelative(AxisId::TR, 1.0, 0.5).ok());
     ASSERT_TRUE(dm.moveAxisRelative(AxisId::SZ, 2.0, 0.5).ok());
     const auto linked = dm.motion()->snapshot();
     for (auto axis : {AxisId::SZ, AxisId::DZ})

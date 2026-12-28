@@ -173,6 +173,15 @@ struct HelicalRoiBox {
     }
 };
 
+// Runtime-only callbacks for a synchronous export. Workers may poll concurrently.
+// Only the coordinator may reacquire after all outstanding writes have finished.
+struct SlabGate {
+    std::function<bool()> pending;
+    std::function<bool()> reacquire;
+    bool requested() const { return pending && pending(); }
+    bool resume() const { return reacquire && reacquire(); }
+};
+
 struct HelicalExportOptions {
     QString outputDir;
     OutputBitDepth bitDepth = OutputBitDepth::UInt16;
@@ -182,6 +191,7 @@ struct HelicalExportOptions {
     bool skipExistingSlabs = true;
     bool writeMetadataJson = true;
     QString filePrefix = QStringLiteral("slice_");
+    SlabGate slabGate;
 };
 
 struct GpuDeviceInfo {

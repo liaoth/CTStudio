@@ -264,6 +264,7 @@ add_library(ct_adapter_motion STATIC
     devices/motion/OpcUaMotionController.cpp
     devices/motion/OpcUaMotionController.h
     devices/motion/MotionAndAuxAdapters.cpp
+    devices/motion/AuxiliaryAdapters.cpp
     devices/motion/MotionAndAuxAdapters.h)
 target_include_directories(ct_adapter_motion PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/acquisition
@@ -312,7 +313,16 @@ add_library(ct_acquisition_core STATIC
     src/acquisition/CalibrationCatalog.cpp
     src/acquisition/CalibrationCatalog.h
     src/acquisition/AcquisitionDatabase.cpp
+    src/acquisition/StationRecipeStore.cpp
+    src/acquisition/ContinuousReplay.cpp
+    src/acquisition/ContinuousTrajectory.cpp
+    src/acquisition/AreaFrameStream.cpp
+    src/acquisition/AreaCapture.cpp
+    src/acquisition/ContinuousAcquisition.cpp
     src/acquisition/ScanRecipeJson.cpp
+    src/acquisition/AreaTrajectory.cpp
+    src/acquisition/StepAcquisition.cpp
+    src/acquisition/FramePoseAssociator.h
     src/acquisition/AcquisitionDatabase.h
     src/acquisition/RunStore.cpp
     src/acquisition/RunWriteLease.h
@@ -528,6 +538,8 @@ add_library(ct_recon STATIC
     src/processing/recon/ReconArtifactStages.cpp
     src/processing/recon/ReconScheduler.h
     src/processing/recon/ReconScheduler.cpp
+    src/processing/recon/ReconComputeLease.h
+    src/processing/recon/ReconComputeLease.cpp
     src/processing/recon/ReconDatasetIO.h
     src/processing/recon/ReconDatasetIO.cpp
     src/processing/recon/ReconPhase2Helpers.h
@@ -660,9 +672,14 @@ if(BUILD_TESTING)
     set(_ct_qt_test_dll_arg "-DCT_QT_TEST_DLL=$<TARGET_FILE:Qt6::Test>")
 endif()
 
-set(_ct_vcpkg_bin_active "")
-if(_ct_vcpkg_root)
-    set(_ct_vcpkg_bin_active "${_ct_vcpkg_root}/$<IF:$<CONFIG:Debug>,debug/bin,bin>")
+set(_ct_tls_bin "")
+if(WIN32)
+    find_package(OpenSSL REQUIRED)
+    if(OPENSSL_ROOT_DIR AND EXISTS "${OPENSSL_ROOT_DIR}/bin" AND NOT "${OPENSSL_ROOT_DIR}" STREQUAL "${_ct_vcpkg_root}")
+        set(_ct_tls_bin "${OPENSSL_ROOT_DIR}/bin")
+    elseif(_ct_vcpkg_root)
+        set(_ct_tls_bin "${_ct_vcpkg_root}/$<IF:$<CONFIG:Debug>,debug/bin,bin>")
+    endif()
 endif()
 
 set(_ct_open62541_dll_arg "")
@@ -681,7 +698,7 @@ endif()
 
 set(_ct_dll_manifest "${CMAKE_BINARY_DIR}/runtime-dlls.manifest")
 file(WRITE "${_ct_dll_manifest}"
-    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nCUDA=${CTSTUDIO_BATCH_CUDA}:${_ct_helical_cuda_enabled}:${_ct_leap_use_cuda}:${_ct_cuda_bin_dir}\nOPEN62541=${open62541_DIR}\nVCPKG_ROOT=${_ct_vcpkg_root}\nQT_SQL=${Qt6Sql_DIR}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
+    "OPENCV=${OpenCV_DIR}\nZLIB=${_ct_zlib_dll_active}\nITK=${CT_HAVE_ITK_BACKEND}:${_ct_itk_bin_active}\nCUDA=${CTSTUDIO_BATCH_CUDA}:${_ct_helical_cuda_enabled}:${_ct_leap_use_cuda}:${_ct_cuda_bin_dir}\nOPEN62541=${open62541_DIR}\nVCPKG_ROOT=${_ct_vcpkg_root}\nOPENSSL_ROOT=${OPENSSL_ROOT_DIR}\nQT_SQL=${Qt6Sql_DIR}\nBUILD_TYPE=${CMAKE_BUILD_TYPE}\nTESTING=${BUILD_TESTING}\n")
 add_custom_command(OUTPUT "${CT_RUNTIME_DLL_STAMP}"
     COMMAND "${CMAKE_COMMAND}"
             "-DCT_OUT_DIR=${CMAKE_BINARY_DIR}"
@@ -689,7 +706,7 @@ add_custom_command(OUTPUT "${CT_RUNTIME_DLL_STAMP}"
             "-DCT_ITK_BIN_DIR=${_ct_itk_bin_active}"
             "-DCT_CUDA_BIN_DIR=${_ct_cuda_bin_dir}"
             "-DCT_ZLIB_DLL=${_ct_zlib_dll_active}"
-            "-DCT_VCPKG_BIN_DIR=${_ct_vcpkg_bin_active}"
+            "-DCT_TLS_BIN_DIR=${_ct_tls_bin}"
             ${_ct_open62541_dll_arg}
             ${_ct_qt_sql_dll_arg}
             ${_ct_qt_sqldrivers_arg}
@@ -817,6 +834,8 @@ add_library(ct_device_ui STATIC
     src/ui/components/DetectorAuxPanel.cpp
     src/ui/components/MotionControlPanel.cpp
     src/ui/components/AcquisitionControlPanel.cpp
+    src/ui/components/AlarmAndHistoryPanels.cpp
+    src/ui/components/AreaCtFields.cpp
     src/ui/components/SaveQueuePanel.cpp
     src/ui/dialogs/DeviceCenterHelpers.h
     src/ui/dialogs/AutoExposureDialog.cpp
@@ -851,6 +870,7 @@ add_library(ct_image_dialogs STATIC
     src/ui/dialogs/ReconStudioArtifactsTab.cpp
     src/ui/dialogs/ReconStudioBatchQueue.cpp
     src/ui/dialogs/ReconStudioBatchQueueExec.cpp
+    src/ui/components/ProjectionDiagram.cpp
     src/ui/dialogs/HelicalReconStudio.cpp
     src/ui/dialogs/HelicalReconStudioActions.cpp
     src/ui/components/FileExplorerPanel.cpp
@@ -871,6 +891,16 @@ set_target_properties(ct_image_dialogs PROPERTIES DEBUG_POSTFIX "")
 
 # Top-level application modules, workspace shell assembly, settings & auth dialogs
 add_library(ct_application_modules STATIC
+    src/modules/StationReceiver.cpp
+    src/modules/StationRecipeSync.cpp
+    src/ui/dialogs/StationRecipeDialog.cpp
+    src/modules/WorkstationSettings.cpp
+    src/modules/WorkstationModule.cpp
+    src/modules/WorkstationDesktop.cpp
+    src/modules/WorkstationSnapshot.cpp
+    src/ui/dialogs/WorkstationSettingsPage.cpp
+    src/modules/ProjectionArchive.cpp
+    src/modules/StationReconstruction.cpp
     src/CtModules.h
     src/diagnostics/StandardDiagnosticProviders.cpp
     src/diagnostics/StandardDiagnosticProviders.h
@@ -908,7 +938,7 @@ target_link_libraries(ct_application_modules PUBLIC
 ct_enable_utf8(ct_application_modules)
 set_target_properties(ct_application_modules PROPERTIES DEBUG_POSTFIX "")
 
-qt_add_executable(CTStudio WIN32 src/main.cpp)
+qt_add_executable(CTStudio WIN32 src/main.cpp src/WorkspaceSnapshot.cpp)
 if(WIN32)
     target_sources(CTStudio PRIVATE resources/brand/ctstudio.rc)
 endif()
@@ -1005,7 +1035,10 @@ if(BUILD_TESTING)
         tests/CtAcquisitionTest.cpp
         tests/CtAcquisitionDeviceAndRbacTest.cpp
         tests/CtAcquisitionSafetyAuditTest.cpp
-        tests/CtRecipeRepositoryTest.cpp)
+        tests/CtRecipeRepositoryTest.cpp
+        tests/CtTrajectoryTest.cpp
+        tests/CtStepStreamTest.cpp
+        tests/CtStationTest.cpp)
     add_executable(CtOpcMotionTest tests/CtOpcMotionTest.cpp tests/CtOpcMotionTlsTest.cpp)
     target_link_libraries(CtOpcMotionTest PRIVATE ct_application_modules GTest::gtest Qt6::Widgets Qt6::Test)
     add_dependencies(CtOpcMotionTest ct_opencv_dlls)
@@ -1023,7 +1056,7 @@ if(BUILD_TESTING)
     add_dependencies(CtAcquisitionTest ct_opencv_dlls CTStudio)
     ct_enable_utf8(CtAcquisitionTest)
     set_target_properties(CtAcquisitionTest PROPERTIES DEBUG_POSTFIX "")
-    add_test(NAME CtAcquisition COMMAND CtAcquisitionTest)
+    add_test(NAME CtAcquisition COMMAND CtAcquisitionTest --gtest_filter=-CtStation.*)
     set_tests_properties(CtAcquisition PROPERTIES TIMEOUT 180)
 
     add_executable(CtImageProcessingTest
@@ -1086,7 +1119,7 @@ if(BUILD_TESTING)
     add_test(NAME CtHelicalRecon COMMAND CtHelicalReconTest)
     set_tests_properties(CtHelicalRecon PROPERTIES TIMEOUT 180)
 
-    add_executable(CtReconTest tests/CtReconTest.cpp tests/CtReconStreamingTest.cpp)
+    add_executable(CtReconTest tests/CtReconTest.cpp tests/CtReconStreamingTest.cpp tests/CtComputeLeaseTest.cpp)
     target_compile_definitions(CtReconTest PRIVATE CTSTUDIO_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(CtReconTest PRIVATE
         ct_recon ct_helical_recon ct_logging GTest::gtest Qt6::Core Qt6::Gui)
@@ -1109,6 +1142,11 @@ if(BUILD_TESTING)
     set_target_properties(CtPluginHostTest PROPERTIES DEBUG_POSTFIX "")
     add_test(NAME CtPluginHost COMMAND CtPluginHostTest)
     set_tests_properties(CtPluginHost PROPERTIES TIMEOUT 120)
+
+    # Station phantoms exercise full CPU reconstruction independently of acquisition timing.
+    add_test(NAME CtStation COMMAND CtAcquisitionTest --gtest_filter=CtStation.*)
+    set_tests_properties(CtStation PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE
+        ENVIRONMENT "CT_BRIDGE_PROCESS=$<TARGET_FILE:CTStudio>")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -1142,6 +1180,10 @@ if(TARGET qtadvanceddocking-qt6)
         DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT Workbench)
 endif()
 install(TARGETS CTStudio AeosProfileTool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(WIN32)
+    install(FILES tools/CTStudio-Reconstruction-Offline.cmd tools/CTStudio-Acquisition-Simulation.cmd
+            DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
 install(DIRECTORY "$<TARGET_FILE_DIR:opencv_core>/"
     DESTINATION ${CMAKE_INSTALL_BINDIR}
     FILES_MATCHING PATTERN "*.dll")
@@ -1168,17 +1210,16 @@ install(FILES README.md DESTINATION .)
 install(TARGETS MotionCommissioningTool RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 if(WIN32)
     install(FILES $<TARGET_FILE:open62541::open62541> DESTINATION ${CMAKE_INSTALL_BINDIR})
-    find_package(OpenSSL REQUIRED)
-    # vcpkg import libraries and runtime DLLs have different locations.
-    if(_ct_vcpkg_root)
-        install(DIRECTORY "${_ct_vcpkg_root}/$<IF:$<CONFIG:Debug>,debug/bin,bin>/"
-            DESTINATION ${CMAKE_INSTALL_BINDIR} FILES_MATCHING
-            PATTERN "libcrypto*.dll" PATTERN "libssl*.dll")
-        foreach(_ct_license IN ITEMS open62541 openssl)
-            install(FILES "${_ct_vcpkg_root}/share/${_ct_license}/copyright"
-                DESTINATION "share/licenses/${_ct_license}")
-        endforeach()
+    if(_ct_tls_bin)
+        install(DIRECTORY "${_ct_tls_bin}/" DESTINATION ${CMAKE_INSTALL_BINDIR}
+            FILES_MATCHING PATTERN "libcrypto*.dll" PATTERN "libssl*.dll")
     endif()
+    foreach(_ct_license IN ITEMS open62541 openssl)
+        string(TOUPPER "${_ct_license}" _ct_component)
+        set(CT_${_ct_component}_LICENSE_FILE "${_ct_vcpkg_root}/share/${_ct_license}/copyright"
+            CACHE FILEPATH "License supplied with the ${_ct_license} package")
+        install(FILES "${CT_${_ct_component}_LICENSE_FILE}" DESTINATION "share/licenses/${_ct_license}")
+    endforeach()
 endif()
 if(EXISTS "${qwindowkit_SOURCE_DIR}/LICENSE")
     install(FILES "${qwindowkit_SOURCE_DIR}/LICENSE"

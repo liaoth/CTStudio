@@ -16,6 +16,7 @@
 #include <QtEndian>
 
 #include <gtest/gtest.h>
+#include "SlabGateChecks.h"
 
 #include <algorithm>
 #include <cmath>
@@ -192,6 +193,20 @@ bool writeSyntheticRvctDataset(const QString &dir,
         if (f.write(reinterpret_cast<const char *>(raw.data()), bytes) != bytes) return false;
     }
     return true;
+}
+
+TEST(CtRecon, MetalThresholdRejectsOverlappingBounds) {
+    // Matrix reference is 1.5. A 2.7 tail exceeds 1.75 times the matrix,
+    // but the 2.475 minimum exceeds the 2.295 maximum.
+    std::vector<float> vol(1000, 1.0f);
+    vol.back() = 2.7f;
+    float threshold = 0;
+    EXPECT_FALSE(ct::recon::estimateAutoMetalThreshold(vol, &threshold));
+    EXPECT_FLOAT_EQ(threshold, 3.0f);
+    vol.back() = 6.0f;
+    EXPECT_TRUE(ct::recon::estimateAutoMetalThreshold(vol, &threshold));
+    EXPECT_GE(threshold, 1.65f * 1.5f);
+    EXPECT_LE(threshold, 0.85f * 6.0f);
 }
 
 TEST(CtReconTest, LeapForwardProjectAndFull360CbctFdkClosedLoopAccuracy) {
@@ -594,6 +609,10 @@ TEST(CtReconTest, SafetyRegressionsResumeTruncatedTiffCacheLowRamAndUnavailable)
         info, geom, smallRoi, cache.darkPixels, cache.airPixels, exp, HardwareProfile::CpuOnly, ov);
     ASSERT_TRUE(batch1.ok) << batch1.errorText.toStdString();
     EXPECT_EQ(batch1.slicesWritten, batch1.totalSlices);
+    ct_test::verifySlabGate(exp,[&](const auto &options,auto *cancel) {
+        return be.reconstructVolumeBatch(info,geom,smallRoi,cache.darkPixels,cache.airPixels,
+                                         options,HardwareProfile::CpuOnly,ov,cancel);
+    });
 
     // Truncate slice 0 by 1 byte -> resume must detect corruption and rewrite slab 0 while skipping slab 1!
     const QString s0 = QDir(outDir).filePath(QStringLiteral("slice_00000.tiff"));

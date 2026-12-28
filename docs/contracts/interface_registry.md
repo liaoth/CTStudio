@@ -1,5 +1,63 @@
 # 公共接口登记
 
+- `FreeRunningMove::origin` 由 `FlightOrigin::capture` 从运动快照提取 TR、TX、SZ、DZ 原始累计坐标与同步状态。预定位使用初始值，扫描段使用计划回退终点。模拟及 OPC UA 都拒绝缺失、漂移、控制会话或联动不匹配的起点。停机复核使用各轴 `inPositionTolerance`。
+- `save*HardwareConfigFile` 写前校验原始及修改后的 v1 文件，失败不覆盖。`exportCapture` 和 `recoverCapture` 按清单顺序校验快照、分块与索引，缺少索引摘要时拒绝正式导出。XRayWorX 的维护故障结果在故障状态发布后可读，独立关束成功需有新鲜的关闭反馈。
+
+- 面阵 CT 共用 `AreaCapture.cpp` 的探测器准备、轮询和存储。每次启动创建一个 `AreaFrameStream` 校验完整物理帧序列，`areaMotionStatus` 核查运动会话和反馈。`StepFrameWindow` 在到位后计数，`ContinuousFrameStream` 使用前后反馈插值。`AcquisitionService::stepBeamHoldAvailable` 供新建步进配方读取步间出束策略，不能取代运行时安全检查。
+
+## 工作站视图
+
+应用层 `ct::ui::ProjectionDiagram` 使用 Acquisition 或 Reconstruction 视图，仅消费主题与语言，不绑定硬件或算法。工作站启动及快照共用 `applyDefaultStationPanels`。采集模式注册 `ct.station.alarms` 打开 `panel.alarms`，不改变设备状态。无新增外部依赖。
+
+## 面阵连续配方
+
+`AcquisitionService::configureFreeRunning` 根据模式帧率、角范围和投影数量设置速度，区分模拟默认时序和匹配设备的实机标定。自由运行启动调用 startRun，禁止通过 startSavedRun 正式输出。硬件编码器路径继续使用正式采集。PR #21 21c3e192 对恢复进度、分块和已消费投影前缀进行一致性检查。
+
+## 工作站离线入口
+
+`--station-view reconstruction|acquisition` 仅本次生效，分别直达离线 CT 重建或临时模拟面阵步进配方。`single` 仅用于带 `--ui-snapshot` 的首页验收。工作站文件继续用 schemaVersion 1。空路径合法，`WorkstationSettings::receives()` 只在当前模式提供接收文件时成立，`tracksProgress()` 另含配置了共享目录的采集端。未配置时不启动接收或轮询。
+
+## 工作站重建与计算调度
+
+- `readStationJson` 对工作站小型 JSON 统一限制 1 MiB。读取失败返回空对象。`verifiedVolume` 在 Staged 发布前及 Completed 复用前核对扫描编号、会话和索引摘要、切片编号、尺寸、UInt16 位深与 TIFF 条带。reconstruction.json 成功记录增加 width 和 height（像素），缺少尺寸的旧结果保留原目录，启用自动重建时重新计算。
+- `ct::recon::ReconComputeLease` 在工作线程协调共享临时目录的进程。在线任务先登记请求，再获取计算锁。离线任务在安全边界重新 acquire，取消或目录错误返回 false。接收端仅在算法确认 Paused 后 release，恢复前重新获取。互斥仅覆盖使用此接口的工作线程。
+- `offlineGate` 返回 `SlabGate`，仅供同步导出期间使用。可并发查询 pending。reacquire 只由协调线程在写盘完成且计算工作线程离开后调用。锁和取消标记须覆盖整个调用。回调不写入配方、元数据或恢复签名。
+- `reconstructRevision` 复核原结果和绑定，写入独立的 Revision-*.json v1，含 volumeMm、源任务、原输出、配方标识、参数及状态。原 reconstruction.json v1 新增可选 volumeMm。旧记录仍可查看和同步。editableRecipe 仅读取匹配任务及原输出的已完成历史参数。
+
+## 连续面阵帧与轴反馈
+
+- `AcquisitionService::startRun` 在 AreaContinuousCT 显式设置 FreeRunning 和 `freeRunningTiming` 时启用连续自由运行执行器。全模拟与已标定的 P300 全实机路径互斥。`AcquisitionService::configureFreeRunning` 按当前探测器模式和启动时读取的 `FlightCalibration` 生成时序。预检和运行均复核部署配置，不接受配方替代现场标定。未设置扩展时沿用编码器路径。禁止借 `startSavedRun` 导出估算结果。
+- 可选的 `freeRunningTiming` 对象包含 version=1、匹配 detectorModeId 的 modeId、latencyNs（0 至 10⁹，严格小于一帧周期）、maxGapNs（正值至 10⁹）、angleToleranceDeg（正值且小于半个投影间隔）、liftToleranceMm（正值至 1）。不提供默认标定。要求每投影一帧，已对准 TR 与 TX，螺旋须有 SZ/DZ 同步确认。角速度为扫描跨度乘每秒帧数再除投影数，升降总量为螺距乘圈数。
+- `IMotionController::startFreeRunningMove` 非阻塞启动 `FreeRunningMove`，传入连接代次、带符号转角（度）、升程（毫米）和含加速的持续时间（秒）。可选 rampSec 为从静止线性加速的时长，默认 0，匀速段速度等于位移除以 durationSec − rampSec/2。通过 snapshot 读取进度，stopAll 取消。能力位 supportsFreeRunningMove 默认关闭，未支持的控制器返回 CapabilityUnsupported。运动模拟器与 OPC UA 适配器实现。后者在启动确认后返回，使用有界相对定位，限制 P300 扫描租约和已确认全圈行程。见[命令与反馈](../OPCUA_MOTION.md)。
+
+- `ContinuousLeadIn` 为连续自由运行规划两次有界移动。第一次关束反向定位，第二次按原方向从起点前 10° 连续转至原终点。联动按有符号螺距回退。两段均校验软限位与速度，按各运动轴最严格的加速度上限计算共同加速时长。预留 2° 验速，`ContinuousSpeedGate` 依据带时间的 TR 累计角及速度检查越过起点前至少 1° 稳速，两种速度误差不超过 1%。模拟在起点后启动探测器。实机在预转中启动，`ContinuousSpeedGate::updatePlc` 使用至少三个反馈点和 150 ms 窗口，`ContinuousFrameStream` 的 preRoll 参数仅由实机执行器开启。Accepted 也可表示预转帧已检查并丢弃。实机首帧相位在第一个角间隔内确定，回放与模拟继续用原计划角。旧编码器模拟只修改计划前导角，触发回调仍按有效角生成。
+- `ContinuousTrajectory` 按冻结配方、探测器代次、延迟与容差核对时序。回放只负责解析和报告。步进和连续统一使用 `projectionAngleDeg` 和 `projectionLiftMm`，索引从零开始，不重复终点。显式角度表仍只用于步进。
+- `ContinuousFrameStream` 为采集工作线程中的被动对象，构造时绑定独立的探测器和运动连接代次。按接收次序串行调用 `feedback` 和 `submit`。Accepted 表示接受反馈，WaitingForFeedback 表示等待右端样本，Estimated 后立即用 `take()` 取走唯一一帧。队列已占用时再投帧会失败。调用方负责超时和停止，结束时调用 `finish()`，仅投影齐全且已取走时返回 Complete。失败和完成均为终态。重连须新建实例。
+- `MotionSnapshot.updatedAt` 与四轴时间须一致，均来自进程单调时钟。只提交新的反馈快照。TR 为度，SZ、DZ、TX 为毫米。断线、非 Fresh、连接代次变化、任一轴无效、螺旋同步失效、反馈间距或偏差超限会中断关联。每帧使用 4343HE 适配器输出的紧凑 Mono16 小端数据，要求模式、方向和尺寸一致，检查帧号及可用的硬件序号。每个模式的延迟与反馈间隔单位为纳秒。首尾须有包围样本，禁止外推。
+- 输出为 ROI 像素和 BestEffortOrder 估算位姿。hostReceiptNs 保留收帧时间，feedbackNs 为插值区间右端，不等于曝光时间。trustedAssociation 和 settledEncoder 均为 false。禁止将 Complete 当作正式发布许可。
+
+## 桌面工作站与重建配方反馈
+
+- `WorkstationSettings` v1 保存单机、采集和重建模式以及各自的接收文件或进度根。应用数据目录 workstation.json 原子替换，角色在保存时再次校验。WorkstationModule 注册工作站设置和进度面板。重建模式在构造 AcquisitionRuntime 之前分流。
+- station.json v1 包含在线标志、心跳、源可用性、错误数和至多 32 项 jobs。切片预览仅保留在进程内的 PreviewBuffer，采集工作站不创建该视图。
+- `station_run_v1` 在项目数据库绑定运行编号、扫描配方、组合、模式、轨迹和起始修订号。recipe.json 和 scan_session.json 冻结 stationRecipe。工作站以 `ctstudio-recon-recipe-patch/v1` 交换参数，使用 `station_recipe_v1` 记录各修订，按来源和版本去重。仅接受支持的滤波、条纹和束硬化参数，拒绝 ROI 或几何修改。部署和回执位置见[双机说明](../CT_STATION_RECEIVER.md)。
+- `varex4343he::Frame::receivedMonotonic` 为后端生成帧的单调时间。RunStore 按可用性记录 hostReceiptNs、consumerNs、feedbackNs。同一进程的相对时刻仅供时延检查，绝不能将收帧时刻标成曝光时刻。新增字段后需配套重新编译使用 Frame 的适配器。
+- `--ct-replay` 读取[离线回放 v1 样例](../examples/ct-replay.json)。报告仅供排查位置关联，publishable 固定为 false。
+
+## 步进接收进程
+
+`ct::station::receive` 读取 v1 配置，用 `ProjectionArchive::advance` 逐块校验 RunStore 的 indexSha256 和 sha256。仅处理已提交的 AreaStepCT，按投影分组写独立 TIFF 和会话日志。receiptSha256 覆盖去掉本字段后由 Qt Compact 序列化并附 LF 的单行记录。session_final.json 的 committedLogSha256 使用重建接口规范化摘要，另存原始日志摘要 logFileSha256。scan_session.json 可选 stationCalibrated 为 false 时完整性校验仍执行，禁止发布。`ComputeControl` 只从调度线程请求让出，算法工作线程确认暂停并执行恢复。两种增量会话使用原子状态更新，避免暂停请求覆盖已完成状态。接口定义见[双机接收说明](../CT_STATION_RECEIVER.md)。
+
+## 桌面交互权限
+
+`UserAuthService::requireEngineeringAccounts()` 由桌面入口启用，启用时退出原会话。禁止以操作员登录、自动登录、新建或设置角色，旧记录保留且不列入可登录列表。会话锁定时保留内部最低权限语义，不影响安全停止。
+
+## 面阵步进轨迹与归档
+
+- `ScanRecipe::trajectory` 通过 `areaTrajectory.version=1` 保存有符号的 `pitchMm`、`liftSpeedMmPerSec`、`txOffsetMm` 与标定零点 `txCenterMm`。TX 由整台平移产生，不写 DX 偏置。步进索引从 0 开始，第 i 个高度增量等于每圈升程乘以总圈数再乘以 i/N，终点不重复曝光。TR 正反向独立于升程正负。
+- `MotionSnapshot::verifiedSzDzLink()` 要求同步已确认、控制权在本机、双轴反馈有效。允许 TR 动作，其他轴保持原有约束。采集中丢失确认、位置越界或轴漂移必须中断。仅主机收帧时间的 `FramePoseAssociator` 只提供估计，不能发布为已验证位姿。
+- 面阵 CT 归档最后提交 `Acquisition.json`，其中 `projectionPoses` 指向 `ProjectionPoses.jsonl`，`projectionPosesSha256` 覆盖该文件原始字节。每行含版本 1、从 1 开始的投影号、相对文件名、字节数、文件 SHA-256 及同组各源帧的序号、采集代次、实际角度和可用的 TX/SZ/DZ 毫米坐标。TX 偏置要求实测 TX，螺旋要求三者齐全。该索引用于采集追溯，不作为重建会话的提交记录。
+
 ## 2026-12-20 全量审计闭环（安全门控 / 校准真源 / 几何冻结 / 配置单入口 / 滤波片与运动契约）
 
 - **统一软急停与断线真值表（A2/A4/N4/N5）**：`F12`、顶部安全横幅与标题栏急停统一路由至 `DeviceManager::emergencyStopAll()`，并发停止双射线源、双探测器（含 `DLine`）与全部运动轴并汇总每路确认结果，任意未确认均锁存 `FaultLocked` 并返回失败。`DeviceManager` 区分未连接/确认关束后的正常断开与会话中意外掉线（意外掉线不视为安全关束）。`X-RAY WorX` 源库 `cancelMaintenance` 失败后仍独立发送 `requestXRayOff`，COM 宽限沿用不推进 `updatedAtMono`。

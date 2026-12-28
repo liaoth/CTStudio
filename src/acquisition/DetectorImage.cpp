@@ -1,4 +1,7 @@
 #include "DetectorImage.h"
+#include "SampleFrameTypes.h"
+#include "ScanRecipeTypes.h"
+#include <cstring>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QJsonArray>
@@ -8,6 +11,59 @@
 #include <algorithm>
 
 namespace ct::acq {
+ErrorInfo applyAreaRecipeRoi(ImageFrame &frame, const AreaScanRoi &roi) {
+    if (!roi.enabled) return ErrorInfo::none();
+    if (!roi.fitsIn(frame.width, frame.height)) {
+        return ErrorInfo::make(
+            ErrorCategory::InvalidArgument, "D4343", "AreaScanRoi",
+            "配方 ROI 超出当前面阵帧尺寸范围");
+    }
+    if (roi.x == 0 && roi.y == 0 && roi.width == frame.width && roi.height == frame.height) {
+        return ErrorInfo::none();
+    }
+    if (!frame.pixels ||
+        frame.pixels->size() <
+            static_cast<std::size_t>(frame.width) * static_cast<std::size_t>(frame.height)) {
+        return ErrorInfo::make(
+            ErrorCategory::Protocol, "D4343", "AreaScanRoi",
+            "面阵帧像素缓冲区不完整，无法执行配方 ROI 裁剪");
+    }
+    auto cropped = std::make_shared<std::vector<std::uint16_t>>(
+        static_cast<std::size_t>(roi.width) * static_cast<std::size_t>(roi.height));
+    const auto *src = frame.pixels->data();
+    auto *dst = cropped->data();
+    for (int row = 0; row < roi.height; ++row) {
+        std::memcpy(
+            dst + static_cast<std::size_t>(row) * static_cast<std::size_t>(roi.width),
+            src + static_cast<std::size_t>(roi.y + row) * static_cast<std::size_t>(frame.width) +
+                static_cast<std::size_t>(roi.x),
+            static_cast<std::size_t>(roi.width) * sizeof(std::uint16_t));
+    }
+    if (frame.imageMap.valid()) {
+        frame.imageMap.x += roi.x;
+        frame.imageMap.y += roi.y;
+        frame.imageMap.w = roi.width;
+        frame.imageMap.h = roi.height;
+    } else {
+        DetectorImageMap map;
+        map.rawW = frame.width;
+        map.rawH = frame.height;
+        map.turns = 0;
+        map.flipX = false;
+        map.flipY = false;
+        map.x = roi.x;
+        map.y = roi.y;
+        map.w = roi.width;
+        map.h = roi.height;
+        frame.imageMap = map;
+    }
+    frame.width = roi.width;
+    frame.height = roi.height;
+    frame.strideBytes = static_cast<std::size_t>(roi.width) * sizeof(std::uint16_t);
+    frame.pixels = std::move(cropped);
+    return ErrorInfo::none();
+}
+
 DetectorImageMap DetectorImageProfile::resolve(int w, int h) const {
     DetectorImageMap t{w, h, turns, flipX, flipY};
     t.w = t.fullW();

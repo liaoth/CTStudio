@@ -3,6 +3,147 @@
 <TS version="2.1" language="en_US">
 <context>
     <name>CtStudio</name>
+    <message><source>Reconstruction recipe</source><translation>Reconstruction recipe</translation></message>
+    <message><source>Scan recipe %1   ·   Revision %2</source><translation>Scan recipe %1   ·   Revision %2</translation></message>
+    <message><source>FDK filter</source><translation>FDK filter</translation></message>
+    <message><source>Median stripe removal</source><translation>Median stripe removal</translation></message>
+    <message><source>Stripe correction strength</source><translation>Stripe correction strength</translation></message>
+    <message><source>Median window (odd px)</source><translation>Median window (odd px)</translation></message>
+    <message><source>Beam hardening coefficient (p²)</source><translation>Beam hardening coefficient (p²)</translation></message>
+    <message><source>Updates apply to future scans after confirmation by the acquisition computer. Existing scans and geometry stay unchanged.</source><translation>Updates apply to future scans after confirmation by the acquisition computer. Existing scans and geometry stay unchanged.</translation></message>
+    <message><source>Save and sync recipe</source><translation>Save and sync recipe</translation></message>
+    <message><source>No editable recipe was recorded for this scan.</source><translation>No editable recipe was recorded for this scan.</translation></message>
+    <message><source>Recipe sync</source><translation>Recipe sync</translation></message>
+    <message><source>Synchronized</source><translation>Synchronized</translation></message>
+    <message><source>Version conflict</source><translation>Version conflict</translation></message>
+    <message><source>Awaiting confirmation</source><translation>Awaiting confirmation</translation></message>
+    <message><source>Recipe sync failed. Check permissions and the source version.</source><translation>Recipe sync failed. Check permissions and the source version.</translation></message>
+    <message><source>Latest trial slice</source><translation>Latest trial slice</translation></message>
+    <message><source>Trial only. Use the verified output folder for official slices.</source><translation>Trial only. Use the verified output folder for official slices.</translation></message>
+    <message><source>%1   ·   %2 projections   ·   Z %3 mm   ·   Center %4 px</source><translation>%1   ·   %2 projections   ·   Z %3 mm   ·   Center %4 px</translation></message>
+    <message><source>Receiving</source><translation>Receiving</translation></message>
+    <message><source>Archived</source><translation>Archived</translation></message>
+    <message><source>Reconstructing</source><translation>Reconstructing</translation></message>
+    <message><source>Waiting for calibration</source><translation>Waiting for calibration</translation></message>
+    <message><source>Incomplete scan</source><translation>Incomplete scan</translation></message>
+    <message><source>Transfer error</source><translation>Transfer error</translation></message>
+    <message><source>Stopped</source><translation>Stopped</translation></message>
+    <message><source>Check reconstruction</source><translation>Check reconstruction</translation></message>
+    <message><source>Acquisition workstation</source><translation>Acquisition workstation</translation></message>
+    <message><source>Reconstruction workstation</source><translation>Reconstruction workstation</translation></message>
+    <message><source>Single computer</source><translation>Single computer</translation></message>
+    <message><source>%1 / %2  (%3%)</source><translation>%1 / %2  (%3%)</translation></message>
+    <message><source>Acquisition workstation (simulation)</source><translation>Acquisition workstation (simulation)</translation></message>
+    <message><source>Simulation only. This temporary project is removed on exit. No automatic device connection.</source><translation>Simulation only. This temporary project is removed on exit. No automatic device connection.</translation></message>
+    <message><source>Local capture</source><translation>Local capture</translation></message>
+    <message><source>Offline reconstruction</source><translation>Offline reconstruction</translation></message>
+    <message><source>Scans are saved locally. Set a shared archive in Workstation settings to follow remote progress.</source><translation>Scans are saved locally. Set a shared archive in Workstation settings to follow remote progress.</translation></message>
+    <message><source>Automatic reception is off. Open CT Reconstruction to work with local projections.</source><translation>Automatic reception is off. Open CT Reconstruction to work with local projections.</translation></message>
+    <message><source>Review the scan recipe and projection ROI before acquisition.</source><translation>Review the scan recipe and projection ROI before acquisition.</translation></message>
+    <message><source>This is a temporary simulation. Open CTStudio normally to change the startup mode.</source><translation>This is a temporary simulation. Open CTStudio normally to change the startup mode.</translation></message>
+    <message><source>Free-running · 10° lead-in</source><translation>Free-running · 10° lead-in</translation></message>
+    <message><source>Hardware encoder</source><translation>Hardware encoder</translation></message>
+    <message><source>CT synchronization</source><translation>CT synchronization</translation></message>
+    <message><source>Detector free-running · Beam stays on during indexing</source><translation>Detector free-running · Beam stays on during indexing</translation></message>
+    <message><source>Detector free-running · Beam off during indexing</source><translation>Detector free-running · Beam off during indexing</translation></message>
+    <message><source>Simulation · %1 Hz · TR %2°/s. Estimated poses only.</source><translation>Simulation · %1 Hz · TR %2°/s. Estimated poses only.</translation></message>
+    <message><source>OPC UA · %1 Hz · TR %2°/s. Real motion and X-rays. Project cache only.</source><translation>OPC UA · %1 Hz · TR %2°/s. Real motion and X-rays. Project cache only.</translation></message>
+    <message><source> Detector timing calibration missing.</source><translation> Detector timing calibration missing.</translation></message>
+    <message><source> TR speed limit requires at least %1 projections.</source><translation> TR speed limit requires at least %1 projections.</translation></message>
+    <message><source>Activity</source><translation>Activity</translation></message>
+    <message><source>Exposure and sampling</source><translation>Exposure and sampling</translation></message>
+    <message><source>Turntable motion</source><translation>Turntable motion</translation></message>
+    <message><source>Scan geometry schematic</source><translation>Scan geometry schematic</translation></message>
+    <message><source>Reconstruction schematic</source><translation>Reconstruction schematic</translation></message>
+    <message><source>Source   /   Turntable   /   Detector</source><translation>Source   /   Turntable   /   Detector</translation></message>
+    <message><source>Projections   /   Volume   /   Slices</source><translation>Projections   /   Volume   /   Slices</translation></message>
+    <message><source>Temporary project · cleared on exit</source><translation>Temporary project · cleared on exit</translation></message>
+    <message><source>Drop images here to open them</source><translation>Drop images here to open them</translation></message>
+    <message><source>Compute</source><translation>Compute</translation></message>
+    <message><source>ROI</source><translation>ROI</translation></message>
+    <message><source>Max envelope</source><translation>Max envelope</translation></message>
+    <message><source>Dual color</source><translation>Dual color</translation></message>
+    <message><source>Primary angles</source><translation>Primary angles</translation></message>
+    <message><source>Opposite angles</source><translation>Opposite angles</translation></message>
+    <message><source>COR setup</source><translation>COR</translation></message>
+    <message><source>ROI output</source><translation>ROI</translation></message>
+    <message><source>Waiting for compute resources. Online reconstruction has priority.</source><translation>Waiting for compute resources. Online reconstruction has priority.</translation></message>
+    <message><source>Compute lock unavailable</source><translation>Compute lock unavailable</translation></message>
+    <message><source>Recompute saves a new volume for this scan and keeps the original. Sync applies to future scans.</source><translation>Recompute saves a new volume for this scan and keeps the original. Sync applies to future scans.</translation></message>
+    <message><source>This scan has no saved reconstruction bounds. Only recipe sync is available.</source><translation>This scan has no saved reconstruction bounds. Only recipe sync is available.</translation></message>
+    <message><source>A sync request already exists for this scan.</source><translation>A sync request already exists for this scan.</translation></message>
+    <message><source>Recompute this scan</source><translation>Recompute this scan</translation></message>
+    <message><source>Stop recomputation</source><translation>Stop recomputation</translation></message>
+    <message><source>Stopping...</source><translation>Stopping...</translation></message>
+    <message><source>New volume saved in %1 / %2</source><translation>New volume saved in %1 / %2</translation></message>
+    <message><source>Recomputation failed (%1). The original volume was kept.</source><translation>Recomputation failed (%1). The original volume was kept.</translation></message>
+    <message><source>Recomputing</source><translation>Recomputing</translation></message>
+    <message><source>Original scan</source><translation>Original scan</translation></message>
+    <message><source>Parameter source</source><translation>Parameter source</translation></message>
+    <message><source>Projection data</source><translation>Projection data</translation></message>
+    <message><source>Imaging geometry</source><translation>Imaging geometry</translation></message>
+    <message><source>Detector and rotation</source><translation>Detector and rotation</translation></message>
+    <message><source>Load projections</source><translation>Load projections</translation></message>
+    <message><source>Open local projections for cone-beam or helical CT reconstruction.</source><translation>Open local projections for cone-beam or helical CT reconstruction.</translation></message>
+    <message><source>Optional shared archive folder</source><translation>Optional shared archive folder</translation></message>
+    <message><source>Leave blank to collect scans locally. Select a shared archive to see remote progress.</source><translation>Leave blank to collect scans locally. Select a shared archive to see remote progress.</translation></message>
+    <message><source>Leave blank for offline CT reconstruction. A receiver file enables automatic reception. This workstation does not start devices.</source><translation>Leave blank for offline CT reconstruction. A receiver file enables automatic reception. This workstation does not start devices.</translation></message>
+    <message><source>Workstation settings</source><translation>Workstation settings</translation></message>
+    <message><source>Sign in as an administrator to change the workstation mode.</source><translation>Sign in as an administrator to change the workstation mode.</translation></message>
+    <message><source>Invalid workstation file. Restore the original file before continuing.</source><translation>Invalid workstation file. Restore the original file before continuing.</translation></message>
+    <message><source>Could not save settings. Check administrator access and folder permissions.</source><translation>Could not save settings. Check administrator access and folder permissions.</translation></message>
+    <message><source>Changes take effect after restarting CTStudio.</source><translation>Changes take effect after restarting CTStudio.</translation></message>
+    <message><source>Checking receiver...</source><translation>Checking receiver...</translation></message>
+    <message><source>Open scan folder</source><translation>Open scan folder</translation></message>
+    <message><source>Scan ID</source><translation>Scan ID</translation></message>
+    <message><source>Projections received</source><translation>Projections received</translation></message>
+    <message><source>Reconstruction progress</source><translation>Reconstruction progress</translation></message>
+    <message><source>Slices</source><translation>Slices</translation></message>
+    <message><source>Waiting for committed projections</source><translation>Waiting for committed projections</translation></message>
+    <message><source>Receiver offline</source><translation>Receiver offline</translation></message>
+    <message><source>Transfer errors: %1</source><translation>Transfer errors: %1</translation></message>
+    <message><source>Capture folder unavailable. Retrying...</source><translation>Capture folder unavailable. Retrying...</translation></message>
+    <message><source>Receiver stopped (code %1)</source><translation>Receiver stopped (code %1)</translation></message>
+    <message><source>Check the receiver file, archive lock and stop.request, then restart.</source><translation>Check the receiver file, archive lock and stop.request, then restart.</translation></message>
+    <message><source>Progress stale. Reconnecting...</source><translation>Progress stale. Reconnecting...</translation></message>
+    <message><source>Workstation</source><translation>Workstation</translation></message>
+    <message><source>Scan progress</source><translation>Scan progress</translation></message>
+    <message><source>Stopping receiver...</source><translation>Stopping receiver...</translation></message>
+    <message><source>Start in</source><translation>Start in</translation></message>
+    <message><source>Shared archive</source><translation>Shared archive</translation></message>
+    <message><source>Receiver file</source><translation>Receiver file</translation></message>
+    <message><source>Shared folder containing station.json</source><translation>Shared folder containing station.json</translation></message>
+    <message><source>Optional local JSON file</source><translation>Optional local JSON file</translation></message>
+    <message><source>Local receiver JSON file</source><translation>Local receiver JSON file</translation></message>
+    <message><source>Retain local scan chunks. Read transfer and reconstruction progress from the shared archive.</source><translation>Retain local scan chunks. Read transfer and reconstruction progress from the shared archive.</translation></message>
+    <message><source>Leave blank for manual reconstruction. A receiver file enables automatic archiving from the local capture folder.</source><translation>Leave blank for manual reconstruction. A receiver file enables automatic archiving from the local capture folder.</translation></message>
+    <message><source>Receive scans automatically without starting devices. Closing the window keeps the receiver in the system tray.</source><translation>Receive scans automatically without starting devices. Closing the window keeps the receiver in the system tray.</translation></message>
+    <message><source>Enter an absolute folder path or a local JSON file for this mode.</source><translation>Enter an absolute folder path or a local JSON file for this mode.</translation></message>
+    <message><source>JSON files (*.json)</source><translation>JSON files (*.json)</translation></message>
+    <message><source>Sign in or switch account</source><translation>Sign in or switch account</translation></message>
+    <message><source>Engineers and administrators can edit all scan parameters. Only administrators manage accounts.</source><translation>Engineers and administrators can edit all scan parameters. Only administrators manage accounts.</translation></message>
+    <message><source>Engineer or administrator account</source><translation>Engineer or administrator account</translation></message>
+    <message><source>Change your password when prompted at first sign-in.</source><translation>Change your password when prompted at first sign-in.</translation></message>
+    <message><source>Require sign-in</source><translation>Require sign-in</translation></message>
+    <message><source>Lock this session immediately</source><translation>Lock this session immediately</translation></message>
+    <message><source>Manage engineer and administrator accounts and export audit logs.</source><translation>Manage engineer and administrator accounts and export audit logs.</translation></message>
+    <message><source>Only administrators can change startup sign-in. Manual and idle locks still apply.</source><translation>Only administrators can change startup sign-in. Manual and idle locks still apply.</translation></message>
+    <message><source>Require sign-in or select the account role for automatic sign-in.</source><translation>Require sign-in or select the account role for automatic sign-in.</translation></message>
+    <message><source>Use this ROI</source><translation>Use this ROI</translation></message>
+    <message><source>Draw a rectangle before confirming the ROI.</source><translation>Draw a rectangle before confirming the ROI.</translation></message>
+    <message><source>Trajectory</source><translation>Trajectory</translation></message>
+    <message><source>Circular</source><translation>Circular</translation></message>
+    <message><source>TX offset</source><translation>TX offset</translation></message>
+    <message><source>Lift per turn</source><translation>Lift per turn</translation></message>
+    <message><source>Lift speed</source><translation>Lift speed</translation></message>
+    <message><source>Position TX manually at -201.53 mm plus the signed offset.</source><translation>Position TX manually at -201.53 mm plus the signed offset.</translation></message>
+    <message><source>Review ROI · %1 × %2</source><translation>Review ROI · %1 × %2</translation></message>
+    <message><source>Review projection ROI…</source><translation>Review projection ROI…</translation></message>
+    <message><source>Acquire a panel preview before reviewing the ROI.</source><translation>Acquire a panel preview before reviewing the ROI.</translation></message>
+    <message><source>Projection ROI</source><translation>Projection ROI</translation></message>
+    <message><source>Drag a rectangle around the workpiece. Only the last rectangle will be saved.</source><translation>Drag a rectangle around the workpiece. Only the last rectangle will be saved.</translation></message>
+    <message><source>Acquire a panel preview and review the ROI for this detector mode.</source><translation>Acquire a panel preview and review the ROI for this detector mode.</translation></message>
+    <message><source>Confirm the workpiece is inside the ROI at every angle. Save only (%1, %2), %3 × %4 px?</source><translation>Confirm the workpiece is inside the ROI at every angle. Save only (%1, %2), %3 × %4 px?</translation></message>
     <message>
         <source>Device command failed unexpectedly. Verify device status before retrying.</source>
         <translation>Device command failed unexpectedly. Verify device status before retrying.</translation>
@@ -5741,6 +5882,28 @@ Verification evidence: %5</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>
+    <message><source>Review the projection ROI before continuous scanning.</source><translation>Review the projection ROI before continuous scanning.</translation></message>
+    <message><source>Helical CT requires a nonzero lift per turn.</source><translation>Helical CT requires a nonzero lift per turn.</translation></message>
+    <message><source>Invalid free-running trajectory, timing, motion state or ROI.</source><translation>Invalid free-running trajectory, timing, motion state or ROI.</translation></message>
+    <message><source>Bounded free-running motion is not verified on this controller.</source><translation>Bounded free-running motion is not verified on this controller.</translation></message>
+    <message><source>Continuous CT requires the active detector mode and matching hardware backends.</source><translation>Continuous CT requires the active detector mode and matching hardware backends.</translation></message>
+    <message><source>Verify the P300 source, detector, PLC control and safety interlocks.</source><translation>Verify the P300 source, detector, PLC control and safety interlocks.</translation></message>
+    <message><source>Missing or mismatched detector timing calibration in hardware.json.</source><translation>Missing or mismatched detector timing calibration in hardware.json.</translation></message>
+    <message><source>Check the active detector mode, free-running support and frame rate.</source><translation>Check the active detector mode, free-running support and frame rate.</translation></message>
+    <message><source>Continuous motion is below the PLC minimum speed.</source><translation>Continuous motion is below the PLC minimum speed.</translation></message>
+    <message><source>Align TR and TX to the requested start before the flight.</source><translation>Align TR and TX to the requested start before the flight.</translation></message>
+    <message><source>Frame rate, angular speed and lift limit do not match the trajectory.</source><translation>Frame rate, angular speed and lift limit do not match the trajectory.</translation></message>
+    <message><source>Continuous motion exceeds available travel or speed.</source><translation>Continuous motion exceeds available travel or speed.</translation></message>
+    <message><source>Confirm SZ/DZ coupling before the flight.</source><translation>Confirm SZ/DZ coupling before the flight.</translation></message>
+    <message><source>Check SZ/DZ linkage and stop both axes.</source><translation>Check SZ/DZ linkage and stop both axes.</translation></message>
+    <message><source>TX and helical trajectories require step CT without automatic positioning.</source><translation>TX and helical trajectories require step CT without automatic positioning.</translation></message>
+    <message><source>TX and helical trajectories require step CT.</source><translation>TX and helical trajectories require step CT.</translation></message>
+    <message><source>Review the projection ROI before scanning.</source><translation>Review the projection ROI before scanning.</translation></message>
+    <message><source>Invalid step trajectory, ROI, positioning or exposure policy</source><translation>Invalid step trajectory, ROI, positioning or exposure policy</translation></message>
+    <message><source>Verify TX position relative to -201.53 mm and full 360 degree coverage</source><translation>Verify TX position relative to -201.53 mm and full 360 degree coverage</translation></message>
+    <message><source>Helical step requires confirmed SZ/DZ linkage and nonzero signed pitch</source><translation>Helical step requires confirmed SZ/DZ linkage and nonzero signed pitch</translation></message>
+    <message><source>Helical lift is not ready or speed is invalid</source><translation>Helical lift is not ready or speed is invalid</translation></message>
+    <message><source>Helical scan would exceed SZ/DZ travel</source><translation>Helical scan would exceed SZ/DZ travel</translation></message>
     <message>
         <source>BM3D 降噪</source>
         <translation>BM3D Denoise</translation>
