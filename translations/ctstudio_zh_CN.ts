@@ -5571,6 +5571,9 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Collapse COR Strip</source><translation>收起对比条</translation></message>
     <message><source>Expand COR Strip</source><translation>展开对比条</translation></message>
     <message><source>0° + 180° Mirrored (Y-Z)</source><translation>0° + 180° 镜像叠加 (Y-Z)</translation></message>
+    <message><source>%1° Primary Scout (%2)</source><translation>%1° 主视角投影总览 (%2)</translation></message>
+    <message><source>%1° Mirrored Scout (%2)</source><translation>%1° 镜像投影总览 (%2)</translation></message>
+    <message><source>%1° + %2° Mirrored (%3)</source><translation>%1° + %2° 镜像叠加 (%3)</translation></message>
     <message><source>90° + 270° Mirrored (X-Z)</source><translation>90° + 270° 镜像叠加 (X-Z)</translation></message>
     <message><source>180° Mirrored Scout (Y-Z)</source><translation>180° 镜像投影总览 (Y-Z)</translation></message>
     <message><source>270° Mirrored Scout (X-Z)</source><translation>270° 镜像投影总览 (X-Z)</translation></message>

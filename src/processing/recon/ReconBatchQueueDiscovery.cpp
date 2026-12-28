@@ -357,10 +357,11 @@ ReconRoiBox computeExpandedFourAngleRoi(const OrthogonalScoutResult &scouts,
     const double minPadZ = std::max(2.0 * std::max(1e-4, mmPerPxZ), std::min(1.5, 0.02 * (validZHi - validZLo)));
 
     const double dIsoMm = (safeCorPx - scouts.baseCorPx) * scouts.isoMmPerDetPx;
-    const double s0 = scouts.rotationCcw ? -1.0 : +1.0;
-    const double s180 = -s0;
-    const double s90 = scouts.rotationCcw ? +1.0 : -1.0;
-    const double s270 = -s90;
+    // Always use explicit per-view shift signs (CBCT/Fan follow LEAP's -90 deg convention, unlike Helical CW/CCW).
+    const double s0 = scouts.effectiveShiftSignFront();
+    const double s180 = scouts.effectiveShiftSignBack();
+    const double s90 = scouts.effectiveShiftSignSidePrimary();
+    const double s270 = scouts.effectiveShiftSignSideOpposite();
     const float sh0 = (mmPerPxU > 1e-9) ? static_cast<float>((s0 * dIsoMm) / mmPerPxU) : 0.0f;
     const float sh180 = (mmPerPxU > 1e-9) ? static_cast<float>((s180 * dIsoMm) / mmPerPxU) : 0.0f;
     const float sh90 = (mmPerPxU > 1e-9) ? static_cast<float>((s90 * dIsoMm) / mmPerPxU) : 0.0f;

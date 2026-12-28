@@ -2267,6 +2267,240 @@ TEST(CtReconTest, IntuitiveBhcAutoEstimateDualMaterialAndMetalArtifactReduction)
     }
 }
 
+TEST(CtReconTest, CbctOrthogonalScoutsMatchLeapAxesVCenterCorAndShortScan) {
+    // Regression test for LEAP parameters::set_angles() -90 deg convention:
+    // Place an asymmetric off-center block at X=[+6,+14], Y=[-13,-5], Z=[+1,+9] (distinct signs/offsets!)
+    // and verify 4-angle scouts, live COR realignment, vCenterPx vertical alignment, auto-ROI, and zero-clip recon.
+    auto makeOffCenterBlockPhantom = [](ReconGeometry *outGeom, ReconRoiBox *outFullRoi,
+                                        std::vector<float> *outVol, double vCenterPx, double uCorPx,
+                                        RotationDirection rotDir, double spanDeg, int numAngles) {
+        ReconGeometry g;
+        g.modality = ReconModality::ConeBeam;
+        g.detRows = 64;
+        g.detCols = 64;
+        g.pixelWidthMm = 1.6;
+        g.pixelHeightMm = 1.6;
+        g.voxelWidthMm = 1.0;
+        g.voxelHeightMm = 1.0;
+        g.sodMm = 160.0;
+        g.sddMm = 320.0;
+        g.totalFrames = numAngles;
+        g.startAngleDeg = 0.0;
+        g.angularSpanDeg = spanDeg;
+        g.rotationDir = rotDir;
+        g.uCorPx = uCorPx;
+        g.vCenterPx = vCenterPx;
+        g.verticalFlip = true;
+        g.rawHeaderBytes = 0;
+        g.rawBigEndian = false;
+        g.darkFlat.airMode = AirFieldMode::FixedScalar;
+        g.darkFlat.airFixedValue = 20000.0;
+        g.darkFlat.perViewAirDriftNorm = false;
+
+        ReconRoiBox fullRoi{-24.0, 24.0, -24.0, 24.0, -16.0, 16.0};
+        const int nx = fullRoi.nx(g.voxelWidthMm);
+        const int ny = fullRoi.ny(g.voxelWidthMm);
+        const int nz = fullRoi.nz(g.voxelHeightMm);
+        std::vector<float> vol(static_cast<std::size_t>(nz) * ny * nx, 0.0f);
+        const double x0 = fullRoi.centerXMm() - 0.5 * static_cast<double>(nx - 1) * g.voxelWidthMm;
+        const double y0 = fullRoi.centerYMm() - 0.5 * static_cast<double>(ny - 1) * g.voxelWidthMm;
+        const double z0 = fullRoi.centerZMm() - 0.5 * static_cast<double>(nz - 1) * g.voxelHeightMm;
+        for (int iz = 0; iz < nz; ++iz) {
+            const double z = z0 + static_cast<double>(iz) * g.voxelHeightMm;
+            if (z < 1.0 || z > 9.0) continue;
+            for (int iy = 0; iy < ny; ++iy) {
+                const double y = y0 + static_cast<double>(iy) * g.voxelWidthMm;
+                if (y < -13.0 || y > -5.0) continue;
+                for (int ix = 0; ix < nx; ++ix) {
+                    const double x = x0 + static_cast<double>(ix) * g.voxelWidthMm;
+                    if (x >= 6.0 && x <= 14.0) {
+                        vol[(static_cast<std::size_t>(iz) * ny + static_cast<std::size_t>(iy)) * nx + ix] = 0.08f;
+                    }
+                }
+            }
+        }
+        *outGeom = g;
+        *outFullRoi = fullRoi;
+        *outVol = std::move(vol);
+    };
+
+    auto writeRawFrames = [](const QString &dir, const ReconGeometry &g, const std::vector<float> &proj) {
+        QDir().mkpath(dir);
+        ReconDatasetInfo info;
+        info.valid = true;
+        info.directory = dir;
+        info.format = ProjectionFormat::RawBinary;
+        info.inferredModality = ReconModality::ConeBeam;
+        info.detectedGeometry = g;
+        const std::size_t stride = static_cast<std::size_t>(g.detRows) * g.detCols;
+        std::vector<float> raw(stride);
+        for (int v = 0; v < g.totalFrames; ++v) {
+            const float *p = proj.data() + static_cast<std::size_t>(v) * stride;
+            for (int r = 0; r < g.detRows; ++r) {
+                const int dstR = g.verticalFlip ? (g.detRows - 1 - r) : r;
+                for (int c = 0; c < g.detCols; ++c) {
+                    const float att = std::max(0.0f, p[static_cast<std::size_t>(r) * g.detCols + c]);
+                    raw[static_cast<std::size_t>(dstR) * g.detCols + c] = 20000.0f * std::exp(-att);
+                }
+            }
+            const QString fp = QDir(dir).filePath(QStringLiteral("proj_%1.raw").arg(v, 4, 10, QLatin1Char('0')));
+            QFile f(fp);
+            EXPECT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            EXPECT_EQ(f.write(reinterpret_cast<const char *>(raw.data()), static_cast<qint64>(stride * sizeof(float))),
+                      static_cast<qint64>(stride * sizeof(float)));
+            info.framePaths.push_back(fp);
+        }
+        return info;
+    };
+
+    auto scoutCentroidMm = [](const OrthogonalScoutResult &sc, const std::vector<float> &img) -> std::pair<double, double> {
+        double sumW = 0.0, sumU = 0.0, sumZ = 0.0;
+        for (int r = 0; r < sc.height; ++r) {
+            const double z = sc.zMaxMm - (static_cast<double>(r) + 0.5) * sc.mmPerPxZ;
+            for (int c = 0; c < sc.width; ++c) {
+                const float v = img[static_cast<std::size_t>(r) * sc.width + c];
+                if (v > 0.08f) {
+                    const double u = sc.uMinMm + (static_cast<double>(c) + 0.5) * sc.mmPerPxU;
+                    sumW += v;
+                    sumU += v * u;
+                    sumZ += v * z;
+                }
+            }
+        }
+        return (sumW > 1e-6) ? std::make_pair(sumU / sumW, sumZ / sumW) : std::make_pair(1e9, 1e9);
+    };
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    LeapReconBackend be(/*forceCpu=*/true);
+
+    // Case A: Full 360 CW with shifted uCorPx=33.5 and shifted vCenterPx=28.5
+    {
+        ReconGeometry g;
+        ReconRoiBox fullRoi;
+        std::vector<float> vol;
+        makeOffCenterBlockPhantom(&g, &fullRoi, &vol, 28.5, 33.5, RotationDirection::Clockwise, 360.0, 72);
+        const auto fp = be.forwardProjectVolume(g, fullRoi, vol, HardwareProfile::CpuOnly);
+        ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+
+        const ReconDatasetInfo info = writeRawFrames(tmp.filePath(QStringLiteral("cbct_cw")), g, fp.projections);
+        const std::vector<float> air(static_cast<std::size_t>(g.detRows) * g.detCols, 20000.0f);
+        const OrthogonalScoutResult sc = be.buildOrthogonalScouts(info, g, {}, air);
+        ASSERT_TRUE(sc.ok) << sc.errorText.toStdString();
+        EXPECT_EQ(sc.frontPrimaryAngleDeg, 90);
+        EXPECT_EQ(sc.frontOppositeAngleDeg, 270);
+        EXPECT_EQ(sc.sidePrimaryAngleDeg, 0);
+        EXPECT_EQ(sc.sideOppositeAngleDeg, 180);
+        EXPECT_DOUBLE_EQ(sc.effectiveShiftSignFront(), +1.0);
+        EXPECT_DOUBLE_EQ(sc.effectiveShiftSignBack(), -1.0);
+        EXPECT_DOUBLE_EQ(sc.effectiveShiftSignSidePrimary(), +1.0);
+        EXPECT_DOUBLE_EQ(sc.effectiveShiftSignSideOpposite(), -1.0);
+
+        const auto [y0, zY0] = scoutCentroidMm(sc, sc.front0Deg);
+        const auto [y1, zY1] = scoutCentroidMm(sc, sc.back180Deg);
+        const auto [x0, zX0] = scoutCentroidMm(sc, sc.side90Deg);
+        const auto [x1, zX1] = scoutCentroidMm(sc, sc.side270Deg);
+        EXPECT_NEAR(y0, -9.0, 2.0);
+        EXPECT_NEAR(y1, -9.0, 2.0);
+        EXPECT_NEAR(x0, +10.0, 2.0);
+        EXPECT_NEAR(x1, +10.0, 2.0);
+        EXPECT_NEAR(zY0, +5.0, 2.0);
+        EXPECT_NEAR(zY1, +5.0, 2.0);
+        EXPECT_NEAR(zX0, +5.0, 2.0);
+        EXPECT_NEAR(zX1, +5.0, 2.0);
+
+        // Auto-ROI from 4-angle scout must fully enclose the off-center block with zero clipping on recon!
+        const ReconRoiBox autoRoi = computeExpandedFourAngleRoi(sc, fullRoi, g.uCorPx, 0.05, 0.05, nullptr, &g);
+        EXPECT_LE(autoRoi.xMinMm, 6.0);
+        EXPECT_GE(autoRoi.xMaxMm, 14.0);
+        EXPECT_LE(autoRoi.yMinMm, -13.0);
+        EXPECT_GE(autoRoi.yMaxMm, -5.0);
+        EXPECT_LE(autoRoi.zMinMm, 1.0);
+        EXPECT_GE(autoRoi.zMaxMm, 9.0);
+
+        std::vector<float> recVol;
+        QString err;
+        ASSERT_TRUE(be.reconstructVolumeFromProjections(g, autoRoi, fp.projections, HardwareProfile::CpuOnly,
+                                                        &recVol, nullptr, &err))
+            << err.toStdString();
+        const int rnx = autoRoi.nx(g.voxelWidthMm);
+        const int rny = autoRoi.ny(g.voxelWidthMm);
+        const int rnz = autoRoi.nz(g.voxelHeightMm);
+        const double rx0 = autoRoi.centerXMm() - 0.5 * static_cast<double>(rnx - 1) * g.voxelWidthMm;
+        const double ry0 = autoRoi.centerYMm() - 0.5 * static_cast<double>(rny - 1) * g.voxelWidthMm;
+        const double rz0 = autoRoi.centerZMm() - 0.5 * static_cast<double>(rnz - 1) * g.voxelHeightMm;
+        double inSum = 0.0;
+        int inCnt = 0;
+        for (int iz = 0; iz < rnz; ++iz) {
+            const double z = rz0 + iz * g.voxelHeightMm;
+            if (z < 2.5 || z > 7.5) continue;
+            for (int iy = 0; iy < rny; ++iy) {
+                const double y = ry0 + iy * g.voxelWidthMm;
+                if (y < -11.5 || y > -6.5) continue;
+                for (int ix = 0; ix < rnx; ++ix) {
+                    const double x = rx0 + ix * g.voxelWidthMm;
+                    if (x >= 7.5 && x <= 12.5) {
+                        inSum += recVol[(static_cast<std::size_t>(iz) * rny + static_cast<std::size_t>(iy)) * rnx + ix];
+                        ++inCnt;
+                    }
+                }
+            }
+        }
+        ASSERT_GT(inCnt, 50);
+        EXPECT_GT(inSum / static_cast<double>(inCnt), 0.055)
+            << "Off-center block inside scout-derived ROI must reconstruct without clipping";
+
+        // Live COR realignment test: build scouts with intentionally offset COR (+4 px), then apply true COR
+        ReconGeometry gBadCor = g;
+        gBadCor.uCorPx = g.uCorPx + 4.0;
+        const OrthogonalScoutResult scBad = be.buildOrthogonalScouts(info, gBadCor, {}, air);
+        ASSERT_TRUE(scBad.ok);
+        const ReconRoiBox realignedRoi = computeExpandedFourAngleRoi(scBad, fullRoi, g.uCorPx, 0.05, 0.05, nullptr, &g);
+        EXPECT_LE(realignedRoi.xMinMm, 6.0);
+        EXPECT_GE(realignedRoi.xMaxMm, 14.0);
+        EXPECT_LE(realignedRoi.yMinMm, -13.0);
+        EXPECT_GE(realignedRoi.yMaxMm, -5.0);
+    }
+
+    // Case B: Full 360 CCW must preserve exact +X / +Y axes
+    {
+        ReconGeometry g;
+        ReconRoiBox fullRoi;
+        std::vector<float> vol;
+        makeOffCenterBlockPhantom(&g, &fullRoi, &vol, 31.5, 31.5, RotationDirection::CounterClockwise, 360.0, 72);
+        const auto fp = be.forwardProjectVolume(g, fullRoi, vol, HardwareProfile::CpuOnly);
+        ASSERT_TRUE(fp.ok);
+        const ReconDatasetInfo info = writeRawFrames(tmp.filePath(QStringLiteral("cbct_ccw")), g, fp.projections);
+        const std::vector<float> air(static_cast<std::size_t>(g.detRows) * g.detCols, 20000.0f);
+        const OrthogonalScoutResult sc = be.buildOrthogonalScouts(info, g, {}, air);
+        ASSERT_TRUE(sc.ok);
+        const auto [y0, zY0] = scoutCentroidMm(sc, sc.front0Deg);
+        const auto [x0, zX0] = scoutCentroidMm(sc, sc.side90Deg);
+        EXPECT_NEAR(y0, -9.0, 2.0);
+        EXPECT_NEAR(x0, +10.0, 2.0);
+        EXPECT_NEAR(zY0, +5.0, 2.0);
+        EXPECT_NEAR(zX0, +5.0, 2.0);
+    }
+
+    // Case C: Short scan (0..210 deg) lacks 270 deg (>15 deg error) -> back180Deg must be omitted cleanly
+    {
+        ReconGeometry g;
+        ReconRoiBox fullRoi;
+        std::vector<float> vol;
+        makeOffCenterBlockPhantom(&g, &fullRoi, &vol, 31.5, 31.5, RotationDirection::Clockwise, 210.0, 42);
+        const auto fp = be.forwardProjectVolume(g, fullRoi, vol, HardwareProfile::CpuOnly);
+        ASSERT_TRUE(fp.ok);
+        const ReconDatasetInfo info = writeRawFrames(tmp.filePath(QStringLiteral("cbct_short")), g, fp.projections);
+        const std::vector<float> air(static_cast<std::size_t>(g.detRows) * g.detCols, 20000.0f);
+        const OrthogonalScoutResult sc = be.buildOrthogonalScouts(info, g, {}, air);
+        ASSERT_TRUE(sc.ok);
+        EXPECT_FALSE(sc.front0Deg.empty());
+        EXPECT_TRUE(sc.back180Deg.empty());
+        EXPECT_FALSE(sc.side90Deg.empty());
+        EXPECT_FALSE(sc.side270Deg.empty());
+    }
+}
+
 TEST(CtReconTest, RealCbctDatasetEndToEndOptionalEnv) {
     const QString dir = qEnvironmentVariable("CT_CBCT_REAL_DIR").trimmed();
     if (dir.isEmpty() || !QDir(dir).exists()) {

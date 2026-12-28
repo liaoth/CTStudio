@@ -198,24 +198,26 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
 
                 if (scouts.ok) {
                     dlg->lastScouts_ = std::move(scouts);
-                    const double s0 = dlg->lastScouts_.rotationCcw ? -1.0 : +1.0;
-                    const double s180 = -s0;
-                    const double s90 = dlg->lastScouts_.rotationCcw ? +1.0 : -1.0;
-                    const double s270 = -s90;
+                    const double s0 = dlg->lastScouts_.effectiveShiftSignFront();
+                    const double s180 = dlg->lastScouts_.effectiveShiftSignBack();
+                    const double s90 = dlg->lastScouts_.effectiveShiftSignSidePrimary();
+                    const double s270 = dlg->lastScouts_.effectiveShiftSignSideOpposite();
                     dlg->front0Canvas_->setDualScoutData(
                         dlg->lastScouts_.front0Deg, dlg->lastScouts_.back180Deg,
                         dlg->lastScouts_.width, dlg->lastScouts_.height,
                         dlg->lastScouts_.uMinMm, dlg->lastScouts_.uMaxMm,
                         dlg->lastScouts_.zMinMm, dlg->lastScouts_.zMaxMm,
                         dlg->lastScouts_.validZMinMm, dlg->lastScouts_.validZMaxMm,
-                        dlg->lastScouts_.baseCorPx, dlg->lastScouts_.isoMmPerDetPx, s0, s180);
+                        dlg->lastScouts_.baseCorPx, dlg->lastScouts_.isoMmPerDetPx, s0, s180,
+                        dlg->lastScouts_.frontPrimaryAngleDeg, dlg->lastScouts_.frontOppositeAngleDeg);
                     dlg->side90Canvas_->setDualScoutData(
                         dlg->lastScouts_.side90Deg, dlg->lastScouts_.side270Deg,
                         dlg->lastScouts_.width, dlg->lastScouts_.height,
                         dlg->lastScouts_.uMinMm, dlg->lastScouts_.uMaxMm,
                         dlg->lastScouts_.zMinMm, dlg->lastScouts_.zMaxMm,
                         dlg->lastScouts_.validZMinMm, dlg->lastScouts_.validZMaxMm,
-                        dlg->lastScouts_.baseCorPx, dlg->lastScouts_.isoMmPerDetPx, s90, s270);
+                        dlg->lastScouts_.baseCorPx, dlg->lastScouts_.isoMmPerDetPx, s90, s270,
+                        dlg->lastScouts_.sidePrimaryAngleDeg, dlg->lastScouts_.sideOppositeAngleDeg);
                     dlg->front0Canvas_->setCurrentCorPx(dlg->corSpin_->value());
                     dlg->side90Canvas_->setCurrentCorPx(dlg->corSpin_->value());
                     dlg->syncRoiToCanvases();

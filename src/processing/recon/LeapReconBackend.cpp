@@ -91,6 +91,11 @@ bool configureLeapConeBeam(tomographicModels &tm,
         phis[i] = static_cast<float>(anglesD[i]);
     }
 
+    // NOTE (LEAP angle convention): parameters::set_angles() internally shifts input degrees by -90 deg
+    // (phi_internal = phi_deg - 90 deg), so in LEAP CONE/FAN coordinates:
+    //   u_ind = (sdd / pw) * (tau + x*cos(phi_deg) + y*sin(phi_deg)) / L + centerCol
+    // Consequently phi_deg=0/180 projects onto +/-X and phi_deg=90/270 projects onto +/-Y.
+    // Any scout/ROI helper (see buildCbctOrthogonalScouts) MUST match this exact convention!
     const int numAngles = static_cast<int>(phis.size());
     if (!tm.set_conebeam(numAngles,
                          subNumRows,
@@ -351,6 +356,10 @@ OrthogonalScoutResult LeapReconBackend::buildOrthogonalScouts(
         r.mmPerPxZ = std::max(1e-6, geom.voxelHeightMm) / static_cast<double>(h);
         r.baseCorPx = geom.uCorPx;
         r.isoMmPerDetPx = geom.pixelWidthMm / mag;
+        r.shiftSignFront = +1.0;
+        r.shiftSignBack = -1.0;
+        r.shiftSignSidePrimary = +1.0;
+        r.shiftSignSideOpposite = -1.0;
         r.front0Deg.assign(static_cast<std::size_t>(w) * h, 0.0f);
         for (int y = 0; y < h; ++y) {
             const int sr = std::min(numAngles - 1, y * numAngles / h);

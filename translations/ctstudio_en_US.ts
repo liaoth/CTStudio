@@ -5528,6 +5528,9 @@ Verification evidence: %5</translation></message>
     <message><source>Collapse COR Strip</source><translation>Collapse COR Strip</translation></message>
     <message><source>Expand COR Strip</source><translation>Expand COR Strip</translation></message>
     <message><source>0° + 180° Mirrored (Y-Z)</source><translation>0° + 180° Mirrored (Y-Z)</translation></message>
+    <message><source>%1° Primary Scout (%2)</source><translation>%1° Primary Scout (%2)</translation></message>
+    <message><source>%1° Mirrored Scout (%2)</source><translation>%1° Mirrored Scout (%2)</translation></message>
+    <message><source>%1° + %2° Mirrored (%3)</source><translation>%1° + %2° Mirrored (%3)</translation></message>
     <message><source>90° + 270° Mirrored (X-Z)</source><translation>90° + 270° Mirrored (X-Z)</translation></message>
     <message><source>180° Mirrored Scout (Y-Z)</source><translation>180° Mirrored Scout (Y-Z)</translation></message>
     <message><source>270° Mirrored Scout (X-Z)</source><translation>270° Mirrored Scout (X-Z)</translation></message>

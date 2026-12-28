@@ -308,23 +308,6 @@ QString resolveProjectionDir(const QString &inputDir, bool forceRawBinary, QStri
     return root.absolutePath();
 }
 
-int findNearestAngleFrame(const std::vector<double> &anglesDeg, double targetMod360) {
-    if (anglesDeg.empty()) return 0;
-    int bestIdx = 0;
-    double bestErr = 1e9;
-    for (std::size_t i = 0; i < anglesDeg.size(); ++i) {
-        double a = std::fmod(anglesDeg[i], 360.0);
-        if (a < 0.0) a += 360.0;
-        double d = std::abs(a - targetMod360);
-        if (d > 180.0) d = 360.0 - d;
-        if (d < bestErr) {
-            bestErr = d;
-            bestIdx = static_cast<int>(i);
-        }
-    }
-    return bestIdx;
-}
-
 } // namespace
 
 bool loadAnglesCsv(const QString &csvPath, std::vector<double> *outAnglesDeg, QString *error) {
@@ -683,108 +666,6 @@ bool ensureDarkFlatFields(const ReconDatasetInfo &info,
     cache->summary = darkSummary.isEmpty() ? airSummary : (darkSummary + QStringLiteral(" · ") + airSummary);
     if (wasRecomputed) *wasRecomputed = true;
     return true;
-}
-
-OrthogonalScoutResult buildCbctOrthogonalScouts(const ReconDatasetInfo &info,
-                                                const ReconGeometry &geom,
-                                                const std::vector<float> &darkField,
-                                                const std::vector<float> &airField,
-                                                const std::atomic<bool> *cancelFlag) {
-    OrthogonalScoutResult res;
-    if (!info.valid || geom.detRows <= 0 || geom.detCols <= 0 || info.framePaths.isEmpty()) {
-        res.errorText = QStringLiteral("Invalid CBCT dataset or geometry parameters");
-        return res;
-    }
-    if (!validateDarkFlatFields(geom, darkField, airField, &res.errorText)) {
-        return res;
-    }
-
-    const auto angles = geom.effectiveAnglesDeg();
-    const int idx0 = findNearestAngleFrame(angles, 0.0);
-    const int idx90 = findNearestAngleFrame(angles, 90.0);
-    const int idx180 = findNearestAngleFrame(angles, 180.0);
-    const int idx270 = findNearestAngleFrame(angles, 270.0);
-
-    const int targetW = std::min(512, geom.detCols);
-    const int targetH = std::max(64, static_cast<int>(std::llround(
-        static_cast<double>(targetW) * static_cast<double>(geom.detRows) / std::max(1, geom.detCols))));
-    res.width = targetW;
-    res.height = targetH;
-
-    const double mag = std::max(1e-6, geom.magnification());
-    const double detWidthIso = static_cast<double>(geom.detCols) * geom.pixelWidthMm / mag;
-    const double detHeightIso = static_cast<double>(geom.detRows) * geom.pixelHeightMm / mag;
-    res.uMinMm = -0.5 * detWidthIso;
-    res.uMaxMm = +0.5 * detWidthIso;
-    res.zMinMm = -0.5 * detHeightIso;
-    res.zMaxMm = +0.5 * detHeightIso;
-    res.validZMinMm = -0.50 * detHeightIso;
-    res.validZMaxMm = +0.50 * detHeightIso;
-    res.mmPerPxU = detWidthIso / static_cast<double>(targetW);
-    res.mmPerPxZ = detHeightIso / static_cast<double>(targetH);
-    res.baseCorPx = geom.uCorPx;
-    res.isoMmPerDetPx = geom.pixelWidthMm / mag;
-    // CBCT indexes frames directly by world angle phi mod 360 (LEAP CONE: u = -x*sin(phi) + y*cos(phi)),
-    // so mirrorHoriz = {0:+y(false), 180:-y(true), 90:-x(true), 270:+x(false)} holds for both CW & CCW
-    // and shift signs match rotationCcw=false (s0=+1, s180=-1, s90=-1, s270=+1).
-    res.rotationCcw = false;
-
-    const auto hInfo = info.toHelicalScanInfo();
-    const auto hParams = geom.toHelicalParams();
-    const float *darkPtr = darkField.empty() ? nullptr : darkField.data();
-
-    auto sampleView = [&](int frameIdx, bool mirrorHoriz, std::vector<float> *dst) -> bool {
-        if (cancelFlag && cancelFlag->load()) return false;
-        std::vector<float> raw;
-        QString err;
-        if (!helical::loadProjectionFloat32(hInfo, hParams, frameIdx, &raw, &err)) {
-            res.errorText = err;
-            return false;
-        }
-        std::vector<float> att(static_cast<std::size_t>(geom.detRows) * geom.detCols, 0.0f);
-        convertRawFrameToAttenuationSlab(raw.data(), darkPtr, airField.data(),
-                                         geom.detRows, geom.detCols, 0, geom.detRows - 1,
-                                         geom.verticalFlip, geom.darkFlat.perViewAirDriftNorm,
-                                         geom.darkFlat.airBorderWidthPx, att.data());
-
-        dst->assign(static_cast<std::size_t>(targetW) * targetH, 0.0f);
-        const double corCol = mirrorHoriz
-                                  ? (static_cast<double>(geom.detCols - 1) - geom.uCorPx)
-                                  : geom.uCorPx;
-        const double scaleR = static_cast<double>(geom.detRows) / static_cast<double>(targetH);
-        const double maxCol = static_cast<double>(std::max(0, geom.detCols - 1));
-        for (int r = 0; r < targetH; ++r) {
-            // Canvas row 0 is +Z (top); in att, row 0 is bottom (-Z) when verticalFlip put top at detRows-1.
-            const int srcR = std::clamp(geom.detRows - 1 - static_cast<int>(r * scaleR), 0, geom.detRows - 1);
-            const float *srcRow = att.data() + static_cast<std::size_t>(srcR) * geom.detCols;
-            float *dstRow = dst->data() + static_cast<std::size_t>(r) * targetW;
-            for (int c = 0; c < targetW; ++c) {
-                const double uIsoMm = res.uMinMm + (static_cast<double>(c) + 0.5) * res.mmPerPxU;
-                const double colF = uIsoMm * mag / std::max(1e-6, geom.pixelWidthMm) + corCol;
-                if (colF < 0.0 || colF > maxCol) continue;
-                const double rawColF = mirrorHoriz ? (maxCol - colF) : colF;
-                if (geom.detCols < 2) {
-                    dstRow[c] = srcRow[0];
-                } else {
-                    const int c0 = std::clamp(static_cast<int>(std::floor(rawColF)), 0, geom.detCols - 2);
-                    const float cf = static_cast<float>(std::clamp(rawColF - c0, 0.0, 1.0));
-                    dstRow[c] = srcRow[c0] * (1.0f - cf) + srcRow[c0 + 1] * cf;
-                }
-            }
-        }
-        return true;
-    };
-
-    if (!sampleView(idx0, false, &res.front0Deg) ||
-        !sampleView(idx180, true, &res.back180Deg) ||
-        !sampleView(idx90, true, &res.side90Deg) ||
-        !sampleView(idx270, false, &res.side270Deg)) {
-        if (res.errorText.isEmpty()) res.errorText = QStringLiteral("Canceled");
-        return res;
-    }
-
-    res.ok = true;
-    return res;
 }
 
 } // namespace ct::recon
