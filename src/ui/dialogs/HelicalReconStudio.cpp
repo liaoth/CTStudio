@@ -156,13 +156,13 @@ void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
     modeLbl->setObjectName(QStringLiteral("PanelField"));
     scoutOverlayCombo_ = new QComboBox(scoutPage);
     scoutOverlayCombo_->setObjectName(QStringLiteral("HelicalScoutOverlayCombo"));
-    scoutOverlayCombo_->addItem(ct::i18n::tr("Max Envelope (0°+180° / 90°+270° Recommended)"),
+    scoutOverlayCombo_->addItem(ct::i18n::tr("Max Envelope (Primary + Mirrored Recommended)"),
                                 static_cast<int>(OrthogonalRoiCanvas::OverlayMode::MaxEnvelope));
-    scoutOverlayCombo_->addItem(ct::i18n::tr("Dual Color (Cyan 0°/90° + Amber 180°/270°)"),
+    scoutOverlayCombo_->addItem(ct::i18n::tr("Dual Color (Cyan Primary + Amber Mirrored)"),
                                 static_cast<int>(OrthogonalRoiCanvas::OverlayMode::DualColor));
-    scoutOverlayCombo_->addItem(ct::i18n::tr("Primary Angles Only (0° / 90°)"),
+    scoutOverlayCombo_->addItem(ct::i18n::tr("Primary Angles Only"),
                                 static_cast<int>(OrthogonalRoiCanvas::OverlayMode::PrimaryOnly));
-    scoutOverlayCombo_->addItem(ct::i18n::tr("Mirrored Opposite Only (180° / 270°)"),
+    scoutOverlayCombo_->addItem(ct::i18n::tr("Mirrored Opposite Only"),
                                 static_cast<int>(OrthogonalRoiCanvas::OverlayMode::OppositeOnly));
     connect(scoutOverlayCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
         const auto m = static_cast<OrthogonalRoiCanvas::OverlayMode>(scoutOverlayCombo_->currentData().toInt());

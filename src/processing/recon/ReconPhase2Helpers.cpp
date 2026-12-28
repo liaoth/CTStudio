@@ -586,14 +586,20 @@ OrthogonalScoutResult buildCbctOrthogonalScouts(const ReconDatasetInfo &info,
                                          geom.darkFlat.airBorderWidthPx, att.data());
 
         dst->assign(static_cast<std::size_t>(targetW) * targetH, 0.0f);
+        const bool singleRowFan = (geom.detRows == 1);
         for (int r = 0; r < targetH; ++r) {
-            // Canvas row 0 is +Z (zMaxMm); in att, row index increases with +Z matching LEAP v_ind = z/isoZ + vCenterPx.
-            const double zMm = res.zMaxMm - (static_cast<double>(r) + 0.5) * res.mmPerPxZ;
-            const double rowF = zMm / std::max(1e-9, isoZ) + geom.vCenterPx;
-            if (rowF < 0.0 || rowF > maxRow) continue;
-            const int r0 = (geom.detRows < 2) ? 0 : std::clamp(static_cast<int>(std::floor(rowF)), 0, geom.detRows - 2);
-            const int r1 = std::min(geom.detRows - 1, r0 + 1);
-            const float rf = static_cast<float>(std::clamp(rowF - r0, 0.0, 1.0));
+            int r0 = 0;
+            int r1 = 0;
+            float rf = 0.0f;
+            if (!singleRowFan) {
+                // Canvas row 0 is +Z (zMaxMm); in att, row index increases with +Z matching LEAP v_ind = z/isoZ + vCenterPx.
+                const double zMm = res.zMaxMm - (static_cast<double>(r) + 0.5) * res.mmPerPxZ;
+                const double rowF = zMm / std::max(1e-9, isoZ) + geom.vCenterPx;
+                if (rowF < 0.0 || rowF > maxRow) continue;
+                r0 = std::clamp(static_cast<int>(std::floor(rowF)), 0, geom.detRows - 2);
+                r1 = std::min(geom.detRows - 1, r0 + 1);
+                rf = static_cast<float>(std::clamp(rowF - r0, 0.0, 1.0));
+            }
             const float *srcRow0 = att.data() + static_cast<std::size_t>(r0) * geom.detCols;
             const float *srcRow1 = att.data() + static_cast<std::size_t>(r1) * geom.detCols;
             float *dstRow = dst->data() + static_cast<std::size_t>(r) * targetW;
@@ -617,15 +623,25 @@ OrthogonalScoutResult buildCbctOrthogonalScouts(const ReconDatasetInfo &info,
         return true;
     };
 
-    // Guard short-scan datasets (e.g. 0..210 deg): omit opposite view when nearest frame is >15 deg off target
-    // so an oblique projection is never mirrored and overlaid onto the orthogonal scout silhouette.
-    constexpr double kMaxOppAngleErrDeg = 15.0;
-    const bool hasFrontOpp = (errFO <= kMaxOppAngleErrDeg);
-    const bool hasSideOpp = (errSO <= kMaxOppAngleErrDeg);
+    // Guard short-scan and limited-angle datasets (e.g. CW/CCW 210 deg, non-zero start, irregular angles):
+    // apply the circular angular error threshold uniformly to ALL FOUR cardinal directions so an oblique
+    // projection is never mislabeled as a primary or opposite orthogonal scout or fed into auto-ROI.
+    constexpr double kMaxOrthoAngleErrDeg = 15.0;
+    const bool hasFrontPri = (errFP <= kMaxOrthoAngleErrDeg);
+    const bool hasFrontOpp = (errFO <= kMaxOrthoAngleErrDeg);
+    const bool hasSidePri = (errSP <= kMaxOrthoAngleErrDeg);
+    const bool hasSideOpp = (errSO <= kMaxOrthoAngleErrDeg);
 
-    if (!sampleView(idxFP, frontPriSign, &res.front0Deg) ||
+    if (!hasFrontPri && !hasFrontOpp && !hasSidePri && !hasSideOpp) {
+        res.errorText = QStringLiteral(
+            "No near-orthogonal projections within %1 deg of cardinal axes; orthogonal scouts and auto-ROI unavailable.")
+                            .arg(kMaxOrthoAngleErrDeg, 0, 'f', 1);
+        return res;
+    }
+
+    if ((hasFrontPri && !sampleView(idxFP, frontPriSign, &res.front0Deg)) ||
         (hasFrontOpp && !sampleView(idxFO, frontOppSign, &res.back180Deg)) ||
-        !sampleView(idxSP, sidePriSign, &res.side90Deg) ||
+        (hasSidePri && !sampleView(idxSP, sidePriSign, &res.side90Deg)) ||
         (hasSideOpp && !sampleView(idxSO, sideOppSign, &res.side270Deg))) {
         if (res.errorText.isEmpty()) res.errorText = QStringLiteral("Canceled");
         return res;

@@ -53,6 +53,11 @@ public:
     void setCurrentCorPx(double corPx);
     void clearScout();
     bool hasScout() const noexcept { return !image_.isNull(); }
+    bool hasPrimaryView() const noexcept;
+    bool hasOppositeView() const noexcept;
+    QString currentDisplayTitle() const;
+    QString currentPlaceholderText() const;
+    QImage renderedCompositeImage() const { return image_; }
 
     void setRoiMm(double uMinMm, double uMaxMm, double zMinMm, double zMaxMm);
     void setPreviewZMm(double zMm);
@@ -108,6 +113,7 @@ private:
     int oppositeAngleDeg_ = 180;
 
     QImage image_;
+    bool scoutLoaded_ = false;
     double dataUMinMm_ = -36.0;
     double dataUMaxMm_ = 36.0;
     double dataZMinMm_ = -200.0;
