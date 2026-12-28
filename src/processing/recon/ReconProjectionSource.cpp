@@ -265,16 +265,28 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
     h.detector.pixelWidthMm = detObj.value(QStringLiteral("pixelWidthMm")).toDouble(0.0);
     h.detector.pixelHeightMm = detObj.value(QStringLiteral("pixelHeightMm")).toDouble(0.0);
     h.detector.configuredFrameRateHz = detObj.value(QStringLiteral("configuredFrameRateHz")).toDouble(0.0);
-    h.detector.clockwiseDegrees = detObj.value(QStringLiteral("clockwiseDegrees")).toInt(0);
+    const QJsonValue cwVal = detObj.value(QStringLiteral("clockwiseDegrees"));
+    if (!cwVal.isUndefined() && !cwVal.isNull()) {
+        const double cwD = cwVal.toDouble(std::numeric_limits<double>::quiet_NaN());
+        if (!cwVal.isDouble() || !std::isfinite(cwD) || std::floor(cwD) != cwD) {
+            if (error) *error = QStringLiteral("detector.clockwiseDegrees must be an integer (0, 90, 180, or 270)");
+            return false;
+        }
+        h.detector.clockwiseDegrees = static_cast<int>(std::llround(cwD));
+    } else {
+        h.detector.clockwiseDegrees = 0;
+    }
     h.detector.flipX = detObj.value(QStringLiteral("flipX")).toBool(false);
     h.detector.flipY = detObj.value(QStringLiteral("flipY")).toBool(false);
     const QJsonArray roiArr = detObj.value(QStringLiteral("roi")).toArray();
-    if (roiArr.size() == 4) {
-        h.detector.roiX = roiArr[0].toInt(0);
-        h.detector.roiY = roiArr[1].toInt(0);
-        h.detector.roiW = roiArr[2].toInt(0);
-        h.detector.roiH = roiArr[3].toInt(0);
+    if (roiArr.size() != 4) {
+        if (error) *error = QStringLiteral("detector.roi must be a 4-element [x, y, w, h] integer array");
+        return false;
     }
+    h.detector.roiX = roiArr[0].toInt(0);
+    h.detector.roiY = roiArr[1].toInt(0);
+    h.detector.roiW = roiArr[2].toInt(0);
+    h.detector.roiH = roiArr[3].toInt(0);
     const QJsonArray ppRaw = detObj.value(QStringLiteral("opticalPrincipalPointRawPx")).toArray();
     if (ppRaw.size() == 2) {
         h.detector.opticalPrincipalPointRawX = ppRaw[0].toDouble(0.0);

@@ -557,6 +557,20 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
         return out;
     }
 
+    // Recompute ROI/TX coverage using final locked COR & current ROI before any official export/publish.
+    QString covErr;
+    if (!evaluateOfficialPublishCoverage(header_, geom_.uCorPx, roi_, &out.coverage, &covErr)) {
+        finalizeTerminalStateLocked(SessionRunState::Failed);
+        out.ok = false;
+        out.publishable = false;
+        out.state = loadState();
+        out.progress = progress_;
+        out.pendingWork = pendingWork_;
+        out.errorText = covErr;
+        writeStateFile(covErr);
+        return out;
+    }
+
     // Strict Stage-2 gate: NEVER publish official results while requiresFullRecompute is pending!
     if (pendingWork_.requiresFullRecompute) {
         if (!options_.executeDeferredStage2InFinalize) {
@@ -729,6 +743,8 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
         meta.insert(QStringLiteral("txCenterMm"), geom_.txOffset.txCenterMm);
         meta.insert(QStringLiteral("txActualMm"), geom_.txOffset.txActualMm);
         meta.insert(QStringLiteral("effectiveTauMm"), geom_.txOffset.effectiveTauMm());
+        meta.insert(QStringLiteral("rotationAxisInsideRoi"), out.coverage.rotationAxisInsideRoi);
+        meta.insert(QStringLiteral("txOverlapPx"), out.coverage.txOverlapPx);
         meta.insert(QStringLiteral("reusedIncrementalViews"), progress_.reusableOfficialViewsCommitted);
         meta.insert(QStringLiteral("stage2Completed"), out.stage2Completed);
         meta.insert(QStringLiteral("corStatus"), corSolveStatusToString(progress_.corRecord.status));

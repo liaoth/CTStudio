@@ -5511,4 +5511,230 @@ TEST(CtReconStreaming, FinalExportSliceContentTamperAndCompleteParamDigestReject
     }
 }
 
+TEST(CtReconStreaming, TxAxisOutsideRoiAndMinOverlapGateOnlineOfflineResume) {
+    const int nViews = 60;
+    const ReconRoiBox roi{-22.0, 22.0, -22.0, 22.0, -4.0, 4.0};
+    const double voxW = 0.5, voxH = 0.5;
+    const int nx = roi.nx(voxW), ny = roi.ny(voxW), nz = roi.nz(voxH);
+    const std::vector<float> phantom = makeCylinderPinPhantom(nx, ny, nz, roi.xMinMm, roi.yMinMm, roi.zMinMm,
+                                                              voxW, voxH, 19.0, 8.0, -4.0);
+    LeapReconBackend leap(/*forceCpu=*/true);
+
+    auto runTxCoverageCase = [&](const QString &name, double txActualMm, double corResPx,
+                                 double minTxOverlapPx, bool expectPublishable) {
+        ReconGeometry g;
+        g.modality = ReconModality::ConeBeam;
+        g.sodMm = 200.0;
+        g.sddMm = 400.0;
+        g.detCols = 80;
+        g.detRows = 48;
+        g.pixelWidthMm = 1.0;
+        g.pixelHeightMm = 1.0;
+        g.voxelWidthMm = voxW;
+        g.voxelHeightMm = voxH;
+        g.uCorPx = 39.5 + corResPx;
+        g.vCenterPx = 23.5;
+        g.totalFrames = nViews;
+        g.projsPerTurn = nViews;
+        g.angularSpanDeg = 360.0;
+        g.txOffset.enabled = true;
+        g.txOffset.txCenterMm = 120.0;
+        g.txOffset.txActualMm = txActualMm;
+        g.txOffset.txSignToDetectorU = +1;
+        g.txOffset.detectorFlipX = false;
+        g.offsetScan = true;
+
+        const ForwardProjectResult fp = leap.forwardProjectVolume(g, roi, phantom, HardwareProfile::CpuOnly);
+        ASSERT_TRUE(fp.ok) << name.toStdString() << ": " << fp.errorText.toStdString();
+
+        QTemporaryDir runDir;
+        ASSERT_TRUE(runDir.isValid());
+        SessionWriterHelper w;
+        w.runDir = runDir.path();
+        QJsonObject sessObj = buildCbctSessionJson(name, g, nViews, nViews, 360.0, false, 0, 0, corResPx);
+        QJsonObject vp = sessObj.value(QStringLiteral("validationPolicy")).toObject();
+        vp.insert(QStringLiteral("minTxOverlapPx"), minTxOverlapPx);
+        sessObj.insert(QStringLiteral("validationPolicy"), vp);
+        w.writeSessionJson(sessObj);
+
+        const std::size_t frameN = static_cast<std::size_t>(g.detRows) * g.detCols;
+        const std::vector<double> angles = g.effectiveAnglesDeg();
+
+        // 1) Online session with pause/resume mid-way to verify online AND resumed publish gating
+        QTemporaryDir outOn;
+        ASSERT_TRUE(outOn.isValid());
+        IncrementalSessionOptions optsOn;
+        optsOn.hardwareProfile = HardwareProfile::CpuOnly;
+        optsOn.exportOpts.outputDir = outOn.path();
+        optsOn.exportOpts.filePrefix = name;
+        optsOn.exportOpts.bitDepth = OutputBitDepth::UInt16;
+
+        QString err;
+        auto onlineSrc = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(onlineSrc->open(runDir.path(), &err)) << err.toStdString();
+        LeapIncrementalReconSession onlineSess;
+        ASSERT_TRUE(onlineSess.open(onlineSrc, roi, optsOn, &err)) << err.toStdString();
+
+        for (int i = 0; i < 30; ++i) {
+            std::vector<float> f(fp.projections.begin() + static_cast<std::size_t>(i) * frameN,
+                                 fp.projections.begin() + static_cast<std::size_t>(i + 1) * frameN);
+            w.appendProjectionFloat32Raw(i + 1, f, g.detCols, g.detRows, angles[static_cast<std::size_t>(i)],
+                                         0.0, 0.0, txActualMm);
+        }
+        ASSERT_TRUE(onlineSess.stepIncremental().ok);
+        onlineSess.requestPause(QStringLiteral("mid-scan"));
+        ASSERT_TRUE(onlineSess.stepIncremental().ok);
+        ASSERT_EQ(onlineSess.state(), SessionRunState::Paused);
+
+        // Append remaining 30 views and resume into a brand-new session instance (resumed path)
+        for (int i = 30; i < nViews; ++i) {
+            std::vector<float> f(fp.projections.begin() + static_cast<std::size_t>(i) * frameN,
+                                 fp.projections.begin() + static_cast<std::size_t>(i + 1) * frameN);
+            w.appendProjectionFloat32Raw(i + 1, f, g.detCols, g.detRows, angles[static_cast<std::size_t>(i)],
+                                         0.0, 0.0, txActualMm);
+        }
+        w.writeFinalJson(QStringLiteral("Completed"), nViews, true);
+
+        auto resumeSrc = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(resumeSrc->open(runDir.path(), &err)) << err.toStdString();
+        LeapIncrementalReconSession resumeSess;
+        ASSERT_TRUE(resumeSess.open(resumeSrc, roi, optsOn, &err)) << err.toStdString();
+        const auto finResumed = resumeSess.finalizeAndVerify();
+        EXPECT_EQ(finResumed.publishable, expectPublishable) << name.toStdString() << " err=" << finResumed.errorText.toStdString();
+        if (!expectPublishable) {
+            EXPECT_FALSE(finResumed.ok);
+            EXPECT_FALSE(finResumed.errorText.isEmpty());
+            EXPECT_FALSE(QFileInfo::exists(QDir(outOn.path()).filePath(QStringLiteral("recon_metadata.json"))));
+            EXPECT_TRUE(QDir(outOn.path()).entryList(QStringList{QStringLiteral("*.tif")}, QDir::Files).isEmpty());
+        } else {
+            EXPECT_TRUE(finResumed.ok);
+            EXPECT_TRUE(finResumed.coverage.rotationAxisInsideRoi);
+            EXPECT_GE(finResumed.coverage.txOverlapPx, minTxOverlapPx);
+        }
+
+        // 2) Offline path reopening the same completed runDir
+        QTemporaryDir outOff;
+        ASSERT_TRUE(outOff.isValid());
+        IncrementalSessionOptions optsOff = optsOn;
+        optsOff.exportOpts.outputDir = outOff.path();
+        auto offlineSrc = std::make_shared<OfflineDatasetProjectionSource>();
+        ASSERT_TRUE(offlineSrc->open(runDir.path(), &err)) << err.toStdString();
+        LeapIncrementalReconSession offlineSess;
+        ASSERT_TRUE(offlineSess.open(offlineSrc, roi, optsOff, &err)) << err.toStdString();
+        const auto finOffline = offlineSess.finalizeAndVerify();
+        EXPECT_EQ(finOffline.publishable, expectPublishable) << name.toStdString() << " offline err=" << finOffline.errorText.toStdString();
+        if (!expectPublishable) {
+            EXPECT_FALSE(finOffline.ok);
+            EXPECT_FALSE(QFileInfo::exists(QDir(outOff.path()).filePath(QStringLiteral("recon_metadata.json"))));
+        }
+    };
+
+    // Axis completely outside ROI: 39.5 +/- 44 = 83.5 / -4.5 -> MUST reject publish
+    runTxCoverageCase(QStringLiteral("tx_axis_outside_pos22"), 142.0, 0.0, 0.0, /*expectPublishable=*/false);
+    runTxCoverageCase(QStringLiteral("tx_axis_outside_neg22"), 98.0, 0.0, 0.0, /*expectPublishable=*/false);
+    // +12 mm + 0.25 px residual -> overlap ~30.354 px < minTxOverlapPx=40 -> MUST reject publish
+    runTxCoverageCase(QStringLiteral("tx_overlap_below_min40"), 132.0, +0.25, 40.0, /*expectPublishable=*/false);
+    // Same +12 mm scan with legal minTxOverlapPx=25 -> MUST pass publish
+    runTxCoverageCase(QStringLiteral("tx_overlap_legal_min25"), 132.0, +0.25, 25.0, /*expectPublishable=*/true);
+}
+
+TEST(CtReconStreaming, DetectorRoiBoundsAndOrientationWhitelistValidation) {
+    // Fixed raw=86x52; for 0/180 deg rotated=86x52 (output 80x48 -> valid roiX in [0..6], roiY in [0..4]);
+    // for 90/270 deg rotated=52x86 (output 48x80 -> valid roiX in [0..4], roiY in [0..6]).
+    auto makeDetectorJson = [](int cwDeg, int roiX, int roiY, int roiW, int roiH, bool forceFloatCw = false) {
+        ReconGeometry g;
+        g.modality = ReconModality::ConeBeam;
+        g.sodMm = 200.0;
+        g.sddMm = 400.0;
+        g.detCols = roiW;
+        g.detRows = roiH;
+        g.pixelWidthMm = 1.0;
+        g.pixelHeightMm = 1.0;
+        g.uCorPx = 0.5 * static_cast<double>(roiW - 1);
+        g.vCenterPx = 0.5 * static_cast<double>(roiH - 1);
+        g.totalFrames = 8;
+        g.projsPerTurn = 8;
+        g.txOffset.enabled = true;
+        g.txOffset.txCenterMm = 120.0;
+        g.txOffset.txActualMm = 126.0;
+        g.txOffset.txSignToDetectorU = +1;
+
+        QJsonObject obj = buildCbctSessionJson(QStringLiteral("roi_val"), g, 8, 8, 360.0);
+        QJsonObject geomObj = obj.value(QStringLiteral("geometry")).toObject();
+        QJsonObject detObj = geomObj.value(QStringLiteral("detector")).toObject();
+        const int rawW = 86, rawH = 52;
+        detObj.insert(QStringLiteral("rawWidth"), rawW);
+        detObj.insert(QStringLiteral("rawHeight"), rawH);
+        if (forceFloatCw) {
+            detObj.insert(QStringLiteral("clockwiseDegrees"), 45.5);
+        } else {
+            detObj.insert(QStringLiteral("clockwiseDegrees"), cwDeg);
+        }
+        detObj.insert(QStringLiteral("roi"), QJsonArray{roiX, roiY, roiW, roiH});
+
+        // Compute consistent opticalPrincipalPointRawPx for the given (cwDeg, roiX, roiY)
+        const double uOut = g.uCorPx;
+        const double vOut = g.vCenterPx;
+        const double uRot = uOut + static_cast<double>(roiX);
+        const double vRot = vOut + static_cast<double>(roiY);
+        const double rw = static_cast<double>(rawW - 1);
+        const double rh = static_cast<double>(rawH - 1);
+        double uRaw = uRot, vRaw = vRot;
+        const int turns = ((cwDeg / 90) % 4 + 4) % 4;
+        if (turns == 1) { uRaw = vRot; vRaw = rh - uRot; }
+        else if (turns == 2) { uRaw = rw - uRot; vRaw = rh - vRot; }
+        else if (turns == 3) { uRaw = rw - vRot; vRaw = uRot; }
+        detObj.insert(QStringLiteral("opticalPrincipalPointRawPx"), QJsonArray{uRaw, vRaw});
+        detObj.insert(QStringLiteral("principalPointOutputPx"), QJsonArray{uOut, vOut});
+        geomObj.insert(QStringLiteral("detector"), detObj);
+        obj.insert(QStringLiteral("geometry"), geomObj);
+        return obj;
+    };
+
+    auto checkOpen = [&](const QJsonObject &sessObj, bool expectValid, const char *label) {
+        QTemporaryDir d;
+        ASSERT_TRUE(d.isValid());
+        SessionWriterHelper w;
+        w.runDir = d.path();
+        w.writeSessionJson(sessObj);
+        QString errOn, errOff;
+        CommittedStreamProjectionSource onSrc;
+        OfflineDatasetProjectionSource offSrc;
+        EXPECT_EQ(onSrc.open(d.path(), &errOn), expectValid) << label << " onErr=" << errOn.toStdString();
+        EXPECT_EQ(offSrc.open(d.path(), &errOff), expectValid) << label << " offErr=" << errOff.toStdString();
+    };
+
+    // Valid all-4-corner edge-touching ROIs for 0, 90, 180, 270 deg
+    for (int cw : {0, 180}) {
+        checkOpen(makeDetectorJson(cw, 0, 0, 80, 48), true, "0/180 top-left");
+        checkOpen(makeDetectorJson(cw, 6, 0, 80, 48), true, "0/180 top-right");
+        checkOpen(makeDetectorJson(cw, 0, 4, 80, 48), true, "0/180 bottom-left");
+        checkOpen(makeDetectorJson(cw, 6, 4, 80, 48), true, "0/180 bottom-right");
+        // 1 px out-of-bounds in every direction
+        checkOpen(makeDetectorJson(cw, -1, 2, 80, 48), false, "0/180 left OOB -1");
+        checkOpen(makeDetectorJson(cw, 7, 2, 80, 48), false, "0/180 right OOB +1");
+        checkOpen(makeDetectorJson(cw, 2, -1, 80, 48), false, "0/180 top OOB -1");
+        checkOpen(makeDetectorJson(cw, 2, 5, 80, 48), false, "0/180 bottom OOB +1");
+    }
+    for (int cw : {90, 270}) {
+        // After 90/270 swap, bounds are 52x86; ROI 48x80 touches edges at x=0/4, y=0/6
+        checkOpen(makeDetectorJson(cw, 0, 0, 48, 80), true, "90/270 top-left");
+        checkOpen(makeDetectorJson(cw, 4, 0, 48, 80), true, "90/270 top-right");
+        checkOpen(makeDetectorJson(cw, 0, 6, 48, 80), true, "90/270 bottom-left");
+        checkOpen(makeDetectorJson(cw, 4, 6, 48, 80), true, "90/270 bottom-right");
+        // 1 px out-of-bounds after swap (including unswapped 80x48!)
+        checkOpen(makeDetectorJson(cw, -1, 2, 48, 80), false, "90/270 left OOB -1");
+        checkOpen(makeDetectorJson(cw, 5, 2, 48, 80), false, "90/270 right OOB +1");
+        checkOpen(makeDetectorJson(cw, 2, -1, 48, 80), false, "90/270 top OOB -1");
+        checkOpen(makeDetectorJson(cw, 2, 7, 48, 80), false, "90/270 bottom OOB +1");
+        checkOpen(makeDetectorJson(cw, 0, 0, 80, 48), false, "90/270 unswapped width OOB");
+    }
+    // Invalid clockwiseDegrees whitelist & integer overflow guard
+    checkOpen(makeDetectorJson(45, 0, 0, 80, 48), false, "cw=45 invalid");
+    checkOpen(makeDetectorJson(-90, 0, 0, 80, 48), false, "cw=-90 invalid");
+    checkOpen(makeDetectorJson(360, 0, 0, 80, 48), false, "cw=360 invalid");
+    checkOpen(makeDetectorJson(45, 0, 0, 80, 48, /*forceFloatCw=*/true), false, "cw=45.5 invalid");
+    checkOpen(makeDetectorJson(0, std::numeric_limits<int>::max(), 0, 80, 48), false, "roiX INT_MAX overflow");
+}
+
 } // namespace ct::recon

@@ -475,7 +475,9 @@ void HelicalReconStudioDialog::buildParameterTabs() {
 }
 
 recon::ReconGeometry HelicalReconStudioDialog::readGeometryFromUi() const {
-    recon::ReconGeometry g;
+    // Start from the loaded/measured base geometry so non-UI fields (notably TX stage offset)
+    // are preserved across UI round-trips and batch-queue saves; overwrite only user-editable fields.
+    recon::ReconGeometry g = baseGeometry_;
     g.modality = readModalityFromUi();
     g.sodMm = sodSpin_->value();
     g.sddMm = sddSpin_->value();
@@ -538,6 +540,7 @@ recon::ReconGeometry HelicalReconStudioDialog::readGeometryFromUi() const {
 }
 
 void HelicalReconStudioDialog::applyGeometryToUi(const recon::ReconGeometry &g) {
+    baseGeometry_ = g;
     syncingUi_ = true;
     setModality(g.modality);
     sodSpin_->setValue(g.sodMm);

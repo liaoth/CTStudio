@@ -219,8 +219,31 @@ struct DetectorModeDescriptor {
     }
 
     bool validatePrincipalPointMapping(QString *error, double tolPx = 1e-3) const {
+        if (clockwiseDegrees != 0 && clockwiseDegrees != 90 &&
+            clockwiseDegrees != 180 && clockwiseDegrees != 270) {
+            if (error) {
+                *error = QStringLiteral("Invalid detector clockwiseDegrees (%1); allowed values are 0, 90, 180, 270")
+                             .arg(clockwiseDegrees);
+            }
+            return false;
+        }
         if (rawWidth <= 0 || rawHeight <= 0 || roiW <= 0 || roiH <= 0) {
             if (error) *error = QStringLiteral("Invalid detector raw/ROI dimensions in scan_session.json");
+            return false;
+        }
+        const std::int64_t rotW = (clockwiseDegrees == 90 || clockwiseDegrees == 270)
+                                      ? static_cast<std::int64_t>(rawHeight)
+                                      : static_cast<std::int64_t>(rawWidth);
+        const std::int64_t rotH = (clockwiseDegrees == 90 || clockwiseDegrees == 270)
+                                      ? static_cast<std::int64_t>(rawWidth)
+                                      : static_cast<std::int64_t>(rawHeight);
+        if (roiX < 0 || roiY < 0 ||
+            static_cast<std::int64_t>(roiX) + static_cast<std::int64_t>(roiW) > rotW ||
+            static_cast<std::int64_t>(roiY) + static_cast<std::int64_t>(roiH) > rotH) {
+            if (error) {
+                *error = QStringLiteral("Detector ROI [%1, %2, %3x%4] exceeds rotated detector bounds %5x%6")
+                             .arg(roiX).arg(roiY).arg(roiW).arg(roiH).arg(rotW).arg(rotH);
+            }
             return false;
         }
         if (basePixelWidthMm > 0.0 &&
@@ -372,6 +395,11 @@ struct RoiValidReconCoverage {
 };
 
 RoiValidReconCoverage computeRoiValidReconCoverage(const ReconSessionHeader &header);
+bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
+                                     double lockedUCorPx,
+                                     const ReconRoiBox &currentRoi,
+                                     RoiValidReconCoverage *outCoverage,
+                                     QString *outBlockReason);
 
 struct CommittedProjectionRecord {
     int schemaVersion = 1;
@@ -598,6 +626,7 @@ struct IncrementalFinalizeResult {
     bool triggeredBackfillOrRecompute = false;
     bool stage2Completed = false;
     VerifiedHistoricalCorRecord confirmedHistoricalCor; // Populated ONLY when publishable && auto-COR confirmed!
+    RoiValidReconCoverage coverage; // Post-COR coverage & overlap diagnostics evaluated before publish
     SessionRunState state = SessionRunState::Idle;
     SessionProgress progress;
     PendingWorkReport pendingWork;

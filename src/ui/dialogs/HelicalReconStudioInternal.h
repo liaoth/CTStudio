@@ -44,6 +44,23 @@ public:
     bool isBusy() const noexcept { return busy_; }
     void stopAndCleanup();
 
+    // Direct studio parameter & batch-queue accessors (also exercised by UI regression tests)
+    recon::ReconGeometry readGeometryFromUi() const;
+    void applyGeometryToUi(const recon::ReconGeometry &g);
+    recon::ReconRoiBox readRoiFromUi() const;
+    void applyRoiToUi(const recon::ReconRoiBox &roi);
+    void setBatchQueueItems(std::vector<recon::BatchQueueItem> items, int editingRow = -1) {
+        batchQueueItems_ = std::move(items);
+        editingBatchRow_ = editingRow;
+        refreshBatchQueueTable();
+        if (batchQueueTable_ && editingRow >= 0 && editingRow < static_cast<int>(batchQueueItems_.size())) {
+            batchQueueTable_->selectRow(editingRow);
+        }
+    }
+    const std::vector<recon::BatchQueueItem> &batchQueueItems() const noexcept { return batchQueueItems_; }
+    void saveConfigToBatchRow() { onBatchSaveConfigToRow(); }
+    void applyGeometryToAllBatchRows() { onBatchApplyGeometryToAll(); }
+
 protected:
     void closeEvent(QCloseEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
@@ -70,10 +87,6 @@ private:
     void onBrowseModularPosesCsv();
     void onRunAutoBhc();
 
-    recon::ReconGeometry readGeometryFromUi() const;
-    void applyGeometryToUi(const recon::ReconGeometry &g);
-    recon::ReconRoiBox readRoiFromUi() const;
-    void applyRoiToUi(const recon::ReconRoiBox &roi);
     recon::ReconExportOptions readExportOptsFromUi() const;
     recon::ReconModality readModalityFromUi() const;
     recon::ReconBackendKind readBackendFromUi() const;
@@ -338,6 +351,7 @@ private:
     recon::DarkFlatCache darkFlatCache_;
     std::vector<double> loadedAnglesDeg_;
     std::vector<recon::ModularViewPose> loadedModularPoses_;
+    recon::ReconGeometry baseGeometry_;
     recon::OrthogonalScoutResult lastScouts_;
     std::vector<recon::CorCandidate> lastCorCandidates_;
     double lastCorZMm_ = 0.0;

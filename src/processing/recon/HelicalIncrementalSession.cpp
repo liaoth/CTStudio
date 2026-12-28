@@ -635,7 +635,11 @@ IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(cons
         writeStateFile(out.errorText);
         return out;
     }
-
+    if (QString covErr; !evaluateOfficialPublishCoverage(header_, hParams_.uCorPx, roi_, &out.coverage, &covErr)) {
+        finalizeTerminalStateLocked(SessionRunState::Failed);
+        out.ok = false; out.publishable = false; out.state = loadState(); out.progress = progress_; out.pendingWork = pendingWork_; out.errorText = covErr;
+        writeStateFile(covErr); return out;
+    }
     // Strict Stage-2 gate for full-scan Helical RAR: never publish until Stage-2 completes!
     const int alreadyCompleted = progress_.reusableOfficialSlabsCompleted;
     if (pendingWork_.requiresFullRecompute) {

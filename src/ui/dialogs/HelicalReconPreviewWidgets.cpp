@@ -54,7 +54,7 @@ OrthogonalRoiCanvas::OrthogonalRoiCanvas(AxisKind axis, QWidget *parent)
       primaryAngleDeg_(axis == AxisKind::Front0DegYZ ? 0 : 90),
       oppositeAngleDeg_(axis == AxisKind::Front0DegYZ ? 180 : 270) {
     setObjectName(QStringLiteral("HelicalOrthogonalRoiCanvas"));
-    setMinimumSize(140, 140);
+    setMinimumSize(120, 64);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setMouseTracking(true);
 }
@@ -193,7 +193,7 @@ QString OrthogonalRoiCanvas::currentPlaceholderText() const {
             .arg(primaryAngleDeg_)
             .arg(oppositeAngleDeg_);
     }
-    if (height() < 150 || width() < 260) {
+    if (height() < 165 || width() < 280) {
         return ct::i18n::tr("Load projections to build scouts and drag 3D ROI.");
     }
     return ct::i18n::tr("Select a projection directory and click 'Load / Build Scouts' to inspect full-height orthogonal projections and drag the 3D ROI box.");
@@ -612,7 +612,7 @@ void OrthogonalRoiCanvas::mouseDoubleClickEvent(QMouseEvent *event) {
 
 CorCandidateStripWidget::CorCandidateStripWidget(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("HelicalCorStripWidget"));
-    setMinimumHeight(112);
+    setMinimumHeight(88);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setMouseTracking(true);
     setFocusPolicy(Qt::ClickFocus);

@@ -12,6 +12,8 @@
 #include "ui/dialogs/BatchStudio.h"
 #include "ui/dialogs/HelicalReconPreviewWidgets.h"
 #include "ui/dialogs/HelicalReconStudio.h"
+#include "ui/dialogs/HelicalReconStudioInternal.h"
+#include "processing/recon/LeapReconBackend.h"
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/dialogs/LoginDialog.h"
 #include "ui/dialogs/SettingsDialog.h"
@@ -2173,8 +2175,164 @@ TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
     ASSERT_TRUE(shell.splitDocument(QStringLiteral("recon.studio"), Qt::Horizontal));
     pumpEvents(140);
     EXPECT_GE(shell.documentAreaCount(), 2);
+    // Verify narrow-split scout canvases are not clipped by splitter and empty-state text fits vertically
+    {
+        const auto canvases = studio->findChildren<ct::detail::OrthogonalRoiCanvas *>();
+        ASSERT_EQ(canvases.size(), 2);
+        for (auto *cv : canvases) {
+            ASSERT_NE(cv, nullptr);
+            EXPECT_TRUE(cv->isVisible());
+            const QRect visRect = cv->visibleRegion().boundingRect();
+            EXPECT_GE(visRect.height(), cv->height() - 2) << "Scout canvas clipped by parent splitter";
+            const QRectF textBox = QRectF(cv->rect()).adjusted(12.0, 26.0, -12.0, -8.0);
+            const QRectF textBounds = QFontMetricsF(cv->font()).boundingRect(
+                textBox, Qt::AlignCenter | Qt::TextWordWrap, cv->currentPlaceholderText());
+            EXPECT_LE(textBounds.height(), textBox.height() + 1.0)
+                << "Empty-state text overflows canvas height in narrow split pane";
+        }
+    }
     EXPECT_TRUE(shell.window()->grab().save(
         QDir(outDir).filePath(QStringLiteral("docked-recon-split-image-dark.png"))));
+
+    // 3b) Real Qt studio batch queue TX-offset preservation (+6 / -6 / 0 mm) on ROI-only edit + cross-row isolation
+    {
+        auto *studioDlg = dynamic_cast<ct::detail::HelicalReconStudioDialog *>(studio);
+        ASSERT_NE(studioDlg, nullptr);
+        QTemporaryDir txTmp;
+        ASSERT_TRUE(txTmp.isValid());
+
+        auto makeTxGeom = [](double txActualMm) {
+            ct::recon::ReconGeometry g;
+            g.modality = ct::recon::ReconModality::ConeBeam;
+            g.sodMm = 160.0;
+            g.sddMm = 320.0;
+            g.detCols = 64;
+            g.detRows = 64;
+            g.pixelWidthMm = 1.6;
+            g.pixelHeightMm = 1.6;
+            g.voxelWidthMm = 0.8;
+            g.voxelHeightMm = 0.8;
+            g.uCorPx = 33.5;
+            g.vCenterPx = 28.5;
+            g.totalFrames = 36;
+            g.projsPerTurn = 36;
+            g.angularSpanDeg = 360.0;
+            g.verticalFlip = false;
+            g.forceRawBinary = true;
+            g.rawPixelType = ct::recon::RawProjectionPixelType::Float32;
+            g.rawHeaderBytes = 0;
+            g.darkFlat.airMode = ct::recon::AirFieldMode::FixedScalar;
+            g.darkFlat.airFixedValue = 20000.0;
+            g.darkFlat.perViewAirDriftNorm = false;
+            g.txOffset.txCenterMm = -201.53;
+            g.txOffset.txActualMm = txActualMm;
+            g.txOffset.txSignToDetectorU = +1;
+            g.txOffset.enabled = (std::abs(txActualMm - g.txOffset.txCenterMm) > 1e-6);
+            g.offsetScan = g.txOffset.enabled;
+            return g;
+        };
+
+        const ct::recon::ReconRoiBox fullRoi{-25.6, 25.6, -25.6, 25.6, -25.6, 25.6};
+        const ct::recon::ReconRoiBox manualRoi{4.0, 16.0, -15.0, -3.0, -1.0, 11.0};
+        const int nx = fullRoi.nx(0.8), ny = fullRoi.ny(0.8), nz = fullRoi.nz(0.8);
+        std::vector<float> vol(static_cast<std::size_t>(nx) * ny * nz, 0.0f);
+        for (int iz = 0; iz < nz; ++iz) {
+            const double z = fullRoi.zMinMm + (iz + 0.5) * 0.8;
+            if (z < 1.0 || z > 9.0) continue;
+            for (int iy = 0; iy < ny; ++iy) {
+                const double y = fullRoi.yMinMm + (iy + 0.5) * 0.8;
+                if (y < -13.0 || y > -5.0) continue;
+                for (int ix = 0; ix < nx; ++ix) {
+                    const double x = fullRoi.xMinMm + (ix + 0.5) * 0.8;
+                    if (x >= 6.0 && x <= 14.0) {
+                        vol[(static_cast<std::size_t>(iz) * ny + static_cast<std::size_t>(iy)) * nx + ix] = 0.08f;
+                    }
+                }
+            }
+        }
+
+        ct::recon::LeapReconBackend leapCpu(/*forceCpu=*/true);
+        const std::vector<double> txActuals = {-195.53, -207.53, -201.53}; // +6, -6, 0 mm
+        std::vector<ct::recon::BatchQueueItem> queueItems;
+        for (std::size_t k = 0; k < txActuals.size(); ++k) {
+            ct::recon::BatchQueueItem item;
+            item.displayName = QStringLiteral("tx_item_%1").arg(k);
+            item.inputDir = txTmp.filePath(item.displayName);
+            item.useCustomGeometry = true;
+            item.customGeometry = makeTxGeom(txActuals[k]);
+            item.autoCor = false;
+            item.manualCorPx = 33.5;
+            item.autoRoi = false;
+            item.manualRoi = fullRoi;
+            queueItems.push_back(item);
+        }
+        studioDlg->setBatchQueueItems(queueItems, 0);
+
+        for (int row = 0; row < 3; ++row) {
+            const auto origGeom = studioDlg->batchQueueItems()[static_cast<std::size_t>(row)].customGeometry;
+            studioDlg->setBatchQueueItems(studioDlg->batchQueueItems(), row);
+            studioDlg->applyGeometryToUi(origGeom);
+            studioDlg->applyRoiToUi(manualRoi);
+            studioDlg->saveConfigToBatchRow();
+            const auto &saved = studioDlg->batchQueueItems()[static_cast<std::size_t>(row)];
+            EXPECT_EQ(saved.customGeometry.txOffset.enabled, origGeom.txOffset.enabled);
+            EXPECT_NEAR(saved.customGeometry.txOffset.effectiveTauMm(), origGeom.txOffset.effectiveTauMm(), 1e-6);
+            EXPECT_NEAR(saved.manualRoi.xMinMm, manualRoi.xMinMm, 1e-3);
+            EXPECT_NEAR(saved.manualRoi.yMinMm, manualRoi.yMinMm, 1e-3);
+        }
+
+        // Verify +6 mm saved geometry matches original projections in both scouts and CPU volume reconstruction
+        {
+            const auto &savedPos = studioDlg->batchQueueItems()[0].customGeometry;
+            const auto fp = leapCpu.forwardProjectVolume(savedPos, fullRoi, vol, ct::recon::HardwareProfile::CpuOnly);
+            ASSERT_TRUE(fp.ok);
+            QDir().mkpath(txTmp.filePath(QStringLiteral("tx_proj_pos6")));
+            ct::recon::ReconDatasetInfo ds;
+            ds.valid = true;
+            ds.directory = txTmp.filePath(QStringLiteral("tx_proj_pos6"));
+            ds.format = ct::recon::ProjectionFormat::RawBinary;
+            ds.inferredModality = ct::recon::ReconModality::ConeBeam;
+            const std::size_t fn = 64 * 64;
+            for (int f = 0; f < savedPos.totalFrames; ++f) {
+                std::vector<float> raw(fn);
+                for (std::size_t i = 0; i < fn; ++i) raw[i] = 20000.0f * std::exp(-fp.projections[static_cast<std::size_t>(f) * fn + i]);
+                const QString p = QDir(ds.directory).filePath(QStringLiteral("p_%1.raw").arg(f, 3, 10, QLatin1Char('0')));
+                QFile outF(p);
+                ASSERT_TRUE(outF.open(QIODevice::WriteOnly));
+                outF.write(reinterpret_cast<const char *>(raw.data()), static_cast<qint64>(raw.size() * sizeof(float)));
+                ds.framePaths.push_back(p);
+            }
+            ds.detectedGeometry = savedPos;
+            const std::vector<float> air(fn, 20000.0f);
+            const auto sc = leapCpu.buildOrthogonalScouts(ds, savedPos, {}, air);
+            ASSERT_TRUE(sc.ok);
+            const auto sl = leapCpu.reconstructSingleSlice(ds, savedPos, manualRoi, {}, air, 5.0, ct::recon::HardwareProfile::CpuOnly);
+            ASSERT_TRUE(sl.ok);
+            double sum = 0.0;
+            int cnt = 0;
+            for (int iy = 0; iy < sl.height; ++iy) {
+                const double y = manualRoi.yMinMm + (iy + 0.5) * savedPos.voxelWidthMm;
+                if (y < -12.0 || y > -6.0) continue;
+                for (int ix = 0; ix < sl.width; ++ix) {
+                    const double x = manualRoi.xMinMm + (ix + 0.5) * savedPos.voxelWidthMm;
+                    if (x >= 7.0 && x <= 13.0) {
+                        sum += sl.pixels[static_cast<std::size_t>(iy) * sl.width + ix];
+                        ++cnt;
+                    }
+                }
+            }
+            ASSERT_GT(cnt, 20);
+            EXPECT_GT(sum / static_cast<double>(cnt), 0.055) << "Saved +6 mm TX geometry must reconstruct block without tau loss";
+        }
+
+        // Cross-row isolation: applying geometry from row 0 (+6 mm) to all must NOT copy +6 mm TX onto rows 1 (-6 mm) or 2 (0 mm)
+        studioDlg->applyGeometryToUi(studioDlg->batchQueueItems()[0].customGeometry);
+        studioDlg->applyGeometryToAllBatchRows();
+        EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.txOffset.effectiveTauMm(), +6.0, 1e-6);
+        EXPECT_NEAR(studioDlg->batchQueueItems()[1].customGeometry.txOffset.effectiveTauMm(), -6.0, 1e-6);
+        EXPECT_NEAR(studioDlg->batchQueueItems()[2].customGeometry.txOffset.effectiveTauMm(), 0.0, 1e-6);
+        EXPECT_FALSE(studioDlg->batchQueueItems()[2].customGeometry.txOffset.enabled);
+    }
 
     // 4) Float and re-dock CT Reconstruction Studio cleanly
     ASSERT_TRUE(shell.floatDocument(QStringLiteral("recon.studio")));

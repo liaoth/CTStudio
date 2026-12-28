@@ -16,6 +16,7 @@
 #include <QMessageBox>
 #include <QResizeEvent>
 #include <QSplitter>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -159,7 +160,7 @@ HelicalReconStudioDialog::~HelicalReconStudioDialog() {
 void HelicalReconStudioDialog::buildWorkspaceAndFooter() {
     viewTabs_ = new QTabWidget(this);
     viewTabs_->setObjectName(QStringLiteral("HelicalViewTabs"));
-    viewTabs_->setMinimumHeight(180);
+    viewTabs_->setMinimumHeight(150);
 
     // View Tab 0: VG-style side-by-side 4-angle dual-overlay ROI canvases (0°+180° Y-Z and 90°+270° X-Z)
     auto *scoutPage = new QWidget(viewTabs_);
@@ -454,14 +455,31 @@ void HelicalReconStudioDialog::applyResponsiveLayout(int currentWidth) {
     const bool compact = (currentWidth > 0 && currentWidth < 920);
     if (compact == compactLayout_) return;
     compactLayout_ = compact;
+    if (paramTabs_) {
+        paramTabs_->setMinimumHeight(compact ? 140 : 0);
+    }
     if (mainSplitter_) {
         mainSplitter_->setOrientation(compact ? Qt::Vertical : Qt::Horizontal);
-        if (compact) {
-            const int h = std::max(360, height() - 180);
-            mainSplitter_->setSizes({std::max(210, h * 44 / 100), std::max(220, h * 56 / 100)});
-        } else {
-            mainSplitter_->setSizes({470, std::max(450, currentWidth - 490)});
-        }
+        auto applySplitSizes = [this, compact, currentWidth]() {
+            if (!mainSplitter_) return;
+            if (compact) {
+                const int availH = std::max(360, mainSplitter_->height() > 120 ? mainSplitter_->height() : (height() - 180));
+                const int topH = std::max(145, availH * 34 / 100);
+                const int botH = std::max(240, availH - topH);
+                mainSplitter_->setSizes({topH, botH});
+                if (rightSplitter_ && corStripExpanded_) {
+                    const int corH = std::clamp(botH * 32 / 100, 108, 130);
+                    rightSplitter_->setSizes({std::max(170, botH - corH), corH});
+                }
+            } else {
+                mainSplitter_->setSizes({470, std::max(450, currentWidth - 490)});
+                if (rightSplitter_ && corStripExpanded_) {
+                    rightSplitter_->setSizes({560, 175});
+                }
+            }
+        };
+        applySplitSizes();
+        QTimer::singleShot(0, this, applySplitSizes);
     }
     if (footerButtonsLayout_) {
         footerButtonsLayout_->setDirection(compact ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);

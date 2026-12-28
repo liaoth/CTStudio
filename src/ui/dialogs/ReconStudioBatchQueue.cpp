@@ -588,7 +588,14 @@ void HelicalReconStudioDialog::onBatchSaveConfigToRow() {
     if (row < 0 || row >= static_cast<int>(batchQueueItems_.size())) return;
 
     auto &it = batchQueueItems_[static_cast<std::size_t>(row)];
-    const recon::ReconGeometry g = readGeometryFromUi();
+    recon::ReconGeometry g = readGeometryFromUi();
+    // Preserve this queue item's measured TX stage offset when saving back to a row
+    // (if the row already carries custom measured TX and wasn't replaced by another item).
+    if (it.useCustomGeometry && row != editingBatchRow_) {
+        g.txOffset = it.customGeometry.txOffset;
+    } else if (!g.txOffset.enabled && it.useCustomGeometry && it.customGeometry.txOffset.enabled) {
+        g.txOffset = it.customGeometry.txOffset;
+    }
     const double curCor = corSpin_->value();
     const recon::ReconRoiBox curRoi = readRoiFromUi();
 
@@ -644,6 +651,8 @@ void HelicalReconStudioDialog::onBatchApplyGeometryToAll() {
     const recon::ReconGeometry tpl = readGeometryFromUi();
     for (auto &it : batchQueueItems_) {
         recon::ReconGeometry g = tpl;
+        // Never copy one task's measured TX stage offset across other queue tasks.
+        g.txOffset = it.useCustomGeometry ? it.customGeometry.txOffset : recon::TxOffsetConfig{};
         if (it.initialCorPx > 0.01 && g.detCols == it.customGeometry.detCols) {
             g.uCorPx = it.initialCorPx;
         }
