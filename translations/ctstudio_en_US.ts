@@ -5750,6 +5750,19 @@ Verification evidence: %5</translation></message>
     <message><source>Evaluating radial cupping across candidate BHC strengths...</source><translation>Evaluating radial cupping across candidate BHC strengths...</translation></message>
     <message><source>Auto-BHC Failed</source><translation>Auto-BHC Failed</translation></message>
     <message><source>Auto-BHC Ready</source><translation>Auto-BHC Ready</translation></message>
+    <message><source>%1° Primary Missing (%2)</source><translation>%1° Primary Missing (%2)</translation></message>
+    <message><source>%1° Mirrored Missing (%2)</source><translation>%1° Mirrored Missing (%2)</translation></message>
+    <message><source>%1° Primary Only (%2 · %3° Missing)</source><translation>%1° Primary Only (%2 · %3° Missing)</translation></message>
+    <message><source>%1° Mirrored Only (%2 · %3° Missing)</source><translation>%1° Mirrored Only (%2 · %3° Missing)</translation></message>
+    <message><source>%1° / %2° Missing (%3)</source><translation>%1° / %2° Missing (%3)</translation></message>
+    <message><source>%1° primary projection missing (not covered by scan arc)</source><translation>%1° primary projection missing (not covered by scan arc)</translation></message>
+    <message><source>%1° mirrored opposite projection missing (not covered by scan arc)</source><translation>%1° mirrored opposite projection missing (not covered by scan arc)</translation></message>
+    <message><source>%1° / %2° orthogonal projections unavailable for this scan arc</source><translation>%1° / %2° orthogonal projections unavailable for this scan arc</translation></message>
+    <message><source>Load projections to build scouts and drag 3D ROI.</source><translation>Load projections to build scouts and drag 3D ROI.</translation></message>
+    <message><source>Max Envelope (Primary + Mirrored Recommended)</source><translation>Max Envelope (Primary + Mirrored Recommended)</translation></message>
+    <message><source>Dual Color (Cyan Primary + Amber Mirrored)</source><translation>Dual Color (Cyan Primary + Amber Mirrored)</translation></message>
+    <message><source>Primary Angles Only</source><translation>Primary Angles Only</translation></message>
+    <message><source>Mirrored Opposite Only</source><translation>Mirrored Opposite Only</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

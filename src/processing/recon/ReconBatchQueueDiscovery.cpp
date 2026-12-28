@@ -101,8 +101,10 @@ std::vector<float> buildAlignedMaxEnvelope(const std::vector<float> &primary,
                                            float shiftA,
                                            float shiftB) {
     std::vector<float> env(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 0.0f);
-    if (w <= 1 || h <= 0 || primary.size() < static_cast<std::size_t>(w) * h) return env;
-    const bool hasOpp = opposite.size() >= static_cast<std::size_t>(w) * h;
+    const std::size_t needed = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    const bool hasPri = (w > 1 && h > 0 && primary.size() >= needed);
+    const bool hasOpp = (w > 1 && h > 0 && opposite.size() >= needed);
+    if (!hasPri && !hasOpp) return env;
     const float safeShiftA = std::isfinite(shiftA) ? shiftA : 0.0f;
     const float safeShiftB = std::isfinite(shiftB) ? shiftB : 0.0f;
 
@@ -115,13 +117,13 @@ std::vector<float> buildAlignedMaxEnvelope(const std::vector<float> &primary,
     };
 
     for (int y = 0; y < h; ++y) {
-        const float *rA = primary.data() + static_cast<std::size_t>(y) * w;
+        const float *rA = hasPri ? (primary.data() + static_cast<std::size_t>(y) * w) : nullptr;
         const float *rB = hasOpp ? (opposite.data() + static_cast<std::size_t>(y) * w) : nullptr;
         float *dst = env.data() + static_cast<std::size_t>(y) * w;
         for (int x = 0; x < w; ++x) {
-            const float vA = sampleRow(rA, static_cast<float>(x) + safeShiftA);
+            const float vA = rA ? sampleRow(rA, static_cast<float>(x) + safeShiftA) : 0.0f;
             const float vB = rB ? sampleRow(rB, static_cast<float>(x) + safeShiftB) : 0.0f;
-            dst[x] = std::max(vA, vB);
+            dst[x] = (rA && rB) ? std::max(vA, vB) : (rA ? vA : vB);
         }
     }
     return env;
@@ -338,9 +340,19 @@ ReconRoiBox computeExpandedFourAngleRoi(const OrthogonalScoutResult &scouts,
 
     const double safeCorPx = std::isfinite(corPx) ? corPx : scouts.baseCorPx;
 
-    if (!scouts.ok || scouts.width < 8 || scouts.height < 8 ||
-        scouts.front0Deg.size() < static_cast<std::size_t>(scouts.width) * scouts.height ||
-        scouts.side90Deg.size() < static_cast<std::size_t>(scouts.width) * scouts.height) {
+    const std::size_t need = (scouts.width > 0 && scouts.height > 0)
+                                 ? static_cast<std::size_t>(scouts.width) * static_cast<std::size_t>(scouts.height)
+                                 : 0;
+    const bool hasYZ = (need > 0) &&
+                       (scouts.front0Deg.size() >= need || scouts.back180Deg.size() >= need);
+    const bool hasXZ = (need > 0) &&
+                       (scouts.side90Deg.size() >= need || scouts.side270Deg.size() >= need);
+    if (!scouts.ok || scouts.width < 8 || scouts.height < 8 || !hasYZ || !hasXZ) {
+        if (scouts.ok && (!hasYZ || !hasXZ)) {
+            ct::logging::warn("recon.batch_queue",
+                              "Orthogonal scout axis missing (hasYZ={} hasXZ={}); disabling pseudo-orthogonal auto-ROI and falling back to expanded ROI",
+                              hasYZ, hasXZ);
+        }
         const double fallbackPadU = std::min(1.5, std::max(0.05, 0.05 * fallbackRoi.widthMm()));
         const double fallbackPadZ = std::min(1.5, std::max(0.05, 0.05 * fallbackRoi.depthMm()));
         return expandRoiBounds(fallbackRoi, expandXYFrac, expandZFrac,

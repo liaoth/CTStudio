@@ -10,6 +10,7 @@
 #include "ui/components/ImageCanvas.h"
 #include "ui/components/SafetyStatusBanner.h"
 #include "ui/dialogs/BatchStudio.h"
+#include "ui/dialogs/HelicalReconPreviewWidgets.h"
 #include "ui/dialogs/HelicalReconStudio.h"
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/dialogs/LoginDialog.h"
@@ -2197,6 +2198,52 @@ TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
     shell.closeDocument(QStringLiteral("recon.studio"));
     shell.closeDocument(imgId);
     pumpEvents(60);
+
+    // Missing opposite / missing primary orthogonal scout canvas contract (PR #20 review #2)
+    {
+        ct::detail::OrthogonalRoiCanvas canvas(ct::detail::OrthogonalRoiCanvas::AxisKind::Front0DegYZ);
+        canvas.resize(484, 458);
+        canvas.show();
+        std::vector<float> pri(64 * 64, 0.1f);
+        for (int y = 20; y < 44; ++y) {
+            for (int x = 20; x < 44; ++x) pri[static_cast<std::size_t>(y) * 64 + x] = 1.0f;
+        }
+        // CW short-scan: 90 deg primary present, 270 deg opposite missing
+        canvas.setDualScoutData(pri, {}, 64, 64, -25.0, 25.0, -25.0, 25.0, -25.0, 25.0,
+                                31.5, 0.8, +1.0, -1.0, 90, 270);
+        canvas.setOverlayMode(ct::detail::OrthogonalRoiCanvas::OverlayMode::MaxEnvelope);
+        pumpEvents(40);
+        EXPECT_TRUE(canvas.hasScout());
+        EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("90°")));
+        EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("270°")));
+        EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("缺失")) ||
+                    canvas.currentDisplayTitle().contains(QStringLiteral("Missing")));
+
+        canvas.setOverlayMode(ct::detail::OrthogonalRoiCanvas::OverlayMode::OppositeOnly);
+        pumpEvents(40);
+        EXPECT_FALSE(canvas.hasScout()) << "OppositeOnly must NOT fall back to rendering primary pixels";
+        EXPECT_TRUE(canvas.renderedCompositeImage().isNull());
+        EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("270°")));
+        EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("缺失")) ||
+                    canvas.currentDisplayTitle().contains(QStringLiteral("Missing")));
+
+        // CCW short-scan: 90 deg primary missing, 270 deg opposite present
+        canvas.setDualScoutData({}, pri, 64, 64, -25.0, 25.0, -25.0, 25.0, -25.0, 25.0,
+                                31.5, 0.8, +1.0, -1.0, 90, 270);
+        canvas.setOverlayMode(ct::detail::OrthogonalRoiCanvas::OverlayMode::PrimaryOnly);
+        pumpEvents(40);
+        EXPECT_FALSE(canvas.hasScout()) << "PrimaryOnly must NOT fall back to rendering opposite pixels";
+        canvas.setOverlayMode(ct::detail::OrthogonalRoiCanvas::OverlayMode::OppositeOnly);
+        pumpEvents(40);
+        EXPECT_TRUE(canvas.hasScout());
+        canvas.setOverlayMode(ct::detail::OrthogonalRoiCanvas::OverlayMode::MaxEnvelope);
+        pumpEvents(40);
+        EXPECT_TRUE(canvas.hasScout());
+        EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("270°")));
+        EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("90°")));
+        canvas.close();
+        pumpEvents(30);
+    }
 }
 
 int main(int argc, char **argv) {

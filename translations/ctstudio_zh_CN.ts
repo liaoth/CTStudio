@@ -5793,6 +5793,19 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Evaluating radial cupping across candidate BHC strengths...</source><translation>正在当前预览层扫描候选硬化强度并评估径向杯状平整度...</translation></message>
     <message><source>Auto-BHC Failed</source><translation>自动评估 BHC 失败</translation></message>
     <message><source>Auto-BHC Ready</source><translation>自动 BHC 就绪</translation></message>
+    <message><source>%1° Primary Missing (%2)</source><translation>%1° 主视角缺失 (%2)</translation></message>
+    <message><source>%1° Mirrored Missing (%2)</source><translation>%1° 镜像对向缺失 (%2)</translation></message>
+    <message><source>%1° Primary Only (%2 · %3° Missing)</source><translation>%1° 仅主视角 (%2 · %3° 缺失)</translation></message>
+    <message><source>%1° Mirrored Only (%2 · %3° Missing)</source><translation>%1° 仅镜像对向 (%2 · %3° 缺失)</translation></message>
+    <message><source>%1° / %2° Missing (%3)</source><translation>%1° / %2° 均缺失 (%3)</translation></message>
+    <message><source>%1° primary projection missing (not covered by scan arc)</source><translation>%1° 主视角投影缺失（扫描角度未覆盖）</translation></message>
+    <message><source>%1° mirrored opposite projection missing (not covered by scan arc)</source><translation>%1° 镜像对向投影缺失（扫描角度未覆盖）</translation></message>
+    <message><source>%1° / %2° orthogonal projections unavailable for this scan arc</source><translation>当前扫描角度未覆盖 %1° / %2° 正交投影</translation></message>
+    <message><source>Load projections to build scouts and drag 3D ROI.</source><translation>加载投影后可生成正交总览并拖拽 3D ROI。</translation></message>
+    <message><source>Max Envelope (Primary + Mirrored Recommended)</source><translation>包络最大值 (主视角+镜像 推荐)</translation></message>
+    <message><source>Dual Color (Cyan Primary + Amber Mirrored)</source><translation>双色叠加 (青=主视角 + 橙=镜像)</translation></message>
+    <message><source>Primary Angles Only</source><translation>仅主视角</translation></message>
+    <message><source>Mirrored Opposite Only</source><translation>仅镜像对向</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>
