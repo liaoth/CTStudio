@@ -18,18 +18,90 @@
 namespace ct::recon {
 namespace {
 
+void hashStr(QCryptographicHash &h, const QString &s) {
+    const QByteArray utf = s.toUtf8();
+    const std::uint32_t len = static_cast<std::uint32_t>(utf.size());
+    h.addData(QByteArrayView(reinterpret_cast<const char *>(&len), sizeof(len)));
+    if (!utf.isEmpty()) h.addData(utf);
+}
+
+void hashI64(QCryptographicHash &h, qint64 v) {
+    h.addData(QByteArrayView(reinterpret_cast<const char *>(&v), sizeof(v)));
+}
+
+void hashF64Bits(QCryptographicHash &h, double v) {
+    if (v == 0.0) v = 0.0;
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    h.addData(QByteArrayView(reinterpret_cast<const char *>(&bits), sizeof(bits)));
+}
+
+bool computeFileContentSha256(const QString &path, QString *outShaHex, qint64 *outSize) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return false;
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    qint64 total = 0;
+    char buf[65536];
+    while (!f.atEnd()) {
+        const qint64 n = f.read(buf, sizeof(buf));
+        if (n < 0) return false;
+        if (n > 0) {
+            h.addData(QByteArrayView(buf, n));
+            total += n;
+        }
+    }
+    if (outShaHex) *outShaHex = QString::fromLatin1(h.result().toHex());
+    if (outSize) *outSize = total;
+    return true;
+}
+
+QString computeOrderedProjectionContentDigest(const ReconDatasetInfo &info,
+                                              const ReconGeometry &geom,
+                                              bool *outAllReadable = nullptr) {
+    const bool isSinogram2D = (geom.modality == ReconModality::FanBeam &&
+                               geom.fanInputLayout == FanInputLayout::SingleSinogram2D);
+    const int nFiles = isSinogram2D
+                           ? static_cast<int>(info.framePaths.size())
+                           : std::min<int>(std::max(0, geom.totalFrames > 0 ? geom.totalFrames : static_cast<int>(info.framePaths.size())),
+                                           static_cast<int>(info.framePaths.size()));
+    bool allOk = (nFiles > 0);
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    hashStr(h, QStringLiteral("CTStudioOrderedProjectionContentV1"));
+    hashI64(h, nFiles);
+    for (int i = 0; i < nFiles; ++i) {
+        const QString &path = info.framePaths[i];
+        hashI64(h, i);
+        hashStr(h, QFileInfo(path).fileName());
+        QString fSha;
+        qint64 fSize = -1;
+        if (computeFileContentSha256(path, &fSha, &fSize)) {
+            hashI64(h, 1);
+            hashI64(h, fSize);
+            hashStr(h, fSha);
+        } else {
+            allOk = false;
+            hashI64(h, 0);
+            hashStr(h, path);
+        }
+        const bool hasMap = (static_cast<std::size_t>(i) < info.frameMappings.size());
+        hashI64(h, (hasMap && info.frameMappings[static_cast<std::size_t>(i)].mapped) ? 1 : 0);
+        if (hasMap && info.frameMappings[static_cast<std::size_t>(i)].mapped) {
+            hashF64Bits(h, info.frameMappings[static_cast<std::size_t>(i)].slope);
+            hashF64Bits(h, info.frameMappings[static_cast<std::size_t>(i)].intercept);
+        }
+    }
+    if (outAllReadable) *outAllReadable = allOk;
+    return allOk ? QString::fromLatin1(h.result().toHex()) : QString();
+}
+
 QString computeFieldDigest(const std::vector<float> &field) {
     QCryptographicHash h(QCryptographicHash::Sha256);
     const std::uint64_t count = static_cast<std::uint64_t>(field.size());
     h.addData(QByteArrayView(reinterpret_cast<const char *>(&count), sizeof(count)));
-    if (!field.empty()) {
-        const std::size_t step = std::max<std::size_t>(1, field.size() / 4096);
-        for (std::size_t i = 0; i < field.size(); i += step) {
-            const float v = std::isfinite(field[i]) ? field[i] : 0.0f;
-            h.addData(QByteArrayView(reinterpret_cast<const char *>(&v), sizeof(v)));
-        }
-        const float tail = std::isfinite(field.back()) ? field.back() : 0.0f;
-        h.addData(QByteArrayView(reinterpret_cast<const char *>(&tail), sizeof(tail)));
+    for (float raw : field) {
+        float v = std::isfinite(raw) ? raw : 0.0f;
+        if (v == 0.0f) v = 0.0f;
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&v), sizeof(v)));
     }
     return QString::fromLatin1(h.result().toHex());
 }
@@ -80,22 +152,21 @@ QString computeUnifiedReconJobSignature(const ReconDatasetInfo &info,
         h.addData(QByteArrayView(reinterpret_cast<const char *>(&iv), sizeof(iv)));
     };
 
-    addStr(QStringLiteral("CTStudioUnifiedReconJobV3"));
+    addStr(QStringLiteral("CTStudioUnifiedReconJobV4"));
     addInt(static_cast<int>(geom.modality));
     addStr(resolvedBackendName);
     addStr(QDir::cleanPath(info.directory));
     addInt(static_cast<int>(info.format));
     addInt(static_cast<int>(info.framePaths.size()));
-    if (!info.framePaths.isEmpty()) {
-        addStr(QFileInfo(info.framePaths.first()).fileName());
-        addStr(QFileInfo(info.framePaths.last()).fileName());
-    }
+    bool allFramesReadable = false;
+    const QString contentDigest = computeOrderedProjectionContentDigest(info, geom, &allFramesReadable);
+    addInt(allFramesReadable ? 1 : 0);
+    addStr(contentDigest);
     addInt(static_cast<int>(info.frameMappings.size()));
-    for (std::size_t i = 0; i < info.frameMappings.size();
-         i += std::max<std::size_t>(1, info.frameMappings.size() / 64)) {
-        addInt(info.frameMappings[i].mapped ? 1 : 0);
-        addDbl(info.frameMappings[i].slope);
-        addDbl(info.frameMappings[i].intercept);
+    for (const auto &fm : info.frameMappings) {
+        addInt(fm.mapped ? 1 : 0);
+        addDbl(fm.slope);
+        addDbl(fm.intercept);
     }
 
     // Full geometry + angle table
@@ -147,11 +218,12 @@ QString computeUnifiedReconJobSignature(const ReconDatasetInfo &info,
     addInt(geom.clSubsets);
     addDbl(geom.clTvStrength);
     addInt(static_cast<int>(geom.modularPoses.size()));
-    for (std::size_t i = 0; i < geom.modularPoses.size();
-         i += std::max<std::size_t>(1, geom.modularPoses.size() / 32)) {
+    for (const auto &mp : geom.modularPoses) {
         for (int k = 0; k < 3; ++k) {
-            addDbl(geom.modularPoses[i].srcMm[k]);
-            addDbl(geom.modularPoses[i].detCenterMm[k]);
+            addDbl(mp.srcMm[k]);
+            addDbl(mp.detCenterMm[k]);
+            addDbl(mp.uVecMm[k]);
+            addDbl(mp.vVecMm[k]);
         }
     }
 
@@ -260,6 +332,9 @@ bool verifyUnifiedResumeCompatibility(const QString &outputDir,
     }
 
     const QJsonObject obj = doc.object();
+    bool allFramesReadable = false;
+    const QString expectedContentDigest = computeOrderedProjectionContentDigest(info, geom, &allFramesReadable);
+    const QString savedContentDigest = obj.value(QStringLiteral("projectionContentDigest")).toString().trimmed().toLower();
     const QString expectedSig = computeUnifiedReconJobSignature(
         info, geom, roi, darkField, airField, exportOpts, resolvedBackendName);
     const QString savedSig = obj.value(QStringLiteral("jobSignature")).toString();
@@ -268,15 +343,17 @@ bool verifyUnifiedResumeCompatibility(const QString &outputDir,
     const int expectedNy = roi.ny(geom.voxelWidthMm);
     const int expectedNz = roi.nz(geom.voxelHeightMm);
 
+    const bool contentMatches = allFramesReadable && expectedContentDigest.size() == 64 &&
+                                savedContentDigest.size() == 64 && (savedContentDigest == expectedContentDigest);
     const bool sigMatches = !savedSig.isEmpty() && (savedSig == expectedSig);
     const bool dimsMatch = obj.value(QStringLiteral("sliceWidth")).toInt(-1) == expectedNx &&
                            obj.value(QStringLiteral("sliceHeight")).toInt(-1) == expectedNy &&
                            obj.value(QStringLiteral("totalSlices")).toInt(-1) == expectedNz &&
                            obj.value(QStringLiteral("bitDepth")).toInt(-1) == expectedBitDepth;
-    if (!sigMatches || !dimsMatch) {
+    if (!contentMatches || !sigMatches || !dimsMatch) {
         if (error) {
             *error = QStringLiteral(
-                "Resume rejected: existing recon_metadata.json in %1 does not match current modality/backend/geometry/COR/ROI/dark-flat/artifact/bit-depth settings.")
+                "Resume rejected: existing recon_metadata.json in %1 is missing ordered projection content evidence or does not match current projection content/mapping/modality/backend/geometry/COR/ROI/dark-flat/artifact/bit-depth settings.")
                          .arg(outputDir);
         }
         return false;
@@ -314,10 +391,11 @@ bool writeUnifiedReconMetadataJson(const QString &path,
                                    int totalSlices,
                                    QString *error) {
     QJsonObject root;
-    root.insert(QStringLiteral("schemaVersion"), 3);
+    root.insert(QStringLiteral("schemaVersion"), 4);
     root.insert(QStringLiteral("generatedAtUtc"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
     root.insert(QStringLiteral("modality"), modalityName(geom.modality));
     root.insert(QStringLiteral("backend"), resolvedBackendName);
+    root.insert(QStringLiteral("projectionContentDigest"), computeOrderedProjectionContentDigest(info, geom));
     root.insert(QStringLiteral("jobSignature"),
                 computeUnifiedReconJobSignature(info, geom, roi, darkField, airField, exportOpts, resolvedBackendName));
     root.insert(QStringLiteral("sourceDirectory"), QDir::cleanPath(info.directory));
