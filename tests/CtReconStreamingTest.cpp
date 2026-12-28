@@ -5881,4 +5881,172 @@ TEST(CtReconStreaming, DisjointRoiOutsideImagedFovBlockedWhilePartialAndAirScanA
     testRoiCase(airRunDir.path(), normalRoi, true, "legitimate_air_scan");
 }
 
+TEST(CtReconStreaming, HelicalDirectedZCoverageFirstFrameAndMidpointUpDown) {
+    const int projsPerTurn = 48;
+    const int totalFrames = 96;
+    const double pitchMm = 20.0;
+    const double dzStep = pitchMm / static_cast<double>(projsPerTurn);
+    const int detCols = 64, detRows = 48;
+    const double sod = 200.0, sdd = 400.0, psize = 1.0, vox = 0.5;
+    const double szOrigin = 50.0, dzOrigin = 65.0;
+
+    std::vector<std::vector<float>> cylViews(static_cast<std::size_t>(totalFrames),
+                                             std::vector<float>(static_cast<std::size_t>(detRows) * detCols, 0.0f));
+    const std::vector<float> zeroFrame(static_cast<std::size_t>(detRows) * detCols, 0.0f);
+    for (int k = 0; k < totalFrames; ++k) {
+        for (int r = 0; r < detRows; ++r) {
+            for (int c = 0; c < detCols; ++c) {
+                const double u = (static_cast<double>(c) - 31.5) * psize;
+                const double s = sod * u / std::sqrt(sdd * sdd + u * u);
+                if (std::abs(s) < 12.0) {
+                    const double chord = 2.0 * std::sqrt(12.0 * 12.0 - s * s);
+                    cylViews[static_cast<std::size_t>(k)][static_cast<std::size_t>(r) * detCols + c] =
+                        static_cast<float>(0.025 * chord);
+                }
+            }
+        }
+    }
+
+    auto makeHelicalRun = [&](const QString &dirPath, const QString &runId,
+                              const QString &dirStr, const QString &refStr, bool airOnly) {
+        QJsonObject helObj;
+        helObj.insert(QStringLiteral("enabled"), true);
+        helObj.insert(QStringLiteral("plannedPitchMmPerTurn"), pitchMm);
+        helObj.insert(QStringLiteral("plannedTurns"), 2.0);
+        helObj.insert(QStringLiteral("helicalDir"), dirStr);
+        helObj.insert(QStringLiteral("zReferenceConvention"), refStr);
+        helObj.insert(QStringLiteral("szOriginMm"), szOrigin);
+        helObj.insert(QStringLiteral("dzOriginMm"), dzOrigin);
+        helObj.insert(QStringLiteral("szToObjectZSign"), 1);
+
+        ReconGeometry g;
+        g.modality = ReconModality::Helical;
+        g.sodMm = sod;
+        g.sddMm = sdd;
+        g.detCols = detCols;
+        g.detRows = detRows;
+        g.pixelWidthMm = psize;
+        g.pixelHeightMm = psize;
+        g.voxelWidthMm = vox;
+        g.voxelHeightMm = vox;
+        g.uCorPx = 31.5;
+        g.vCenterPx = 23.5;
+
+        QJsonObject sessObj = buildCbctSessionJson(runId, g, totalFrames, projsPerTurn, 720.0);
+        sessObj.insert(QStringLiteral("scanKind"), QStringLiteral("HelicalCBCT"));
+        QJsonObject traj = sessObj.value(QStringLiteral("plannedTrajectory")).toObject();
+        traj.insert(QStringLiteral("helical"), helObj);
+        sessObj.insert(QStringLiteral("plannedTrajectory"), traj);
+        QJsonObject vp = sessObj.value(QStringLiteral("validationPolicy")).toObject();
+        vp.insert(QStringLiteral("szDzSyncToleranceMm"), 0.05);
+        sessObj.insert(QStringLiteral("validationPolicy"), vp);
+
+        SessionWriterHelper w;
+        w.runDir = dirPath;
+        w.writeSessionJson(sessObj);
+        const double sign = (dirStr == QStringLiteral("Upward")) ? 1.0 : -1.0;
+        for (int k = 0; k < totalFrames; ++k) {
+            const double ang = 360.0 * static_cast<double>(k) / static_cast<double>(projsPerTurn);
+            const double sz = szOrigin + sign * dzStep * static_cast<double>(k);
+            const double dz = dzOrigin + sign * dzStep * static_cast<double>(k);
+            w.appendProjectionFloat32Raw(k + 1, airOnly ? zeroFrame : cylViews[static_cast<std::size_t>(k)],
+                                         detCols, detRows, ang, sz, dz, 0.0);
+        }
+        w.writeFinalJson(QStringLiteral("Completed"), totalFrames, true);
+    };
+
+    auto verifyHelicalCase = [&](const QString &srcDir, const ReconRoiBox &roi,
+                                 bool expectPublishable, double expectCenterMu, const char *label) {
+        QTemporaryDir outOn, outOff;
+        ASSERT_TRUE(outOn.isValid() && outOff.isValid());
+        IncrementalSessionOptions optsOn;
+        optsOn.hardwareProfile = HardwareProfile::CpuOnly;
+        optsOn.exportOpts.outputDir = outOn.path();
+        optsOn.exportOpts.filePrefix = QString::fromLatin1(label);
+        optsOn.exportOpts.bitDepth = OutputBitDepth::UInt16;
+
+        QString err;
+        // Online + pause/resume path
+        auto onSrc = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(onSrc->open(srcDir, &err)) << label << ": " << err.toStdString();
+        HelicalIncrementalReconSession onSess;
+        ASSERT_TRUE(onSess.open(onSrc, roi, optsOn, &err)) << label << ": " << err.toStdString();
+        ASSERT_TRUE(onSess.stepIncremental().ok);
+        onSess.requestPause(QStringLiteral("hel-resume"));
+        ASSERT_TRUE(onSess.stepIncremental().ok);
+
+        auto resSrc = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(resSrc->open(srcDir, &err));
+        HelicalIncrementalReconSession resSess;
+        ASSERT_TRUE(resSess.open(resSrc, roi, optsOn, &err));
+        const auto finOn = resSess.finalizeAndVerify();
+        EXPECT_EQ(finOn.publishable, expectPublishable) << label << " onErr=" << finOn.errorText.toStdString();
+        if (!expectPublishable) {
+            EXPECT_FALSE(finOn.ok);
+            EXPECT_FALSE(QFileInfo::exists(QDir(outOn.path()).filePath(QStringLiteral("recon_metadata.json"))));
+            EXPECT_TRUE(QDir(outOn.path()).entryList(QStringList{QStringLiteral("*.tif")}, QDir::Files).isEmpty());
+        } else {
+            EXPECT_TRUE(finOn.ok);
+            if (expectCenterMu > 0.0) {
+                std::vector<float> midSlice;
+                ASSERT_TRUE(resSess.copySliceFloat32(resSess.volumeNz() / 2, &midSlice));
+                const int nx = roi.nx(vox), ny = roi.ny(vox);
+                const float cVal = midSlice[static_cast<std::size_t>(ny / 2) * nx + (nx / 2)];
+                EXPECT_NEAR(cVal, expectCenterMu, 0.003) << label;
+            }
+        }
+
+        // Offline path
+        IncrementalSessionOptions optsOff = optsOn;
+        optsOff.exportOpts.outputDir = outOff.path();
+        auto offSrc = std::make_shared<OfflineDatasetProjectionSource>();
+        ASSERT_TRUE(offSrc->open(srcDir, &err));
+        HelicalIncrementalReconSession offSess;
+        ASSERT_TRUE(offSess.open(offSrc, roi, optsOff, &err));
+        const auto finOff = offSess.finalizeAndVerify();
+        EXPECT_EQ(finOff.publishable, expectPublishable) << label << " offErr=" << finOff.errorText.toStdString();
+        if (!expectPublishable) {
+            EXPECT_FALSE(finOff.ok);
+            EXPECT_FALSE(QFileInfo::exists(QDir(outOff.path()).filePath(QStringLiteral("recon_metadata.json"))));
+        }
+    };
+
+    QTemporaryDir dFirstDown, dFirstDownAir, dFirstUp, dMidUp, dMidDown;
+    ASSERT_TRUE(dFirstDown.isValid() && dFirstDownAir.isValid() && dFirstUp.isValid() &&
+                dMidUp.isValid() && dMidDown.isValid());
+    makeHelicalRun(dFirstDown.path(), QStringLiteral("hel_ff_down"), QStringLiteral("Downward"), QStringLiteral("FirstFrame"), false);
+    makeHelicalRun(dFirstDownAir.path(), QStringLiteral("hel_ff_down_air"), QStringLiteral("Downward"), QStringLiteral("FirstFrame"), true);
+    makeHelicalRun(dFirstUp.path(), QStringLiteral("hel_ff_up"), QStringLiteral("Upward"), QStringLiteral("FirstFrame"), false);
+    makeHelicalRun(dMidUp.path(), QStringLiteral("hel_mid_up"), QStringLiteral("Upward"), QStringLiteral("Midpoint"), false);
+    makeHelicalRun(dMidDown.path(), QStringLiteral("hel_mid_down"), QStringLiteral("Downward"), QStringLiteral("Midpoint"), false);
+
+    // Verify coverage bounds explicitly for FirstFrame + Downward (must lie in negative Z)
+    {
+        CommittedStreamProjectionSource src;
+        QString err;
+        ASSERT_TRUE(src.open(dFirstDown.path(), &err)) << err.toStdString();
+        const RoiValidReconCoverage cov = computeRoiValidReconCoverage(src.header());
+        EXPECT_TRUE(cov.valid);
+        EXPECT_LT(cov.zValidMaxMm, 0.0);
+        EXPECT_LT(cov.zValidMinMm, cov.zValidMaxMm);
+        EXPECT_NEAR(cov.zValidMinMm, -33.917, 0.5);
+        EXPECT_NEAR(cov.zValidMaxMm, -5.667, 0.5);
+    }
+
+    // FirstFrame + Downward: negative Z=[-24,-14] valid (center ~0.025), positive Z=[+14,+24] disjoint -> blocked, air scan allowed
+    verifyHelicalCase(dFirstDown.path(), {-15.0, 15.0, -15.0, 15.0, -24.0, -14.0}, true, 0.025, "ff_down_valid_neg");
+    verifyHelicalCase(dFirstDown.path(), {-15.0, 15.0, -15.0, 15.0, 14.0, 24.0}, false, 0.0, "ff_down_disjoint_pos");
+    verifyHelicalCase(dFirstDownAir.path(), {-15.0, 15.0, -15.0, 15.0, -24.0, -14.0}, true, 0.0, "ff_down_air_neg");
+
+    // FirstFrame + Upward: positive Z=[+14,+24] valid (center ~0.025), negative Z=[-24,-14] disjoint -> blocked
+    verifyHelicalCase(dFirstUp.path(), {-15.0, 15.0, -15.0, 15.0, 14.0, 24.0}, true, 0.025, "ff_up_valid_pos");
+    verifyHelicalCase(dFirstUp.path(), {-15.0, 15.0, -15.0, 15.0, -24.0, -14.0}, false, 0.0, "ff_up_disjoint_neg");
+
+    // Midpoint + Upward / Downward: center Z=[-5,+5] valid for both (center ~0.025), out-of-range Z=[+40,+50] / [-50,-40] blocked
+    verifyHelicalCase(dMidUp.path(), {-15.0, 15.0, -15.0, 15.0, -5.0, 5.0}, true, 0.025, "mid_up_valid");
+    verifyHelicalCase(dMidDown.path(), {-15.0, 15.0, -15.0, 15.0, -5.0, 5.0}, true, 0.025, "mid_down_valid");
+    verifyHelicalCase(dMidDown.path(), {-15.0, 15.0, -15.0, 15.0, 40.0, 50.0}, false, 0.0, "mid_down_disjoint_pos");
+    verifyHelicalCase(dMidDown.path(), {-15.0, 15.0, -15.0, 15.0, -50.0, -40.0}, false, 0.0, "mid_down_disjoint_neg");
+}
+
 } // namespace ct::recon

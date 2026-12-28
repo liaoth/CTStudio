@@ -534,12 +534,11 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
     double zReachMin = (vMinEdgeMm < 0.0) ? (vMinEdgeMm * maxScale) : (vMinEdgeMm * minScale);
     double zReachMax = (vMaxEdgeMm > 0.0) ? (vMaxEdgeMm * maxScale) : (vMaxEdgeMm * minScale);
     if (evalHeader.modality == ReconModality::Helical && evalHeader.helical.enabled) {
-        const double pitch = std::abs(evalHeader.helical.plannedPitchMmPerTurn);
-        const double dzPerFrame = pitch / static_cast<double>(std::max(1, evalHeader.projsPerTurn));
-        const double totalTravel = dzPerFrame * static_cast<double>(std::max(0, evalHeader.plannedProjectionCount - 1));
-        const double z0 = (evalHeader.helical.zReferenceConvention == ZReferenceConvention::FirstFrame) ? 0.0 : (-0.5 * totalTravel);
-        zReachMin += z0;
-        zReachMax += z0 + totalTravel;
+        double zMinTravel = 0.0, zMaxTravel = 0.0;
+        evalHeader.helical.plannedObjectZBounds(evalHeader.plannedProjectionCount, evalHeader.projsPerTurn,
+                                                &zMinTravel, &zMaxTravel);
+        zReachMin += zMinTravel;
+        zReachMax += zMaxTravel;
     }
     if (currentRoi.zMaxMm <= zReachMin || currentRoi.zMinMm >= zReachMax) {
         const QString msg = QStringLiteral("Requested reconstruction ROI Z [%1,%2] mm does not intersect imaged axial range [%3,%4] mm")

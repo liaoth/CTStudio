@@ -308,6 +308,22 @@ struct HelicalDualAxisPlan {
         const double travelDir = (helicalDir == HelicalDirection::Upward) ? 1.0 : -1.0;
         return zFromFirst - 0.5 * travelDir * totalTravel;
     }
+
+    // Sorted physical object-space [zMin, zMax] spanned from first frame to last frame,
+    // honoring both zReferenceConvention (FirstFrame/Midpoint) and helicalDir (Upward/Downward).
+    void plannedObjectZBounds(int plannedTotalFrames, int projsPerTurn,
+                              double *outZMinMm, double *outZMaxMm) const noexcept {
+        const double pitch = std::abs(plannedPitchMmPerTurn);
+        const double dzPerFrame = pitch / static_cast<double>(std::max(1, projsPerTurn));
+        const double totalTravel = dzPerFrame * static_cast<double>(std::max(0, plannedTotalFrames - 1));
+        const double travelDir = (helicalDir == HelicalDirection::Upward) ? 1.0 : -1.0;
+        const double zFirst = (zReferenceConvention == ZReferenceConvention::FirstFrame)
+                                  ? 0.0
+                                  : (-0.5 * travelDir * totalTravel);
+        const double zLast = zFirst + travelDir * totalTravel;
+        if (outZMinMm) *outZMinMm = std::min(zFirst, zLast);
+        if (outZMaxMm) *outZMaxMm = std::max(zFirst, zLast);
+    }
 };
 
 // All thresholds default to 0.0 (disabled until configured from field calibration or session JSON).

@@ -308,15 +308,13 @@ RoiValidReconCoverage computeRoiValidReconCoverage(const ReconSessionHeader &hea
         const double halfFan = std::asin(std::clamp(rFov / sod, 0.01, 0.92));
         const double pitch = std::abs(header.helical.plannedPitchMmPerTurn);
         const double dzPerFrame = pitch / static_cast<double>(std::max(1, header.projsPerTurn));
-        const double totalTravel = dzPerFrame * static_cast<double>(std::max(0, header.plannedProjectionCount - 1));
         out.helicalLeadInMarginMm = (pitch / (2.0 * kPi)) * (0.5 * kPi + halfFan) + dzPerFrame;
 
-        const double z0 = (header.helical.zReferenceConvention == ZReferenceConvention::FirstFrame)
-                              ? 0.0
-                              : (-0.5 * totalTravel);
-        const double z1 = z0 + totalTravel;
-        out.zValidMinMm = z0 + out.helicalLeadInMarginMm;
-        out.zValidMaxMm = z1 - out.helicalLeadInMarginMm;
+        double zMinTravel = 0.0, zMaxTravel = 0.0;
+        header.helical.plannedObjectZBounds(header.plannedProjectionCount, header.projsPerTurn,
+                                            &zMinTravel, &zMaxTravel);
+        out.zValidMinMm = zMinTravel + out.helicalLeadInMarginMm;
+        out.zValidMaxMm = zMaxTravel - out.helicalLeadInMarginMm;
         if (out.zValidMaxMm <= out.zValidMinMm) {
             out.warnings.push_back(QStringLiteral("Helical scan travel is shorter than top/bottom Katsevich lead-in margins"));
         }
