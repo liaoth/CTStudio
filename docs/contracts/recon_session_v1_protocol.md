@@ -113,7 +113,7 @@
   - `szToObjectZSign`：`int`（`+1` 或 `-1`），SZ 机械增量为正时对应物方 Z 的符号：
     $$z_{\text{source}}(k) = z_{\text{refOffset}} + \text{szToObjectZSign} \cdot (\text{szMm}(k) - \text{szOriginMm})$$
   - 逐帧校验双轴同步偏差 $|(\text{dzMm}(k) - \text{szMm}(k)) - \Delta_{\text{init}}| \le \text{validationPolicy.szDzSyncToleranceMm}$（可配置，为 `0` 表示关闭该项硬校验仅告警），超差标记不可信并禁止发布正式结果。
-  - 终审前按时序核验实测轨迹（`HelicalTrajectoryValidation`）：拒绝首帧偏离计划 `szOriginMm` 基准、非均匀采样（保护固定步长/权重 Katsevich 精度）、中途反向/停滞/大跳变、角跨度与计划圈数不符，以及请求 ROI 与实测 PI 完整区间无正长度交集的情况；可复用断点摘要（`computeReconOptionsDigestSha256` `v3`）强绑定算法与坐标映射版本，跨版本旧检查点直接返回 `Conflict` 拒绝混用。
+  - 终审前按时序核验实测轨迹（`HelicalTrajectoryValidation`）：拒绝首帧偏离计划 `szOriginMm` 基准、非均匀采样（保护固定步长/权重 Katsevich 精度）、中途反向/停滞/大跳变、角跨度与计划圈数不符，以及请求 ROI 与实测 PI 完整区间无正长度交集的情况；可复用断点摘要（`computeReconOptionsDigestSha256` `v5`，强绑定 `recon-coord-mapping/v2-helical-ccw-grid-anchored` 与 `cbct-weighting/v3-view1-seam-provenance` 等算法、坐标映射及首帧接缝权重溯源版本）对跨版本旧检查点直接返回 `Conflict` 拒绝复用。**现场升级注意**：`v4` 及更早版本生成的暂停断点不可直接原位续算，须保留原始投影归档并在新的干净输出目录重新计算。
 
 ---
 
