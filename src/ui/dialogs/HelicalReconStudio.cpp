@@ -554,6 +554,7 @@ void HelicalReconStudioDialog::clearPreviewAndCorState() {
 
 void HelicalReconStudioDialog::clearLoadedDatasetState(const QString &reasonSummary) {
     scanInfo_ = recon::ReconDatasetInfo{};
+    baseGeometry_ = recon::ReconGeometry{};
     scanInputRootDir_.clear();
     darkFlatCache_.clear();
     lastScouts_ = recon::OrthogonalScoutResult{};

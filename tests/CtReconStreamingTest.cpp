@@ -9525,6 +9525,70 @@ TEST(CtReconStreaming, SessionV1ArchiveIdentitySwapAndBoundaryVZeroRaySliceGate)
             EXPECT_TRUE(itObj.value(QStringLiteral("backendUsed")).toString().isEmpty());
             EXPECT_TRUE(itObj.value(QStringLiteral("coverageSummary")).toString().isEmpty());
         }
+
+        // 3e) Review 6545697511: Shared BatchQueueItem::clearRunOutputs() preserves identity/recipe/outputDir
+        //     while clearing all per-run outputs; AND v1-bound row replaced on disk with plain TIFF + geometry.json
+        //     (non-v1) MUST fail batch execution cleanly with 0 files and 0 slicesWritten!
+        {
+            BatchQueueItem chk = sumLive.items[0];
+            chk.backendUsed = QStringLiteral("LeapCpu");
+            chk.volumeDimsText = QStringLiteral("40x40x6");
+            chk.coverageSummaryText = QStringLiteral("covered");
+            chk.uncoveredSliceCount = 3;
+            chk.axialRayReachMinMm = -2.0;
+            chk.axialRayReachMaxMm = 2.0;
+            chk.clearRunOutputs();
+            EXPECT_EQ(chk.expectedSessionV1RunId, liveId.runId);
+            EXPECT_EQ(chk.expectedSessionV1Sha256, liveId.scanSessionSha256);
+            EXPECT_EQ(chk.outputDir, sumLive.items[0].outputDir);
+            EXPECT_EQ(chk.slicesWritten, 0);
+            EXPECT_EQ(chk.slicesSkipped, 0);
+            EXPECT_EQ(chk.totalSlices, 0);
+            EXPECT_TRUE(chk.backendUsed.isEmpty());
+            EXPECT_TRUE(chk.volumeDimsText.isEmpty());
+            EXPECT_TRUE(chk.coverageSummaryText.isEmpty());
+            EXPECT_EQ(chk.uncoveredSliceCount, 0);
+
+            const QString plainTiffSlot = workRoot.filePath(QStringLiteral("v1_replaced_by_plain_tiff"));
+            QDir().mkpath(QDir(plainTiffSlot).filePath(QStringLiteral("Projections")));
+            const QJsonObject gJson{
+                {QStringLiteral("modality"), QStringLiteral("ConeBeam")},
+                {QStringLiteral("sodMm"), 200.0}, {QStringLiteral("sddMm"), 400.0},
+                {QStringLiteral("pixelWidthMm"), 1.0}, {QStringLiteral("pixelHeightMm"), 1.0},
+                {QStringLiteral("voxelWidthMm"), 0.5}, {QStringLiteral("voxelHeightMm"), 0.5},
+                {QStringLiteral("detCols"), rawW}, {QStringLiteral("detRows"), rawH},
+                {QStringLiteral("totalFrames"), nViews}, {QStringLiteral("startAngleDeg"), 0.0},
+                {QStringLiteral("angularSpanDeg"), 360.0}, {QStringLiteral("rotationDir"), QStringLiteral("CW")},
+                {QStringLiteral("verticalFlip"), false}, {QStringLiteral("uCorPx"), 39.5}, {QStringLiteral("vCenterPx"), 23.5}};
+            {
+                QFile gf(QDir(plainTiffSlot).filePath(QStringLiteral("geometry.json")));
+                ASSERT_TRUE(gf.open(QIODevice::WriteOnly));
+                gf.write(QJsonDocument(gJson).toJson(QJsonDocument::Indented));
+            }
+            const std::size_t frameN = static_cast<std::size_t>(rawH) * rawW;
+            for (int i = 0; i < nViews; ++i) {
+                std::vector<float> scaled(frameN, 0.0f);
+                for (std::size_t k = 0; k < frameN; ++k) {
+                    scaled[k] = static_cast<float>(std::clamp(
+                        i0Val * std::exp(-static_cast<double>(fpCirc.projections[static_cast<std::size_t>(i) * frameN + k])),
+                        1.0, 65535.0));
+                }
+                ASSERT_TRUE(helical::saveSliceTiffUInt16(
+                    QDir(plainTiffSlot).filePath(QStringLiteral("Projections/P_%1.tif").arg(i + 1, 4, 10, QLatin1Char('0'))),
+                    scaled.data(), rawW, rawH, 1.0, 0.0f, 65535.0f));
+            }
+            QTemporaryDir outPlainSwap; ASSERT_TRUE(outPlainSwap.isValid());
+            BatchQueueItem qV1ToPlain = sumLive.items[0];
+            qV1ToPlain.inputDir = plainTiffSlot;
+            qV1ToPlain.outputDir = outPlainSwap.path();
+            const BatchQueueSummary sumV1ToPlain = runReconBatchQueue({qV1ToPlain}, qOpts);
+            EXPECT_EQ(sumV1ToPlain.failedItems, 1);
+            EXPECT_EQ(sumV1ToPlain.completedItems, 0);
+            EXPECT_EQ(sumV1ToPlain.items[0].slicesWritten, 0);
+            EXPECT_EQ(sumV1ToPlain.items[0].totalSlices, 0);
+            EXPECT_TRUE(QDir(outPlainSwap.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+            EXPECT_FALSE(QFileInfo::exists(QDir(outPlainSwap.path()).filePath(QStringLiteral("recon_metadata.json"))));
+        }
     }
 }
 

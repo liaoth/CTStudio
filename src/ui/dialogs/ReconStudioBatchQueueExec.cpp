@@ -65,20 +65,11 @@ void HelicalReconStudioDialog::startBatchQueueExecution(bool retryFailedOnly) {
         (outMode != lastBatchOutMode_) || (opts.unifiedOutputRoot != lastBatchOutRoot_);
     lastBatchOutMode_ = outMode;
     lastBatchOutRoot_ = opts.unifiedOutputRoot;
-    auto resetRunOutputs = [](recon::BatchQueueItem &it) {
-        it.errorText.clear(); it.summaryText.clear(); it.centerSourceText.clear();
-        it.usedFallbackCor = false; it.vCenterSearchCalls = 0; it.corSearchCalls = 0;
-        it.calibratedCorPx = 0.0; it.calibratedVCenterPx = 0.0; it.usedRoi = {};
-        it.slicesWritten = 0; it.slicesSkipped = 0; it.totalSlices = 0;
-        it.elapsedSec = 0.0; it.backendUsed.clear(); it.volumeDimsText.clear();
-        it.axialRayReachMinMm = 0.0; it.axialRayReachMaxMm = 0.0;
-        it.uncoveredSliceCount = 0; it.coverageSummaryText.clear();
-    };
     if (!retryFailedOnly) {
         for (auto &it : batchQueueItems_) {
             if (it.enabled) {
                 it.outputDir.clear();
-                resetRunOutputs(it);
+                it.clearRunOutputs();
                 it.state = recon::BatchQueueItemState::Pending;
             }
         }
@@ -88,7 +79,7 @@ void HelicalReconStudioDialog::startBatchQueueExecution(bool retryFailedOnly) {
             if (it.enabled && (it.state == recon::BatchQueueItemState::Failed ||
                                it.state == recon::BatchQueueItemState::Canceled ||
                                it.state == recon::BatchQueueItemState::Pending)) {
-                resetRunOutputs(it);
+                it.clearRunOutputs();
                 if (outPolicyChanged || it.outputDir.isEmpty() || !QDir(it.outputDir).exists()) {
                     it.outputDir.clear();
                 }

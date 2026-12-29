@@ -77,6 +77,30 @@ struct BatchQueueItem {
     QString backendUsed;
     QString summaryText;
     QString errorText;
+
+    // Reset per-run execution outputs & diagnostics while preserving confirmed archive identity,
+    // operator recipe/overrides, and output policy.
+    void clearRunOutputs() {
+        errorText.clear();
+        summaryText.clear();
+        centerSourceText.clear();
+        usedFallbackCor = false;
+        vCenterSearchCalls = 0;
+        corSearchCalls = 0;
+        calibratedCorPx = 0.0;
+        calibratedVCenterPx = 0.0;
+        usedRoi = {};
+        slicesWritten = 0;
+        slicesSkipped = 0;
+        totalSlices = 0;
+        elapsedSec = 0.0;
+        backendUsed.clear();
+        volumeDimsText.clear();
+        axialRayReachMinMm = 0.0;
+        axialRayReachMaxMm = 0.0;
+        uncoveredSliceCount = 0;
+        coverageSummaryText.clear();
+    }
 };
 
 struct BatchQueueOptions {

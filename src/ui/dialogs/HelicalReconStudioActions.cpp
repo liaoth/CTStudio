@@ -179,13 +179,16 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
                                (reuseEdited || (!info.hasMetadataFile && editedGeom.forceRawBinary));
         recon::ReconGeometry geom;
         if (hasBatchTarget && info.valid) {
-            if (info.isSessionV1Archive) {
-                if (targetBatchId.hasExpectation() &&
-                    !recon::verifyScannedDatasetV1Identity(info, targetBatchId, &batchTargetMismatchReason)) {
-                    batchTargetIdMismatch = true;
-                    useEditedParams = false;
-                    geom = info.detectedGeometry;
-                } else if (targetBatchUseCustom) {
+            // Check any expected v1 identity BEFORE branching on target format so replacing a
+            // v1-bound row with plain TIFF / RAW / other non-v1 data is rejected identically
+            // to swapping v1 A -> v1 B and never leaks stale TX / manual center / ROI!
+            if (targetBatchId.hasExpectation() &&
+                !recon::verifyScannedDatasetV1Identity(info, targetBatchId, &batchTargetMismatchReason)) {
+                batchTargetIdMismatch = true;
+                useEditedParams = false;
+                geom = info.detectedGeometry;
+            } else if (info.isSessionV1Archive) {
+                if (targetBatchUseCustom) {
                     recon::applySharedTemplatePreservingScanHardware(targetBatchGeom, info, &geom, true);
                     useEditedParams = false;
                 } else {
@@ -355,9 +358,11 @@ void HelicalReconStudioDialog::onRunAutoCor() {
         double finalVCenterPx = geom.vCenterPx;
         double appliedDeltaZMm = 0.0;
         bool dfUpdated = false;
+        bool identityMismatch = false;
         QString dfErr;
         if (info.isSessionV1Archive &&
             !recon::verifySessionV1IdentityOnDisk(info.sessionV1RootDir, {info.sessionV1RunId, info.sessionV1Sha256}, &dfErr)) {
+            identityMismatch = true;
             res.errorText = dfErr;
         } else if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
             res.errorText = dfErr;
@@ -395,7 +400,7 @@ void HelicalReconStudioDialog::onRunAutoCor() {
             }
         }
         postToStudioUi(alive, self, [res = std::move(res), vRes = std::move(vRes), updatedScouts = std::move(updatedScouts),
-                                     finalVCenterPx, appliedDeltaZMm, corZ = opts.zMm,
+                                     finalVCenterPx, appliedDeltaZMm, corZ = opts.zMm, identityMismatch,
                                      dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
                 if (dfUpdated) {
                     dlg->darkFlatCache_ = std::move(dfCache);
@@ -442,9 +447,10 @@ void HelicalReconStudioDialog::onRunAutoCor() {
                         ct::i18n::tr("COR calibrated: %1 · Click tiles below to zoom-compare edges").arg(fullSummary));
                     dlg->setBusyState(false, ct::i18n::tr("COR Ready"));
                 } else {
+                    if (identityMismatch) dlg->clearLoadedDatasetState(res.errorText);
                     dlg->corResultLabel_->setText(res.errorText);
                     dlg->telemetryLabel_->setText(res.errorText);
-                    dlg->setBusyState(false, ct::i18n::tr("COR Failed"));
+                    dlg->setBusyState(false, identityMismatch ? ct::i18n::tr("Reload Required") : ct::i18n::tr("COR Failed"));
                 }
         });
     });
@@ -493,9 +499,11 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
         };
         recon::ReconSliceResult res;
         bool dfUpdated = false;
+        bool identityMismatch = false;
         QString dfErr;
         if (info.isSessionV1Archive &&
             !recon::verifySessionV1IdentityOnDisk(info.sessionV1RootDir, {info.sessionV1RunId, info.sessionV1Sha256}, &dfErr)) {
+            identityMismatch = true;
             res.errorText = dfErr;
         } else if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
             res.errorText = dfErr;
@@ -504,7 +512,7 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
             res = be->reconstructSingleSlice(info, geom, roi, dfCache.darkPixels, dfCache.airPixels,
                                              zMm, profile, cancel.get(), cb);
         }
-        postToStudioUi(alive, self, [res = std::move(res), vox = geom.voxelWidthMm, dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
+        postToStudioUi(alive, self, [res = std::move(res), vox = geom.voxelWidthMm, identityMismatch, dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
                 if (dfUpdated) {
                     dlg->darkFlatCache_ = std::move(dfCache);
                     dlg->airSummaryLabel_->setText(dlg->darkFlatCache_.summary);
@@ -544,8 +552,9 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
                     dlg->telemetryLabel_->setText(dlg->sliceInfoLabel_->text());
                     dlg->setBusyState(false, ct::i18n::tr("Preview Ready"));
                 } else {
+                    if (identityMismatch) dlg->clearLoadedDatasetState(res.errorText);
                     dlg->telemetryLabel_->setText(res.errorText);
-                    dlg->setBusyState(false, ct::i18n::tr("Preview Failed"));
+                    dlg->setBusyState(false, identityMismatch ? ct::i18n::tr("Reload Required") : ct::i18n::tr("Preview Failed"));
                 }
         });
     });

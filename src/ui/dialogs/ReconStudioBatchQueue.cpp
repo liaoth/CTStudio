@@ -628,16 +628,24 @@ void HelicalReconStudioDialog::onBatchSaveConfigToRow() {
             g.txOffset = recon::TxOffsetConfig{};
         }
     }
-    // Bind confirmed v1 archive identity to the queue row: when saving the row actively loaded in
-    // Studio, bind the loaded scanInfo_ identity; otherwise preserve any previously confirmed identity
-    // (initializing from probe only if the row had no identity yet).
+    // Bind confirmed archive identity to the queue row: when saving the row actively loaded in
+    // Studio, adopt the loaded scanInfo_ identity (clearing stale v1 binding if the operator
+    // explicitly reloaded this row as a non-v1 dataset such as plain TIFF and re-confirmed it);
+    // otherwise preserve any previously confirmed identity (initializing from probe only if unset).
     const bool matchesLoadedStudioRow =
-        scanInfo_.valid && scanInfo_.isSessionV1Archive && isLoadedInputMatchingCurrentDir() &&
+        scanInfo_.valid && isLoadedInputMatchingCurrentDir() &&
         (QDir::cleanPath(it.inputDir) == QDir::cleanPath(scanInputRootDir_) ||
-         QDir::cleanPath(it.inputDir) == QDir::cleanPath(scanInfo_.sessionV1RootDir));
+         QDir::cleanPath(it.inputDir) == QDir::cleanPath(scanInfo_.directory) ||
+         (scanInfo_.isSessionV1Archive && !scanInfo_.sessionV1RootDir.isEmpty() &&
+          QDir::cleanPath(it.inputDir) == QDir::cleanPath(scanInfo_.sessionV1RootDir)));
     if (matchesLoadedStudioRow) {
-        it.expectedSessionV1RunId = scanInfo_.sessionV1RunId;
-        it.expectedSessionV1Sha256 = scanInfo_.sessionV1Sha256;
+        if (scanInfo_.isSessionV1Archive) {
+            it.expectedSessionV1RunId = scanInfo_.sessionV1RunId;
+            it.expectedSessionV1Sha256 = scanInfo_.sessionV1Sha256;
+        } else {
+            it.expectedSessionV1RunId.clear();
+            it.expectedSessionV1Sha256.clear();
+        }
     } else if (it.expectedSessionV1RunId.isEmpty() && it.expectedSessionV1Sha256.isEmpty() &&
                probe.valid && probe.isSessionV1Archive) {
         it.expectedSessionV1RunId = probe.sessionV1RunId;
