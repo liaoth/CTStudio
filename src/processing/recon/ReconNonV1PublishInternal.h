@@ -103,6 +103,7 @@ struct EvictEntry {
 struct StagedMetadataAnchor {
     bool valid = false;
     helical::CommittedSliceRecord initialMetaRecord;
+    QString sourceDirectory;
     QString jobSignature;
     QString projectionContentDigest;
 };
@@ -205,10 +206,12 @@ bool validateStagedOutputsBeforePublish(const QString &stageDir,
                                         std::vector<int> *outRequiredIndices,
                                         bool *outCanceled,
                                         QString *outError,
-                                        StagedMetadataAnchor *outMetaAnchor = nullptr);
+                                        StagedMetadataAnchor *outMetaAnchor = nullptr,
+                                        const helical::ReconBatchExecutionProof *backendProof = nullptr);
 
 // Unified pre-commit target verification & commit/eviction planner shared across overwrite, fresh,
-// and resume: verifies canonical slice naming/tails, checks startup snapshot targets, and binds
+// and resume: verifies canonical slice naming/tails, checks startup snapshot targets, enforces that
+// IntactAtStart slices cannot be replaced unless actually recomputed in backendProof, and binds
 // expected backup records and incoming records onto CommitEntry.
 bool buildPublishPlanBeforeCommit(const QString &officialOutDir,
                                   const QString &stageDir,
@@ -221,7 +224,8 @@ bool buildPublishPlanBeforeCommit(const QString &officialOutDir,
                                   const std::vector<int> &requiredIndices,
                                   std::vector<CommitEntry> *outCommitList,
                                   std::vector<EvictEntry> *outStaleEvictions,
-                                  QString *outError);
+                                  QString *outError,
+                                  const helical::ReconBatchExecutionProof *backendProof = nullptr);
 
 // Single-pass final directory verification BEFORE deleting _prev_backup/: enforces canonical
 // filenames & exact allowedIndices set, and verifies every slice (moved-in and resume-skipped)

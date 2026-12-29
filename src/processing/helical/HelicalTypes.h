@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <vector>
 
 namespace ct::helical {
@@ -402,6 +403,30 @@ struct ReconProgress {
     QString stageText;
 };
 
+struct BatchCommittedSliceDigest {
+    qint64 byteSize = -1;
+    QString sha256;
+};
+
+// Authoritative in-memory proof populated by the reconstruction backend (LeapReconBatch /
+// HelicalEngine) during execution. Prevents replacing staged files during progress callbacks
+// from hijacking the validation baseline.
+struct ReconBatchExecutionProof {
+    bool valid = false;
+    QString sourceDirectory;
+    QString jobSignature;
+    QString projectionContentDigest;
+    QString runGeneration;
+    int autoWindowVerificationVersion = 0;
+    int sliceWidth = 0;
+    int sliceHeight = 0;
+    int totalSlices = 0;
+    int bitDepth = 16;
+    std::map<int, BatchCommittedSliceDigest> committedSlices;
+    std::vector<int> skippedSliceIndices;
+    std::vector<int> recomputedSliceIndices;
+};
+
 struct ReconBatchResult {
     bool ok = false;
     bool canceled = false;
@@ -415,6 +440,7 @@ struct ReconBatchResult {
     QString metadataJsonPath;
     QString backendUsed;
     QString errorText;
+    ReconBatchExecutionProof executionProof;
 };
 
 using ProgressCallback = std::function<void(const ReconProgress &)>;

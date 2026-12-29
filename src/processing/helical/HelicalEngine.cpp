@@ -381,6 +381,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     const bool trackMeta = exportOpts.writeMetadataJson || exportOpts.skipExistingSlabs;
     QJsonObject baseMetaRoot;
     std::mutex metaMu;
+    std::vector<int> skippedIdx, recomputedIdx;
     if (trackMeta) {
         res.metadataJsonPath = QDir(exportOpts.outputDir).filePath(QStringLiteral("recon_metadata.json"));
         baseMetaRoot = buildReconMetadataJsonObject(info, params, roi, airField, exportOpts, sched, fMin, fMax,
@@ -475,6 +476,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
             if (exportOpts.skipExistingSlabs && hasMatchingResumeMeta &&
                 verifyCommittedSlabOnDisk(initialLedger, exportOpts.outputDir, exportOpts.filePrefix,
                                           zIdx0, curNz, nx, ny, exportOpts.bitDepth)) {
+                { std::lock_guard<std::mutex> lk(metaMu); for (int k = 0; k < curNz; ++k) skippedIdx.push_back(zIdx0 + k); }
                 skippedSlices.fetch_add(curNz);
                 const int doneS = completedSlabs.fetch_add(1) + 1;
                 if (progressCb) {
@@ -658,7 +660,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
             const int slabHitPct = static_cast<int>(100.0 * static_cast<double>(slabCacheHits) / static_cast<double>(slabTotalFetches));
             auto runSlabWrite = [&failed, &u16WriteBufs, &f32WriteBufs, &params, &slicePathFor, &setError,
                                  &writtenSlices, &skippedSlices, &completedSlabs, &progressCb, &totalTimer,
-                                 &metaMu, &ledger, &baseMetaRoot, &res, &exportOpts, trackMeta,
+                                 &metaMu, &ledger, &recomputedIdx, &baseMetaRoot, &res, &exportOpts, trackMeta,
                                  writersPerWorker, isU16Out, sliceStride, nx, ny, numSlabs, totalSlices,
                                  writeBufIdx, zIdx0, curNz, nViews, slabMsPerView, slabHitPct]() {
                 std::atomic<int> nextWrite{0};
@@ -697,10 +699,8 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
                     QString cErr;
                     if (!computeAndCommitSlabSlices(res.metadataJsonPath, baseMetaRoot, &ledger,
                                                     exportOpts.outputDir, exportOpts.filePrefix,
-                                                    zIdx0, curNz, &cErr)) {
-                        setError(cErr);
-                        return;
-                    }
+                                                    zIdx0, curNz, &cErr)) { setError(cErr); return; }
+                    for (int k = 0; k < curNz; ++k) recomputedIdx.push_back(zIdx0 + k);
                 }
                 writtenSlices.fetch_add(curNz);
                 const int doneS = completedSlabs.fetch_add(1) + 1;
@@ -745,6 +745,10 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     res.canceled = (cancelFlag && cancelFlag->load());
     res.errorText = firstError;
     res.ok = !failed.load() && !res.canceled;
+    if (trackMeta && (res.ok || res.canceled)) {
+        populateExecutionProofFromLedger(&res.executionProof, info.directory, verifiedJobSig, verifiedContentDigest,
+                                         nx, ny, totalSlices, exportOpts.bitDepth, ledger, skippedIdx, recomputedIdx);
+    }
 
     {
         auto &snap = lastRunSnapshot();

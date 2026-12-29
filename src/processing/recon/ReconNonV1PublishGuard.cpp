@@ -123,6 +123,16 @@ bool verifyMetadataMatchesFinalSpec(const QString &metaPath,
         return false;
     }
     if (spec.metaAnchor.valid) {
+        const QString srcDir = obj.contains(QStringLiteral("sourceDirectory"))
+                                   ? QDir::cleanPath(obj.value(QStringLiteral("sourceDirectory")).toString())
+                                   : (obj.contains(QStringLiteral("inputDir"))
+                                          ? QDir::cleanPath(obj.value(QStringLiteral("inputDir")).toString())
+                                          : QString());
+        if (!spec.metaAnchor.sourceDirectory.isEmpty() && !srcDir.isEmpty() &&
+            srcDir != QDir::cleanPath(spec.metaAnchor.sourceDirectory)) {
+            if (outError) *outError = QStringLiteral("Metadata sourceDirectory mismatch (foreign job metadata rejected)");
+            return false;
+        }
         const QString jobSig = obj.value(QStringLiteral("jobSignature")).toString().trimmed().toLower();
         const QString projDig = obj.value(QStringLiteral("projectionContentDigest")).toString().trimmed().toLower();
         if (!spec.metaAnchor.jobSignature.isEmpty() && jobSig != spec.metaAnchor.jobSignature) {
@@ -579,7 +589,7 @@ ReconBatchResult reconstructNonV1VolumeWithIdentityGuard(
     if (!detail::validateStagedOutputsBeforePublish(stageDir, exportOpts.filePrefix, res.ok,
                                                     expectedNx, expectedNy, expectedNz, exportOpts.bitDepth,
                                                     cancelFlag, &stagedLedger, &requiredIndices,
-                                                    &valCanceled, &valErr, &metaAnchor)) {
+                                                    &valCanceled, &valErr, &metaAnchor, &res.executionProof)) {
         QString cleanupErr;
         if (!QDir(stageDir).removeRecursively() && QDir(stageDir).exists()) {
             cleanupErr = QStringLiteral(" | Residual staging directory: %1").arg(stageDir);
@@ -609,7 +619,7 @@ ReconBatchResult reconstructNonV1VolumeWithIdentityGuard(
     if (!detail::buildPublishPlanBeforeCommit(officialOutDir, stageDir, exportOpts.filePrefix, expectedNz,
                                               exportOpts.skipExistingSlabs, publishMetadata, snapshot,
                                               stagedLedger, requiredIndices,
-                                              &commitList, &staleEvictions, &planErr)) {
+                                              &commitList, &staleEvictions, &planErr, &res.executionProof)) {
         QString cleanupErr;
         if (!QDir(stageDir).removeRecursively() && QDir(stageDir).exists()) {
             cleanupErr = QStringLiteral(" | Residual staging directory: %1").arg(stageDir);

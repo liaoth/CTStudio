@@ -444,6 +444,14 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
     const double voxWCopy = geom.voxelWidthMm;
     const int writerThreadsCopy = std::max(1, sched.tiffWriterThreads);
 
+    std::vector<int> skippedIndices;
+    std::vector<int> recomputedIndices;
+    auto populateProof = [&]() {
+        if (!trackMetadata) return;
+        helical::populateExecutionProofFromLedger(&out.executionProof, info.directory, verifiedJobSig,
+                                                  verifiedContentDigest, nx, ny, totalNz, bitDepthCopy,
+                                                  ledger, skippedIndices, recomputedIndices);
+    };
     struct SlabWriteResult {
         QString error;
         int slabNz = 0;
@@ -459,6 +467,7 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
             !helical::commitSlabSlicesToMetadataFile(metaPath, baseMetaRoot, &ledger, wRes.committed, &out.errorText)) {
             return false;
         }
+        for (const auto &kv : wRes.committed) recomputedIndices.push_back(kv.first);
         out.slicesWritten += wRes.slabNz;
         return true;
     };
@@ -471,6 +480,7 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
         for (int slabIdx = 0; slabIdx < totalSlabs; ++slabIdx) {
             if (cancelFlag && cancelFlag->load()) {
                 flushPendingWrite();
+                populateProof();
                 out.canceled = true;
                 out.errorText = QStringLiteral("Canceled");
                 return out;
@@ -492,6 +502,7 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                 exportOpts.skipExistingSlabs && hasMatchingMeta &&
                 helical::verifyCommittedSlabOnDisk(ledger, outDirCopy, prefixCopy, zStart, slabNz, nx, ny, bitDepthCopy);
             if (allPresent) {
+                for (int k = 0; k < slabNz; ++k) skippedIndices.push_back(zStart + k);
                 out.slicesSkipped += slabNz;
                 if (progressCb) {
                     ReconProgress pr;
@@ -678,6 +689,7 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
             out.totalSlices = 0;
             return out;
         }
+        populateProof();
         out.ok = true;
         out.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     } catch (const std::bad_alloc &) {

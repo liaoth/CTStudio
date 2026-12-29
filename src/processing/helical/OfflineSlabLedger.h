@@ -109,6 +109,20 @@ bool invalidateStaleMetadataForOverwrite(const QString &outputDir, QString *erro
 // Compares a saved U16 mapping window against a freshly verified auto-estimated window.
 bool windowsMatchWithinTolerance(float savedMin, float savedMax, float estMin, float estMax);
 
+// Populates an authoritative in-memory execution proof from the backend's live ledger and
+// skipped/recomputed slice index sets so staging verification never trusts disk-only JSON.
+void populateExecutionProofFromLedger(ReconBatchExecutionProof *outProof,
+                                      const QString &sourceDir,
+                                      const QString &jobSig,
+                                      const QString &contentDigest,
+                                      int nx,
+                                      int ny,
+                                      int totalSlices,
+                                      OutputBitDepth bitDepth,
+                                      const OfflineSlabLedger &ledger,
+                                      const std::vector<int> &skippedIndices,
+                                      const std::vector<int> &recomputedIndices);
+
 // Formats a consistent user-facing rejection message when a legacy auto-window directory mismatches.
 QString formatLegacyAutoWindowMismatchError(float savedMin, float savedMax, float estMin, float estMax);
 

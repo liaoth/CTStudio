@@ -329,6 +329,36 @@ bool windowsMatchWithinTolerance(float savedMin, float savedMax, float estMin, f
     return std::abs(savedMin - estMin) <= tol && std::abs(savedMax - estMax) <= tol;
 }
 
+void populateExecutionProofFromLedger(ReconBatchExecutionProof *outProof,
+                                      const QString &sourceDir,
+                                      const QString &jobSig,
+                                      const QString &contentDigest,
+                                      int nx,
+                                      int ny,
+                                      int totalSlices,
+                                      OutputBitDepth bitDepth,
+                                      const OfflineSlabLedger &ledger,
+                                      const std::vector<int> &skippedIndices,
+                                      const std::vector<int> &recomputedIndices) {
+    if (!outProof) return;
+    *outProof = {};
+    outProof->valid = true;
+    outProof->sourceDirectory = QDir::cleanPath(sourceDir);
+    outProof->jobSignature = jobSig.trimmed().toLower();
+    outProof->projectionContentDigest = contentDigest.trimmed().toLower();
+    outProof->runGeneration = ledger.runGeneration;
+    outProof->autoWindowVerificationVersion = ledger.autoWindowVerificationVersion;
+    outProof->sliceWidth = nx;
+    outProof->sliceHeight = ny;
+    outProof->totalSlices = totalSlices;
+    outProof->bitDepth = (bitDepth == OutputBitDepth::UInt16) ? 16 : 32;
+    for (const auto &[k, rec] : ledger.committedSlices) {
+        outProof->committedSlices[k] = BatchCommittedSliceDigest{rec.byteSize, rec.sha256};
+    }
+    outProof->skippedSliceIndices = skippedIndices;
+    outProof->recomputedSliceIndices = recomputedIndices;
+}
+
 QString formatLegacyAutoWindowMismatchError(float savedMin, float savedMax, float estMin, float estMax) {
     return QStringLiteral(
                "Resume rejected: legacy auto-window mapping [%1, %2] does not match verified input [%3, %4] "

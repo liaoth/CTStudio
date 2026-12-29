@@ -11407,4 +11407,108 @@ TEST(CtReconStreaming, NonV1NonCanonicalZeroPaddedSliceNamesRejectedAndUnregiste
     }
 }
 
+TEST(CtReconStreaming, NonV1ResumeFullSkipStageSwapAndSamePixelForeignMetadataBlocked) {
+    // Review 6551909629 Blocker:
+    //   Swapping stageDir files BEFORE validateStagedOutputsBeforePublish (inside the final skipped-slab
+    //   progress callback completedSlabs == 3) MUST be caught against the backend's authoritative in-memory
+    //   executionProof so A is NEVER overwritten with B and A's next resume still skips all 6 slices cleanly:
+    //     (1) Full swap: B exported with shifted X ROI [-17, 23] mm; during A's full-skip resume (completedSlabs=3),
+    //         replace ALL 6 TIFFs + recon_metadata.json inside A's stageDir with B's valid files -> MUST fail,
+    //         A's 6 TIFFs + JSON byte-for-byte intact, next A resume completes with written=0, skipped=6!
+    //     (2) Same-ROI / identical-pixel foreign JSON swap: B exported from a distinct source directory containing
+    //         identical projections & same [-20, 20] mm ROI; during A's full-skip resume (completedSlabs=3),
+    //         replace ONLY stageDir/recon_metadata.json with B's JSON -> MUST fail, A's sourceDirectory /
+    //         jobSignature / runGeneration byte-for-byte intact, next A resume completes with written=0, skipped=6!
+    //     (3) Control: genuinely corrupting slice_00000.tiff before resume still repairs cleanly (written=2, skipped=4).
+    PlainPublishTestFixture fx;
+    ASSERT_TRUE(fx.init());
+    const ReconRoiBox roiBShift{-17.0, 23.0, -20.0, 20.0, -3.0, 3.0}; // 40x40x6 shifted X
+    const auto optsRes = PlainPublishTestFixture::makeOpts(/*skipExisting=*/true, /*writeMeta=*/true, 2);
+    const auto optsOv = PlainPublishTestFixture::makeOpts(/*skipExisting=*/false, /*writeMeta=*/true, 2);
+
+    // Prepare donor B1 (shifted ROI) and donor B2 (identical projections in distinct source dir fx.scanDirSib, same ROI)
+    QTemporaryDir donorB1Out, donorB2Out;
+    ASSERT_TRUE(donorB1Out.isValid() && donorB2Out.isValid());
+    ASSERT_EQ(runReconBatchQueue({fx.makeItem(fx.scanDirA, donorB1Out.path(), roiBShift)}, optsOv).completedItems, 1);
+    ASSERT_EQ(runReconBatchQueue({fx.makeItem(fx.scanDirSib, donorB2Out.path(), fx.roi6)}, optsOv).completedItems, 1);
+
+    for (int mode = 0; mode < 2; ++mode) {
+        QTemporaryDir outA, outSib;
+        ASSERT_TRUE(outA.isValid() && outSib.isValid());
+        const auto itemA = fx.makeItem(fx.scanDirA, outA.path(), fx.roi6);
+        const auto itemSib = fx.makeItem(fx.scanDirSib, outSib.path(), fx.roi6);
+
+        // Produce complete 6-slice A volume
+        ASSERT_EQ(runReconBatchQueue({itemA}, optsRes).completedItems, 1);
+        std::vector<QByteArray> origA(6);
+        for (int k = 0; k < 6; ++k) {
+            origA[static_cast<std::size_t>(k)] = PlainPublishTestFixture::readFileBytes(
+                QDir(outA.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0'))));
+            ASSERT_FALSE(origA[static_cast<std::size_t>(k)].isEmpty());
+        }
+        const QString metaAPath = QDir(outA.path()).filePath(QStringLiteral("recon_metadata.json"));
+        const QByteArray origMetaA = PlainPublishTestFixture::readFileBytes(metaAPath);
+        ASSERT_FALSE(origMetaA.isEmpty());
+
+        bool swapped = false;
+        auto progCb = [&](const BatchQueueProgress &bp) {
+            if (!swapped && bp.currentIndex == 0 &&
+                bp.itemState == BatchQueueItemState::Reconstructing &&
+                bp.itemProgress.completedSlabs >= 3) {
+                const QString stDir = PlainPublishTestFixture::findSingleStageDir(outA.path());
+                ASSERT_FALSE(stDir.isEmpty());
+                const QString donorDir = (mode == 0) ? donorB1Out.path() : donorB2Out.path();
+                if (mode == 0) {
+                    for (int k = 0; k < 6; ++k) {
+                        const QString name = QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0'));
+                        writeBytesChecked(QDir(stDir).filePath(name),
+                                          PlainPublishTestFixture::readFileBytes(QDir(donorDir).filePath(name)));
+                    }
+                }
+                writeBytesChecked(
+                    QDir(stDir).filePath(QStringLiteral("recon_metadata.json")),
+                    PlainPublishTestFixture::readFileBytes(QDir(donorDir).filePath(QStringLiteral("recon_metadata.json"))));
+                swapped = true;
+            }
+        };
+
+        const BatchQueueSummary sum = runReconBatchQueue({itemA, itemSib}, optsRes, nullptr, nullptr, progCb, nullptr);
+        EXPECT_TRUE(swapped) << "mode=" << mode;
+        EXPECT_EQ(sum.failedItems, 1) << "mode=" << mode;
+        EXPECT_EQ(sum.completedItems, 1) << "mode=" << mode;
+        EXPECT_EQ(sum.items[0].state, BatchQueueItemState::Failed) << "mode=" << mode;
+        EXPECT_EQ(sum.items[1].state, BatchQueueItemState::Completed) << "mode=" << mode;
+        EXPECT_EQ(sum.items[1].slicesWritten, 6) << "mode=" << mode;
+        EXPECT_TRUE(QDir(outA.path()).entryList({QStringLiteral(".ctstudio_stage_*")}, QDir::Dirs | QDir::Hidden).isEmpty());
+        for (int k = 0; k < 6; ++k) {
+            EXPECT_EQ(PlainPublishTestFixture::readFileBytes(
+                          QDir(outA.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))),
+                      origA[static_cast<std::size_t>(k)])
+                << "mode=" << mode << " k=" << k;
+        }
+        EXPECT_EQ(PlainPublishTestFixture::readFileBytes(metaAPath), origMetaA) << "mode=" << mode;
+
+        // Follow-up clean resume with A's original params MUST still skip all 6 cleanly!
+        const BatchQueueSummary retrySum = runReconBatchQueue({itemA}, optsRes);
+        EXPECT_EQ(retrySum.completedItems, 1) << "mode=" << mode << " err=" << retrySum.items[0].errorText.toStdString();
+        EXPECT_EQ(retrySum.items[0].slicesWritten, 0) << "mode=" << mode;
+        EXPECT_EQ(retrySum.items[0].slicesSkipped, 6) << "mode=" << mode;
+
+        // Control on mode==0: genuine pre-start damage to slice_00000.tiff MUST still repair cleanly (written=2, skipped=4)!
+        if (mode == 0) {
+            const QString s0Path = QDir(outA.path()).filePath(QStringLiteral("slice_00000.tiff"));
+            QByteArray bad = origA[0];
+            bad[bad.size() - 1] = static_cast<char>(bad[bad.size() - 1] ^ 0xA5);
+            bad.chop(12);
+            writeBytesChecked(s0Path, bad);
+
+            const BatchQueueSummary repairSum = runReconBatchQueue({itemA}, optsRes);
+            EXPECT_EQ(repairSum.completedItems, 1) << repairSum.items[0].errorText.toStdString();
+            EXPECT_EQ(repairSum.items[0].slicesWritten, 2);
+            EXPECT_EQ(repairSum.items[0].slicesSkipped, 4);
+            EXPECT_EQ(PlainPublishTestFixture::readFileBytes(s0Path), origA[0]);
+        }
+    }
+}
+
 } // namespace ct::recon

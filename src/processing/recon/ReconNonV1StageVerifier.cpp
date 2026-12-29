@@ -223,7 +223,8 @@ bool validateStagedOutputsBeforePublish(const QString &stageDir,
                                         std::vector<int> *outRequiredIndices,
                                         bool *outCanceled,
                                         QString *outError,
-                                        StagedMetadataAnchor *outMetaAnchor) {
+                                        StagedMetadataAnchor *outMetaAnchor,
+                                        const helical::ReconBatchExecutionProof *backendProof) {
     if (outCanceled) *outCanceled = false;
     if (outStagedLedger) *outStagedLedger = {};
     if (outRequiredIndices) outRequiredIndices->clear();
@@ -253,14 +254,96 @@ bool validateStagedOutputsBeforePublish(const QString &stageDir,
         }
         return false;
     }
+
+    const QString metaSrcDir = metaObj.contains(QStringLiteral("sourceDirectory"))
+                                   ? QDir::cleanPath(metaObj.value(QStringLiteral("sourceDirectory")).toString())
+                                   : (metaObj.contains(QStringLiteral("inputDir"))
+                                          ? QDir::cleanPath(metaObj.value(QStringLiteral("inputDir")).toString())
+                                          : QString());
+    const QString metaJobSig = metaObj.value(QStringLiteral("jobSignature")).toString().trimmed().toLower();
+    const QString metaProjDig =
+        metaObj.value(QStringLiteral("projectionContentDigest")).toString().trimmed().toLower();
+
+    // Cross-check staged JSON against the backend's authoritative in-memory executionProof so
+    // replacing stageDir files (even an entire valid foreign volume + JSON) during progress callbacks
+    // can NEVER hijack the validation baseline!
+    if (backendProof != nullptr) {
+        if (!backendProof->valid) {
+            if (outError) *outError = QStringLiteral("Backend did not produce a valid in-memory execution proof");
+            return false;
+        }
+        if (backendProof->sliceWidth != expectedNx || backendProof->sliceHeight != expectedNy ||
+            backendProof->totalSlices != expectedNz || backendProof->bitDepth != expectedBits) {
+            if (outError) *outError = QStringLiteral("Backend execution proof dimensions/bitDepth mismatch");
+            return false;
+        }
+        if (!backendProof->sourceDirectory.isEmpty() && !metaSrcDir.isEmpty() &&
+            metaSrcDir != QDir::cleanPath(backendProof->sourceDirectory)) {
+            if (outError) {
+                *outError = QStringLiteral("Staged metadata sourceDirectory (%1) does not match executed job (%2)")
+                                .arg(metaSrcDir, backendProof->sourceDirectory);
+            }
+            return false;
+        }
+        if (!backendProof->jobSignature.isEmpty() && metaJobSig != backendProof->jobSignature) {
+            if (outError) {
+                *outError = QStringLiteral("Staged metadata jobSignature does not match in-memory executed job");
+            }
+            return false;
+        }
+        if (!backendProof->projectionContentDigest.isEmpty() && metaProjDig != backendProof->projectionContentDigest) {
+            if (outError) {
+                *outError = QStringLiteral("Staged metadata projectionContentDigest does not match executed job");
+            }
+            return false;
+        }
+        if (outStagedLedger->runGeneration != backendProof->runGeneration ||
+            outStagedLedger->autoWindowVerificationVersion != backendProof->autoWindowVerificationVersion) {
+            if (outError) {
+                *outError = QStringLiteral("Staged metadata runGeneration does not match in-memory executed job");
+            }
+            return false;
+        }
+        if (outStagedLedger->committedSlices.size() != backendProof->committedSlices.size()) {
+            if (outError) {
+                *outError = QStringLiteral("Staged ledger committed slice count (%1) differs from executed job (%2)")
+                                .arg(outStagedLedger->committedSlices.size())
+                                .arg(backendProof->committedSlices.size());
+            }
+            return false;
+        }
+        for (const auto &[k, pRec] : backendProof->committedSlices) {
+            const auto it = outStagedLedger->committedSlices.find(k);
+            if (it == outStagedLedger->committedSlices.end() ||
+                it->second.byteSize != pRec.byteSize ||
+                it->second.sha256.compare(pRec.sha256, Qt::CaseInsensitive) != 0) {
+                if (outError) {
+                    *outError = QStringLiteral(
+                                    "Staged ledger slice record #%1 does not match in-memory backend proof")
+                                    .arg(k);
+                }
+                return false;
+            }
+        }
+    }
+
     if (outMetaAnchor) {
         helical::CommittedSliceRecord metaRec;
         if (!helical::computeSliceFileRecord(stageMeta, &metaRec, outError)) return false;
         outMetaAnchor->valid = true;
         outMetaAnchor->initialMetaRecord = std::move(metaRec);
-        outMetaAnchor->jobSignature = metaObj.value(QStringLiteral("jobSignature")).toString().trimmed().toLower();
+        outMetaAnchor->sourceDirectory =
+            (backendProof && backendProof->valid && !backendProof->sourceDirectory.isEmpty())
+                ? QDir::cleanPath(backendProof->sourceDirectory)
+                : metaSrcDir;
+        outMetaAnchor->jobSignature =
+            (backendProof && backendProof->valid && !backendProof->jobSignature.isEmpty())
+                ? backendProof->jobSignature
+                : metaJobSig;
         outMetaAnchor->projectionContentDigest =
-            metaObj.value(QStringLiteral("projectionContentDigest")).toString().trimmed().toLower();
+            (backendProof && backendProof->valid && !backendProof->projectionContentDigest.isEmpty())
+                ? backendProof->projectionContentDigest
+                : metaProjDig;
     }
 
     std::vector<int> required;
@@ -330,7 +413,8 @@ bool buildPublishPlanBeforeCommit(const QString &officialOutDir,
                                   const std::vector<int> &requiredIndices,
                                   std::vector<CommitEntry> *outCommitList,
                                   std::vector<EvictEntry> *outStaleEvictions,
-                                  QString *outError) {
+                                  QString *outError,
+                                  const helical::ReconBatchExecutionProof *backendProof) {
     if (!outCommitList || !outStaleEvictions) return false;
     outCommitList->clear();
     outStaleEvictions->clear();
@@ -380,6 +464,22 @@ bool buildPublishPlanBeforeCommit(const QString &officialOutDir,
         }
     }
 
+    const bool hasProof = (backendProof != nullptr && backendProof->valid);
+    std::set<int> recomputedSet;
+    if (hasProof) {
+        recomputedSet.insert(backendProof->recomputedSliceIndices.begin(),
+                             backendProof->recomputedSliceIndices.end());
+    }
+    if (snapshot.active && snapshot.priorLedgerValid && hasProof && recomputedSet.empty() &&
+        stagedLedger.runGeneration != snapshot.priorLedger.runGeneration) {
+        if (outError) {
+            *outError = QStringLiteral(
+                            "Resume conflict: full-skip run reported a different runGeneration than prior ledger; "
+                            "refusing to publish");
+        }
+        return false;
+    }
+
     outCommitList->reserve(requiredIndices.size() + 1u);
     for (const int k : requiredIndices) {
         const auto stagedIt = stagedLedger.committedSlices.find(k);
@@ -412,6 +512,17 @@ bool buildPublishPlanBeforeCommit(const QString &officialOutDir,
             if (snap.state == ResumeTargetState::IntactAtStart) {
                 if (recordsEqual(snap.expectedRecord, stagedIt->second)) {
                     continue; // Already verified intact & unchanged in officialOutDir.
+                }
+                // NEVER overwrite an intact slice unless the backend proved in memory that THIS run
+                // actually recomputed it (e.g. same-slab neighbor repair)! Full-skip runs forbid any replacement.
+                if (hasProof && recomputedSet.find(k) == recomputedSet.end()) {
+                    if (outError) {
+                        *outError = QStringLiteral(
+                                        "Resume conflict: intact slice %1 differs from staged ledger despite not "
+                                        "being recomputed by this run; refusing to overwrite")
+                                        .arg(dst);
+                    }
+                    return false;
                 }
                 entry.allowReplace = true;
                 entry.verifyBackupRecord = true;
