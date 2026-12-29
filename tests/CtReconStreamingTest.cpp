@@ -15,6 +15,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLockFile>
 #include <QTemporaryDir>
 
 #include <gtest/gtest.h>
@@ -27,6 +28,13 @@
 #include <memory>
 #include <thread>
 #include <vector>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace ct::recon {
 namespace {
@@ -9929,6 +9937,309 @@ TEST(CtReconStreaming, SessionV1ArchiveIdentitySwapAndBoundaryVZeroRaySliceGate)
                 EXPECT_EQ(resOkSum.items[0].totalSlices, 6);
                 EXPECT_EQ(readBytes(drPrePath), drMagicBytes);
                 EXPECT_EQ(readBytes(drConcPath), drConcurrentBytes);
+            }
+
+            // 3i) Review 6549020382 Blocker #1: Reversible transactional overwrite publish under Win32 viewer lock!
+            //     Lock first (slice_00000), middle (slice_00003), last (slice_00005), and recon_metadata.json
+            //     one by one via CreateFileW(GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING).
+            //     Overwrite publish MUST fail cleanly AND restore ALL 6 prior slices + recon_metadata.json
+            //     byte-for-byte! After unlocking, both resume (skip 6) and overwrite (write 6) MUST succeed.
+#ifdef Q_OS_WIN
+            {
+                const QString txSlot = workRoot.filePath(QStringLiteral("tx_publish_lock_slot"));
+                writePlainTiffCase(txSlot);
+                QTemporaryDir outTx;
+                ASSERT_TRUE(outTx.isValid());
+
+                BatchQueueItem itTx;
+                itTx.inputDir = txSlot; itTx.displayName = QStringLiteral("tx_lock_plain");
+                itTx.outputDir = outTx.path();
+                itTx.expectedDatasetKind = ExpectedDatasetKind::ConfirmedNonV1;
+                itTx.useCustomGeometry = true; itTx.customGeometry = gPlainMan;
+                itTx.centerPolicy = ReconCenterPolicy::ManualFixed;
+                itTx.autoCor = false; itTx.manualCorPx = 40.25;
+                itTx.autoRoi = false; itTx.manualRoi = manualRoi;
+
+                BatchQueueOptions ovOpts = qOpts;
+                ovOpts.exportTemplate.skipExistingSlabs = false;
+                ovOpts.exportTemplate.writeMetadataJson = true;
+                ovOpts.hardwareOverrides.overrideSlabNz = true;
+                ovOpts.hardwareOverrides.slabNz = 2;
+
+                const BatchQueueSummary initSum = runReconBatchQueue({itTx}, ovOpts);
+                ASSERT_EQ(initSum.completedItems, 1) << initSum.items[0].errorText.toStdString();
+                ASSERT_EQ(initSum.items[0].slicesWritten, 6);
+
+                std::vector<QByteArray> origSlices(6);
+                for (int k = 0; k < 6; ++k) {
+                    origSlices[static_cast<std::size_t>(k)] = readBytes(
+                        QDir(outTx.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0'))));
+                    ASSERT_FALSE(origSlices[static_cast<std::size_t>(k)].isEmpty());
+                }
+                const QString metaP = QDir(outTx.path()).filePath(QStringLiteral("recon_metadata.json"));
+                const QByteArray origMetaBytes = readBytes(metaP);
+                ASSERT_FALSE(origMetaBytes.isEmpty());
+
+                const QStringList lockTargets{
+                    QStringLiteral("slice_00000.tiff"),
+                    QStringLiteral("slice_00003.tiff"),
+                    QStringLiteral("slice_00005.tiff"),
+                    QStringLiteral("recon_metadata.json")};
+                for (const QString &targetName : lockTargets) {
+                    const QString fullP = QDir(outTx.path()).filePath(targetName);
+                    const std::wstring wFull = QDir::toNativeSeparators(fullP).toStdWString();
+                    HANDLE hLock = ::CreateFileW(wFull.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                    ASSERT_NE(hLock, INVALID_HANDLE_VALUE) << targetName.toStdString();
+                    const BatchQueueSummary failOv = runReconBatchQueue({itTx}, ovOpts);
+                    ::CloseHandle(hLock);
+
+                    EXPECT_EQ(failOv.failedItems, 1) << targetName.toStdString();
+                    EXPECT_EQ(failOv.completedItems, 0) << targetName.toStdString();
+                    EXPECT_EQ(failOv.items[0].state, BatchQueueItemState::Failed) << targetName.toStdString();
+                    EXPECT_TRUE(QDir(outTx.path()).entryList({QStringLiteral(".ctstudio_stage_*")}, QDir::Dirs | QDir::Hidden).isEmpty())
+                        << targetName.toStdString();
+                    for (int k = 0; k < 6; ++k) {
+                        EXPECT_EQ(readBytes(QDir(outTx.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))),
+                                  origSlices[static_cast<std::size_t>(k)])
+                            << "target=" << targetName.toStdString() << " slice=" << k;
+                    }
+                    EXPECT_EQ(readBytes(metaP), origMetaBytes) << targetName.toStdString();
+                }
+
+                // After unlocking: resume (skip 6) AND overwrite (write 6) MUST both succeed!
+                BatchQueueOptions resAfterOpts = ovOpts;
+                resAfterOpts.exportTemplate.skipExistingSlabs = true;
+                const BatchQueueSummary resAfter = runReconBatchQueue({itTx}, resAfterOpts);
+                EXPECT_EQ(resAfter.completedItems, 1) << resAfter.items[0].errorText.toStdString();
+                EXPECT_EQ(resAfter.items[0].slicesSkipped, 6);
+                EXPECT_EQ(resAfter.items[0].slicesWritten, 0);
+
+                const BatchQueueSummary ovAfter = runReconBatchQueue({itTx}, ovOpts);
+                EXPECT_EQ(ovAfter.completedItems, 1) << ovAfter.items[0].errorText.toStdString();
+                EXPECT_EQ(ovAfter.items[0].slicesWritten, 6);
+            }
+#endif
+
+            // 3j) Review 6549020382 High #2: Same-name concurrent file protection (slice_00005.tiff) +
+            //     non-same-name control (unrelated-DR.tiff) + same-directory QLockFile mutual exclusion!
+            {
+                const QByteArray sameNameDrBytes("CTSTUDIO-SAME-NAME-SLICE-00005-EXTERNAL-DR-20261229");
+                // (2a) Resume mode with existing [0..1]: during slab 2 callback, drop external DR named
+                //      slice_00005.tiff AND unrelated-DR.tiff, then swap input to Aborted TX v1 ->
+                //      failed new slices [2..3] removed, [0..1] + orig metadata + BOTH slice_00005.tiff & unrelated-DR.tiff preserved!
+                const QString snSlot = workRoot.filePath(QStringLiteral("same_name_resume_slot"));
+                writePlainTiffCase(snSlot);
+                QTemporaryDir outSn;
+                ASSERT_TRUE(outSn.isValid());
+                BatchQueueItem itSn;
+                itSn.inputDir = snSlot; itSn.displayName = QStringLiteral("sn_plain");
+                itSn.outputDir = outSn.path();
+                itSn.expectedDatasetKind = ExpectedDatasetKind::ConfirmedNonV1;
+                itSn.useCustomGeometry = true; itSn.customGeometry = gPlainMan;
+                itSn.centerPolicy = ReconCenterPolicy::ManualFixed;
+                itSn.autoCor = false; itSn.manualCorPx = 40.25;
+                itSn.autoRoi = false; itSn.manualRoi = manualRoi;
+
+                BatchQueueOptions snOpts = qOpts;
+                snOpts.exportTemplate.skipExistingSlabs = true;
+                snOpts.exportTemplate.writeMetadataJson = true;
+                snOpts.hardwareOverrides.overrideSlabNz = true;
+                snOpts.hardwareOverrides.slabNz = 2;
+
+                std::atomic<bool> cancelS1{false};
+                auto cancelS1Cb = [&](const BatchQueueProgress &bp) {
+                    if (bp.itemState == BatchQueueItemState::Reconstructing && bp.itemProgress.completedSlabs >= 1) {
+                        cancelS1.store(true);
+                    }
+                };
+                ASSERT_TRUE(runReconBatchQueue({itSn}, snOpts, &cancelS1, nullptr, cancelS1Cb, nullptr).canceled);
+                const QByteArray snOrig0 = readBytes(QDir(outSn.path()).filePath(QStringLiteral("slice_00000.tiff")));
+                const QByteArray snOrig1 = readBytes(QDir(outSn.path()).filePath(QStringLiteral("slice_00001.tiff")));
+                const QByteArray snOrigMeta = readBytes(QDir(outSn.path()).filePath(QStringLiteral("recon_metadata.json")));
+                const QString sn00005Path = QDir(outSn.path()).filePath(QStringLiteral("slice_00005.tiff"));
+                const QString snUnrelPath = QDir(outSn.path()).filePath(QStringLiteral("unrelated-DR.tiff"));
+
+                bool droppedOnS2 = false;
+                auto dropAndSwapCb = [&](const BatchQueueProgress &bp) {
+                    if (!droppedOnS2 && bp.itemState == BatchQueueItemState::Reconstructing &&
+                        bp.itemProgress.completedSlabs >= 2) {
+                        writeBytesChecked(sn00005Path, sameNameDrBytes);
+                        writeBytesChecked(snUnrelPath, drMagicBytes);
+                        droppedOnS2 = true;
+                        injectSwapPayload(snSlot, /*Aborted TX v1*/ 1);
+                    }
+                };
+                const BatchQueueSummary snFail = runReconBatchQueue({itSn}, snOpts, nullptr, nullptr, dropAndSwapCb, nullptr);
+                EXPECT_TRUE(droppedOnS2);
+                EXPECT_EQ(snFail.failedItems, 1);
+                EXPECT_EQ(readBytes(QDir(outSn.path()).filePath(QStringLiteral("slice_00000.tiff"))), snOrig0);
+                EXPECT_EQ(readBytes(QDir(outSn.path()).filePath(QStringLiteral("slice_00001.tiff"))), snOrig1);
+                EXPECT_EQ(readBytes(QDir(outSn.path()).filePath(QStringLiteral("recon_metadata.json"))), snOrigMeta);
+                EXPECT_FALSE(QFileInfo::exists(QDir(outSn.path()).filePath(QStringLiteral("slice_00002.tiff"))));
+                EXPECT_FALSE(QFileInfo::exists(QDir(outSn.path()).filePath(QStringLiteral("slice_00003.tiff"))));
+                EXPECT_EQ(readBytes(sn00005Path), sameNameDrBytes) << "External same-name DR slice_00005.tiff must NOT be deleted";
+                EXPECT_EQ(readBytes(snUnrelPath), drMagicBytes);
+
+                // (2b) Empty dir + skipExistingSlabs=true + NO input swap + concurrent same-name slice_00005.tiff & unrelated-DR.tiff ->
+                //      MUST report publish conflict and preserve BOTH files byte-for-byte without silent overwrite!
+                const QString confSlot = workRoot.filePath(QStringLiteral("same_name_conflict_slot"));
+                writePlainTiffCase(confSlot);
+                QTemporaryDir outConf;
+                ASSERT_TRUE(outConf.isValid());
+                BatchQueueItem itConf = itSn;
+                itConf.inputDir = confSlot;
+                itConf.outputDir = outConf.path();
+                const QString conf00005 = QDir(outConf.path()).filePath(QStringLiteral("slice_00005.tiff"));
+                const QString confUnrel = QDir(outConf.path()).filePath(QStringLiteral("unrelated-DR.tiff"));
+                bool droppedConf = false;
+                auto dropConfCb = [&](const BatchQueueProgress &bp) {
+                    if (!droppedConf && bp.itemState == BatchQueueItemState::Reconstructing &&
+                        bp.itemProgress.completedSlabs >= 1) {
+                        writeBytesChecked(conf00005, sameNameDrBytes);
+                        writeBytesChecked(confUnrel, drMagicBytes);
+                        droppedConf = true;
+                    }
+                };
+                const BatchQueueSummary confRes = runReconBatchQueue({itConf}, snOpts, nullptr, nullptr, dropConfCb, nullptr);
+                EXPECT_TRUE(droppedConf);
+                EXPECT_EQ(confRes.failedItems, 1);
+                EXPECT_EQ(readBytes(conf00005), sameNameDrBytes) << "Concurrent same-name target must NOT be silently overwritten";
+                EXPECT_EQ(readBytes(confUnrel), drMagicBytes);
+                EXPECT_FALSE(QFileInfo::exists(QDir(outConf.path()).filePath(QStringLiteral("slice_00000.tiff"))));
+                EXPECT_FALSE(QFileInfo::exists(QDir(outConf.path()).filePath(QStringLiteral("recon_metadata.json"))));
+                EXPECT_TRUE(QDir(outConf.path()).entryList({QStringLiteral(".ctstudio_stage_*")}, QDir::Dirs | QDir::Hidden).isEmpty());
+
+                // (2c) Same-directory mutual exclusion via .ctstudio_recon.lock
+                QTemporaryDir outLocked;
+                ASSERT_TRUE(outLocked.isValid());
+                QLockFile heldLock(QDir(outLocked.path()).filePath(QStringLiteral(".ctstudio_recon.lock")));
+                heldLock.setStaleLockTime(0);
+                ASSERT_TRUE(heldLock.tryLock(0));
+                BatchQueueItem itLock = itConf;
+                itLock.outputDir = outLocked.path();
+                const BatchQueueSummary lockRes = runReconBatchQueue({itLock}, snOpts);
+                heldLock.unlock();
+                EXPECT_EQ(lockRes.failedItems, 1);
+                EXPECT_TRUE(QDir(outLocked.path()).entryList({QStringLiteral("*.tif*")}, QDir::Files).isEmpty());
+            }
+
+            // 3k) Review 6549020382 High #3: skipExistingSlabs=true + writeMetadataJson=false MUST preserve
+            //     resume ledger semantics across BOTH plain CBCT AND plain Helical!
+            {
+                // (3k-CBCT)
+                const QString nmCbctSlot = workRoot.filePath(QStringLiteral("skip_nometa_cbct"));
+                writePlainTiffCase(nmCbctSlot);
+                QTemporaryDir outNmCbct;
+                ASSERT_TRUE(outNmCbct.isValid());
+                BatchQueueItem itNmCbct;
+                itNmCbct.inputDir = nmCbctSlot; itNmCbct.displayName = QStringLiteral("nm_cbct");
+                itNmCbct.outputDir = outNmCbct.path();
+                itNmCbct.expectedDatasetKind = ExpectedDatasetKind::ConfirmedNonV1;
+                itNmCbct.useCustomGeometry = true; itNmCbct.customGeometry = gPlainMan;
+                itNmCbct.centerPolicy = ReconCenterPolicy::ManualFixed;
+                itNmCbct.autoCor = false; itNmCbct.manualCorPx = 40.25;
+                itNmCbct.autoRoi = false; itNmCbct.manualRoi = manualRoi;
+
+                BatchQueueOptions nmOpts = qOpts;
+                nmOpts.exportTemplate.skipExistingSlabs = true;
+                nmOpts.exportTemplate.writeMetadataJson = false;
+                nmOpts.hardwareOverrides.overrideSlabNz = true;
+                nmOpts.hardwareOverrides.slabNz = 2;
+
+                std::atomic<bool> cancelNm1{false};
+                auto cancelNm1Cb = [&](const BatchQueueProgress &bp) {
+                    if (bp.itemState == BatchQueueItemState::Reconstructing && bp.itemProgress.completedSlabs >= 1) {
+                        cancelNm1.store(true);
+                    }
+                };
+                const BatchQueueSummary nmC1 = runReconBatchQueue({itNmCbct}, nmOpts, &cancelNm1, nullptr, cancelNm1Cb, nullptr);
+                ASSERT_TRUE(nmC1.canceled);
+                ASSERT_TRUE(QFileInfo::exists(QDir(outNmCbct.path()).filePath(QStringLiteral("recon_metadata.json"))));
+
+                const BatchQueueSummary nmC2 = runReconBatchQueue({itNmCbct}, nmOpts);
+                EXPECT_EQ(nmC2.completedItems, 1) << nmC2.items[0].errorText.toStdString();
+                EXPECT_EQ(nmC2.items[0].slicesSkipped, 2);
+                EXPECT_EQ(nmC2.items[0].slicesWritten, 4);
+
+                const BatchQueueSummary nmC3 = runReconBatchQueue({itNmCbct}, nmOpts);
+                EXPECT_EQ(nmC3.completedItems, 1) << nmC3.items[0].errorText.toStdString();
+                EXPECT_EQ(nmC3.items[0].slicesSkipped, 6);
+                EXPECT_EQ(nmC3.items[0].slicesWritten, 0);
+
+                // (3k-Helical) Plain synthetic Helical RAW + header.ini (4 slices, slabNz=2 -> cancel 2, skip 2+write 2, skip 4)
+                const QString nmHelSlot = workRoot.filePath(QStringLiteral("skip_nometa_helical"));
+                QDir().mkpath(nmHelSlot);
+                const int hCols = 48, hRows = 32, hFrames = 36, hProjsPerTurn = 24;
+                {
+                    QFile hf(QDir(nmHelSlot).filePath(QStringLiteral("header.ini")));
+                    ASSERT_TRUE(hf.open(QIODevice::WriteOnly));
+                    hf.write(
+                        "[Geometry]\n"
+                        "fSOD=200.0\n"
+                        "fSDD=400.0\n"
+                        "fPixelSize=1.0\n"
+                        "fVoxelSize=1.0\n"
+                        "iDetCols=48\n"
+                        "iDetRows=32\n"
+                        "iTotalFrames=36\n"
+                        "iProjsPerTurn=24\n"
+                        "fPitch=12.0\n"
+                        "fTurns=1.5\n"
+                        "fCenterX=23.5\n"
+                        "fCenterY=15.5\n");
+                }
+                const std::vector<float> hFrame(static_cast<std::size_t>(hRows) * hCols, 20000.0f);
+                for (int i = 0; i < hFrames; ++i) {
+                    QFile rf(QDir(nmHelSlot).filePath(QStringLiteral("h_%1.raw").arg(i, 4, 10, QLatin1Char('0'))));
+                    ASSERT_TRUE(rf.open(QIODevice::WriteOnly));
+                    rf.write(reinterpret_cast<const char *>(hFrame.data()), static_cast<qint64>(hFrame.size() * sizeof(float)));
+                }
+                ReconGeometry gHel = scanReconDataset(nmHelSlot).detectedGeometry;
+                gHel.modality = ReconModality::Helical;
+                gHel.detCols = hCols; gHel.detRows = hRows; gHel.totalFrames = hFrames;
+                gHel.projsPerTurn = hProjsPerTurn; gHel.pitchMmPerTurn = 12.0; gHel.turns = 1.5;
+                gHel.sodMm = 200.0; gHel.sddMm = 400.0; gHel.pixelWidthMm = 1.0; gHel.pixelHeightMm = 1.0;
+                gHel.voxelWidthMm = 1.0; gHel.voxelHeightMm = 1.0;
+                gHel.uCorPx = 23.5; gHel.vCenterPx = 15.5;
+                gHel.rawHeaderBytes = 0; gHel.rawPixelType = RawProjectionPixelType::Float32;
+                gHel.darkFlat.airMode = AirFieldMode::FixedScalar; gHel.darkFlat.airFixedValue = 20000.0;
+                gHel.centerPolicy = ReconCenterPolicy::ManualFixed;
+
+                QTemporaryDir outNmHel;
+                ASSERT_TRUE(outNmHel.isValid());
+                BatchQueueItem itNmHel;
+                itNmHel.inputDir = nmHelSlot; itNmHel.displayName = QStringLiteral("nm_helical");
+                itNmHel.outputDir = outNmHel.path();
+                itNmHel.expectedDatasetKind = ExpectedDatasetKind::ConfirmedNonV1;
+                itNmHel.useCustomGeometry = true; itNmHel.customGeometry = gHel;
+                itNmHel.centerPolicy = ReconCenterPolicy::ManualFixed;
+                itNmHel.autoCor = false; itNmHel.manualCorPx = 23.5;
+                itNmHel.autoRoi = false; itNmHel.manualRoi = ReconRoiBox{-10.0, 10.0, -10.0, 10.0, 4.0, 8.0}; // 4 slices
+
+                BatchQueueOptions nmHelOpts = nmOpts;
+                nmHelOpts.preferredBackend = ReconBackendKind::NativeKatsevichCpu;
+                nmHelOpts.exportTemplate.backend = ReconBackendKind::NativeKatsevichCpu;
+
+                std::atomic<bool> cancelHel1{false};
+                auto cancelHel1Cb = [&](const BatchQueueProgress &bp) {
+                    if (bp.itemState == BatchQueueItemState::Reconstructing && bp.itemProgress.completedSlabs >= 1) {
+                        cancelHel1.store(true);
+                    }
+                };
+                const BatchQueueSummary nmH1 = runReconBatchQueue({itNmHel}, nmHelOpts, &cancelHel1, nullptr, cancelHel1Cb, nullptr);
+                ASSERT_TRUE(nmH1.canceled) << nmH1.items[0].errorText.toStdString();
+                ASSERT_TRUE(QFileInfo::exists(QDir(outNmHel.path()).filePath(QStringLiteral("recon_metadata.json"))));
+
+                const BatchQueueSummary nmH2 = runReconBatchQueue({itNmHel}, nmHelOpts);
+                EXPECT_EQ(nmH2.completedItems, 1) << nmH2.items[0].errorText.toStdString();
+                EXPECT_EQ(nmH2.items[0].slicesSkipped, 2);
+                EXPECT_EQ(nmH2.items[0].slicesWritten, 2);
+
+                const BatchQueueSummary nmH3 = runReconBatchQueue({itNmHel}, nmHelOpts);
+                EXPECT_EQ(nmH3.completedItems, 1) << nmH3.items[0].errorText.toStdString();
+                EXPECT_EQ(nmH3.items[0].slicesSkipped, 4);
+                EXPECT_EQ(nmH3.items[0].slicesWritten, 0);
             }
         }
     }
