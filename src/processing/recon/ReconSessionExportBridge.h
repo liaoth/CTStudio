@@ -40,6 +40,7 @@ SessionV1ExportOutcome exportSessionV1OfficialVolume(
 // templates across mixed batch-queue rows.
 void applySharedTemplatePreservingScanHardware(const ReconGeometry &sharedTemplate,
                                                const ReconDatasetInfo &targetProbe,
-                                               ReconGeometry *dstGeom);
+                                               ReconGeometry *dstGeom,
+                                               bool preserveVoxelAndManualCenter = false);
 
 } // namespace ct::recon

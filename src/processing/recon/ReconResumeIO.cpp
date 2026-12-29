@@ -648,9 +648,16 @@ QString makeReconRoiSignature(const ReconRoiBox &roi, const ReconGeometry &g) {
 QString computeReconOptionsDigestSha256(const ReconSessionHeader &header,
                                         const ReconRoiBox &roi,
                                         const IncrementalSessionOptions &opts) {
-    const ReconGeometry g = header.toBaseReconGeometry();
+    ReconGeometry g = header.toBaseReconGeometry();
+    if (std::isfinite(opts.voxelWidthOverrideMm) && opts.voxelWidthOverrideMm > 1e-6) {
+        g.voxelWidthMm = opts.voxelWidthOverrideMm;
+        g.voxelHeightMm = (std::isfinite(opts.voxelHeightOverrideMm) && opts.voxelHeightOverrideMm > 1e-6)
+                              ? opts.voxelHeightOverrideMm : opts.voxelWidthOverrideMm;
+    } else if (std::isfinite(opts.voxelHeightOverrideMm) && opts.voxelHeightOverrideMm > 1e-6) {
+        g.voxelHeightMm = opts.voxelHeightOverrideMm;
+    }
     QCryptographicHash h(QCryptographicHash::Sha256);
-    hashStr(h, QStringLiteral("ctstudio-incremental-options-digest/v7"));
+    hashStr(h, QStringLiteral("ctstudio-incremental-options-digest/v8"));
     hashStr(h, QStringLiteral("recon-coord-mapping/v2-helical-ccw-grid-anchored"));
     hashStr(h, QStringLiteral("cbct-weighting/v3-view1-seam-provenance"));
     hashStr(h, QStringLiteral("helical-vcenter/v1-principal-point-y"));
@@ -664,6 +671,8 @@ QString computeReconOptionsDigestSha256(const ReconSessionHeader &header,
     hashI64(h, static_cast<int>(opts.centerPolicy));
     hashI64(h, opts.hasManualUCorOverride ? 1 : 0);
     if (opts.hasManualUCorOverride) hashF64Bits(h, opts.manualUCorOverridePx);
+    hashI64(h, opts.hasManualVCenterOverride ? 1 : 0);
+    if (opts.hasManualVCenterOverride) hashF64Bits(h, opts.manualVCenterOverridePx);
     hashF64Bits(h, header.detector.principalPointOutputX);
     hashF64Bits(h, header.detector.principalPointOutputY);
     hashF64Bits(h, header.detector.corResidualPx);
@@ -677,8 +686,10 @@ QString computeReconOptionsDigestSha256(const ReconSessionHeader &header,
     hashStr(h, makeReconRoiSignature(roi, g));
     hashF64Bits(h, header.txOffset.effectiveTauMm());
 
-    // Reconstruction filter & export options
+    // Reconstruction filter, projector, short-scan & export options
     hashI64(h, static_cast<int>(opts.filterKernel));
+    hashI64(h, static_cast<int>(opts.projectorModel));
+    hashI64(h, static_cast<int>(opts.shortScanMode));
     hashI64(h, static_cast<int>(opts.exportOpts.bitDepth));
     hashStr(h, opts.exportOpts.filePrefix);
     hashI64(h, opts.exportOpts.autoEstimateWindow ? 1 : 0);

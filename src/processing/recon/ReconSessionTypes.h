@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -285,7 +286,8 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
                                      const ReconRoiBox &currentRoi,
                                      RoiValidReconCoverage *outCoverage,
                                      QString *outBlockReason,
-                                     const IProjectionSource *source = nullptr);
+                                     const IProjectionSource *source = nullptr,
+                                     double lockedVCenterPx = std::numeric_limits<double>::quiet_NaN());
 
 struct CommittedProjectionRecord {
     int schemaVersion = 1;
@@ -476,10 +478,16 @@ struct IncrementalSessionOptions {
     ReconExportOptions exportOpts; // Default bitDepth = OutputBitDepth::UInt16
     ArtifactPipelineOptions artifacts; // Optional artifacts default ALL OFF
     FdkFilterKernel filterKernel = FdkFilterKernel::RamLak;
+    ProjectorModel projectorModel = ProjectorModel::SeparableFootprint;
+    ShortScanMode shortScanMode = ShortScanMode::Auto;
+    double voxelWidthOverrideMm = 0.0;  // <= 0 uses header natural voxel size
+    double voxelHeightOverrideMm = 0.0; // <= 0 uses header natural voxel size
     HardwareProfile hardwareProfile = HardwareProfile::Balanced;
     ReconCenterPolicy centerPolicy = ReconCenterPolicy::AutoCalibrate; // Explicit task-level override (e.g. AcquisitionGeometryDirect)
     bool hasManualUCorOverride = false;
     double manualUCorOverridePx = 0.0;
+    bool hasManualVCenterOverride = false;
+    double manualVCenterOverridePx = 0.0;
     QString taskId; // Optional unique task identifier isolating checkpoints across concurrent tasks
     int maxViewsPerIncrementalUnit = 0; // Safe-unit view batch size for cooperative pause/yield (0 = auto default 32)
     std::uint64_t maxResidentVolumeBytesOverride = 0;

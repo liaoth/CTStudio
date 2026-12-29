@@ -5822,6 +5822,9 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Dual Color (Cyan Primary + Amber Mirrored)</source><translation>双色叠加 (青=主视角 + 橙=镜像)</translation></message>
     <message><source>Primary Angles Only</source><translation>仅主视角</translation></message>
     <message><source>Mirrored Opposite Only</source><translation>仅镜像对向</translation></message>
+    <message><source>Reload Required</source><translation>需重新加载</translation></message>
+    <message><source>Loading new directory...</source><translation>正在加载新目录...</translation></message>
+    <message><source>Input directory is not loaded or failed to load; please reload a valid dataset first.</source><translation>输入目录尚未成功加载或加载失败，请先重新加载有效数据集。</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

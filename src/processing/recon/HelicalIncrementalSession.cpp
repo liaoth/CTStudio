@@ -86,7 +86,14 @@ bool HelicalIncrementalReconSession::open(std::shared_ptr<IProjectionSource> sou
         return false;
     }
 
-    const ReconGeometry g = header_.toBaseReconGeometry();
+    ReconGeometry g = header_.toBaseReconGeometry();
+    if (std::isfinite(options_.voxelWidthOverrideMm) && options_.voxelWidthOverrideMm > 1e-6) {
+        g.voxelWidthMm = options_.voxelWidthOverrideMm;
+        g.voxelHeightMm = (std::isfinite(options_.voxelHeightOverrideMm) && options_.voxelHeightOverrideMm > 1e-6)
+                              ? options_.voxelHeightOverrideMm : options_.voxelWidthOverrideMm;
+    } else if (std::isfinite(options_.voxelHeightOverrideMm) && options_.voxelHeightOverrideMm > 1e-6) {
+        g.voxelHeightMm = options_.voxelHeightOverrideMm;
+    }
     hParams_ = g.toHelicalParams();
     hParams_.totalFrames = header_.plannedProjectionCount;
     hParams_.projsPerTurn = std::max(1, header_.projsPerTurn);
@@ -96,6 +103,10 @@ bool HelicalIncrementalReconSession::open(std::shared_ptr<IProjectionSource> sou
     hParams_.uCorPx = header_.detector.effectiveCenterColPx();
     hParams_.vCenterPx = header_.detector.principalPointOutputY;
     hParams_.verticalFlip = false;
+    if (!configureSessionInitialCorState(header_, options_, &progress_.corRecord, &hParams_.uCorPx, &hParams_.vCenterPx, error)) {
+        storeState(SessionRunState::Failed);
+        return false;
+    }
     hParams_.bhcEnabled = options_.artifacts.bhc.enabled &&
                           (options_.artifacts.bhc.method == BeamHardeningMethod::SingleMaterialPoly ||
                            options_.artifacts.bhc.method == BeamHardeningMethod::LeapBHC);
@@ -162,11 +173,6 @@ bool HelicalIncrementalReconSession::open(std::shared_ptr<IProjectionSource> sou
         pendingWork_.deferredArtifacts.push_back(QStringLiteral("Helical RAR (full-scan median)"));
         pendingWork_.requiresFullRecompute = true;
         pendingWork_.reasons.push_back(QStringLiteral("Full-scan Helical RAR deferred to Stage-2 finalize"));
-    }
-
-    if (!configureSessionInitialCorState(header_, options_, &progress_.corRecord, &hParams_.uCorPx, &hParams_.vCenterPx, error)) {
-        storeState(SessionRunState::Failed);
-        return false;
     }
 
     if (!checkOrPersistRestartState(error) || !tryRestoreCheckpointOnOpen(error)) {
@@ -621,7 +627,7 @@ IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(cons
         writeStateFile(out.errorText);
         return out;
     }
-    if (QString covErr; !evaluateOfficialPublishCoverage(header_, hParams_.uCorPx, roi_, &out.coverage, &covErr, source_.get())) {
+    if (QString covErr; !evaluateOfficialPublishCoverage(header_, hParams_.uCorPx, roi_, &out.coverage, &covErr, source_.get(), hParams_.vCenterPx)) {
         finalizeTerminalStateLocked(SessionRunState::Failed);
         out.ok = false; out.publishable = false; out.state = loadState(); out.progress = progress_; out.pendingWork = pendingWork_; out.errorText = covErr;
         writeStateFile(covErr); return out;
@@ -760,6 +766,12 @@ IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(cons
         meta.insert(QStringLiteral("replayTriggered"), progress_.corRecord.replayTriggered);
         meta.insert(QStringLiteral("corConfidence"), progress_.corRecord.confidence);
         meta.insert(QStringLiteral("uCorPx"), hParams_.uCorPx);
+        meta.insert(QStringLiteral("effectiveUCorPx"), hParams_.uCorPx);
+        meta.insert(QStringLiteral("effectiveVCenterPx"), hParams_.vCenterPx);
+        meta.insert(QStringLiteral("voxelWidthMm"), hParams_.voxelSizeMm);
+        meta.insert(QStringLiteral("voxelHeightMm"), hParams_.voxelSizeMm);
+        meta.insert(QStringLiteral("sliceWidth"), nx_);
+        meta.insert(QStringLiteral("sliceHeight"), ny_);
         meta.insert(QStringLiteral("bitDepth"), options_.exportOpts.bitDepth == OutputBitDepth::Float32 ? 32 : 16);
         meta.insert(QStringLiteral("quantizationFloatMin"), static_cast<double>(fMin));
         meta.insert(QStringLiteral("quantizationFloatMax"), static_cast<double>(fMax));

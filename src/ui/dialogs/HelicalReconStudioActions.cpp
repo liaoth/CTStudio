@@ -103,8 +103,36 @@ void HelicalReconStudioDialog::onBrowseAirFile() {
     if (!path.isEmpty()) airFileEdit_->setText(path);
 }
 
+bool HelicalReconStudioDialog::isLoadedInputMatchingCurrentDir() const {
+    if (!scanInfo_.valid || !inputDirEdit_) return false;
+    const QString cur = QDir::cleanPath(inputDirEdit_->text().trimmed());
+    if (cur.isEmpty()) return false;
+    return (!scanInputRootDir_.isEmpty() && QDir::cleanPath(scanInputRootDir_) == cur) ||
+           QDir::cleanPath(scanInfo_.directory) == cur ||
+           (scanInfo_.isSessionV1Archive && !scanInfo_.sessionV1RootDir.isEmpty() &&
+            QDir::cleanPath(scanInfo_.sessionV1RootDir) == cur);
+}
+
+void HelicalReconStudioDialog::clearLoadedDatasetState(const QString &reasonSummary) {
+    scanInfo_ = recon::ReconDatasetInfo{};
+    scanInputRootDir_.clear();
+    darkFlatCache_.clear();
+    lastScouts_ = recon::OrthogonalScoutResult{};
+    lastCorCandidates_.clear();
+    lastSlice_ = recon::ReconSliceResult{};
+    if (corStrip_) corStrip_->setCandidates({}, 0.0);
+    if (datasetSummaryLabel_) {
+        datasetSummaryLabel_->setText(reasonSummary.isEmpty() ? ct::i18n::tr("No dataset loaded") : reasonSummary);
+    }
+    if (airSummaryLabel_) airSummaryLabel_->setText(ct::i18n::tr("Not estimated yet"));
+    updateV1ArchiveFieldLocks();
+    updateCenterPolicyUi();
+}
+
 void HelicalReconStudioDialog::loadDirectory(const QString &dirPath) {
+    syncingUi_ = true;
     inputDirEdit_->setText(dirPath);
+    syncingUi_ = false;
     if (outputDirEdit_->text().trimmed().isEmpty()) {
         QDir d(dirPath);
         d.cdUp();
@@ -121,11 +149,6 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
         return;
     }
 
-    cancelFlag_ = std::make_shared<std::atomic<bool>>(false);
-    setBusyState(true, ct::i18n::tr("Loading..."));
-    progressBar_->setRange(0, 0);
-    telemetryLabel_->setText(ct::i18n::tr("Scanning projection metadata, estimating air field, and building 0°/90° scouts..."));
-
     const QString cleanDir = QDir::cleanPath(dir);
     const bool sameDir = (scanInfo_.valid && QDir::cleanPath(scanInfo_.directory) == cleanDir) ||
                          (!scanInputRootDir_.isEmpty() && QDir::cleanPath(scanInputRootDir_) == cleanDir);
@@ -134,11 +157,22 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
     const bool reuseEdited = keepUiParamsOnNextLoad_ || sameDir;
     keepUiParamsOnNextLoad_ = false;
     const auto reqBackend = readBackendFromUi();
+    const quint64 gen = ++loadGeneration_;
+
+    if (!sameDir) {
+        clearLoadedDatasetState(ct::i18n::tr("Loading new directory..."));
+    }
+
+    cancelFlag_ = std::make_shared<std::atomic<bool>>(false);
+    setBusyState(true, ct::i18n::tr("Loading..."));
+    progressBar_->setRange(0, 0);
+    telemetryLabel_->setText(ct::i18n::tr("Scanning projection metadata, estimating air field, and building 0°/90° scouts..."));
+
     auto cancel = cancelFlag_;
     auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([alive, self, dir, cleanDir, reuseEdited, editedGeom, userSelectedPolicy, reqBackend, cancel]() {
+    QThreadPool::globalInstance()->start([alive, self, gen, dir, cleanDir, reuseEdited, editedGeom, userSelectedPolicy, reqBackend, cancel]() {
         recon::ReconDatasetInfo info = recon::scanReconDataset(dir, reuseEdited && editedGeom.forceRawBinary);
         if (!info.valid && editedGeom.forceRawBinary) {
             info = recon::scanReconDataset(dir, true);
@@ -162,11 +196,13 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
                 scouts.errorText = dfErr;
             }
         }
-        postToStudioUi(alive, self, [info = std::move(info), cleanDir, geom, reuseEdited = useEditedParams, dfCache = std::move(dfCache), scouts = std::move(scouts)](HelicalReconStudioDialog *dlg) mutable {
+        postToStudioUi(alive, self, [gen, info = std::move(info), cleanDir, geom, reuseEdited = useEditedParams, dfCache = std::move(dfCache), scouts = std::move(scouts)](HelicalReconStudioDialog *dlg) mutable {
+                if (gen != dlg->loadGeneration_) return;
                 dlg->progressBar_->setRange(0, 100);
                 dlg->progressBar_->setValue(100);
                 if (!info.valid) {
                     dlg->pendingBatchEditApply_ = false;
+                    dlg->clearLoadedDatasetState(info.errorText);
                     dlg->setBusyState(false, ct::i18n::tr("Load Failed"));
                     ui::setPropertyIfChanged(dlg->statusLed_, "status", QStringLiteral("fault"));
                     dlg->telemetryLabel_->setText(info.errorText);
@@ -183,6 +219,7 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
                     dlg->totalFramesSpin_->setValue(dlg->scanInfo_.framePaths.size());
                     dlg->updateRawSizeValidation();
                 }
+                dlg->updateV1ArchiveFieldLocks();
                 if (dlg->pendingBatchEditApply_) {
                     dlg->pendingBatchEditApply_ = false;
                     if (dlg->editingBatchRow_ >= 0 &&
@@ -252,7 +289,14 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
 }
 
 void HelicalReconStudioDialog::onRunAutoCor() {
-    if (busy_ || !scanInfo_.valid) return;
+    if (busy_ || !isLoadedInputMatchingCurrentDir()) {
+        if (!busy_) {
+            telemetryLabel_->setText(
+                ct::i18n::tr("Input directory is not loaded or failed to load; please reload a valid dataset first."));
+            setBusyState(false, ct::i18n::tr("Reload Required"));
+        }
+        return;
+    }
     if (centerPolicyCombo_ &&
         static_cast<recon::ReconCenterPolicy>(centerPolicyCombo_->currentData().toInt()) ==
             recon::ReconCenterPolicy::AcquisitionGeometryDirect) {
@@ -407,7 +451,14 @@ void HelicalReconStudioDialog::onRunAutoCor() {
 }
 
 void HelicalReconStudioDialog::onPreviewSingleSlice() {
-    if (busy_ || !scanInfo_.valid) return;
+    if (busy_ || !isLoadedInputMatchingCurrentDir()) {
+        if (!busy_) {
+            telemetryLabel_->setText(
+                ct::i18n::tr("Input directory is not loaded or failed to load; please reload a valid dataset first."));
+            setBusyState(false, ct::i18n::tr("Reload Required"));
+        }
+        return;
+    }
     const auto info = scanInfo_;
     recon::ReconGeometry geom = readGeometryFromUi();
     if (geom.centerPolicy == recon::ReconCenterPolicy::AcquisitionGeometryDirect) {
@@ -515,7 +566,15 @@ void HelicalReconStudioDialog::onOpenSliceInMainWindow() {
 }
 
 void HelicalReconStudioDialog::onStartBatchExport() {
-    if (busy_ || !scanInfo_.valid) return;
+    if (busy_ || !isLoadedInputMatchingCurrentDir()) {
+        if (!busy_) {
+            telemetryLabel_->setText(
+                ct::i18n::tr("Input directory is not loaded or failed to load; please reload a valid dataset first."));
+            setBusyState(false, ct::i18n::tr("Reload Required"));
+            ui::setPropertyIfChanged(statusLed_, "status", QStringLiteral("fault"));
+        }
+        return;
+    }
     auto expOpts = readExportOptsFromUi();
     if (expOpts.outputDir.isEmpty()) {
         onBrowseOutputDir();

@@ -86,8 +86,24 @@ public:
     }
     QString centerSourceTextInUi() const { return centerSourceLabel_ ? centerSourceLabel_->text() : QString(); }
     QString corResultTextInUi() const { return corResultLabel_ ? corResultLabel_->text() : QString(); }
+    QSize centerSourceLabelSizeInUi() const { return centerSourceLabel_ ? centerSourceLabel_->size() : QSize(); }
+    QSize corResultLabelSizeInUi() const { return corResultLabel_ ? corResultLabel_->size() : QSize(); }
+    bool isCenterSourceVisibleInUi() const { return centerSourceLabel_ && centerSourceLabel_->isVisible(); }
+    bool isCorResultVisibleInUi() const { return corResultLabel_ && corResultLabel_->isVisible(); }
+    bool isExportButtonEnabled() const { return exportBtn_ && exportBtn_->isEnabled(); }
+    bool isPreviewButtonEnabled() const { return previewBtn_ && previewBtn_->isEnabled(); }
+    bool isHardwareGeomLockedInUi() const { return sodSpin_ && !sodSpin_->isEnabled() && vFlipCheck_ && !vFlipCheck_->isEnabled(); }
+    QString inputDirTextInUi() const { return inputDirEdit_ ? inputDirEdit_->text() : QString(); }
     QString statusBadgeTextInUi() const { return statusBadge_ ? statusBadge_->text() : QString(); }
+    QString telemetryTextInUi() const { return telemetryLabel_ ? telemetryLabel_->text() : QString(); }
     bool isStudioBusy() const noexcept { return busy_; }
+    void selectParamTabInUi(int idx) { if (paramTabs_ && idx >= 0 && idx < paramTabs_->count()) paramTabs_->setCurrentIndex(idx); }
+    void setVoxelSizeInUi(double v) { if (voxelSizeSpin_) voxelSizeSpin_->setValue(v); }
+    void setUCorInUi(double u) { if (corSpin_) corSpin_->setValue(u); }
+    void setVCenterInUi(double v) { if (vCenterSpin_) vCenterSpin_->setValue(v); }
+    void triggerPreviewSliceInUi() { onPreviewSingleSlice(); }
+    QSize lastPreviewSliceSizeInUi() const { return lastSlice_.ok ? QSize(lastSlice_.width, lastSlice_.height) : QSize(); }
+    std::vector<float> lastPreviewSlicePixelsInUi() const { return lastSlice_.ok ? lastSlice_.pixels : std::vector<float>{}; }
     void startStudioExportToDir(const QString &outDir) {
         if (outputDirEdit_) outputDirEdit_->setText(outDir);
         onStartBatchExport();
@@ -127,7 +143,10 @@ private:
     void refreshScheduleSummary();
     void updateRawSizeValidation();
     void updateAirModeControlStates();
+    void updateV1ArchiveFieldLocks();
     void updateCenterPolicyUi();
+    bool isLoadedInputMatchingCurrentDir() const;
+    void clearLoadedDatasetState(const QString &reasonSummary);
     void syncRoiToCanvases();
     void syncPreviewZUi(double zMm);
 
@@ -400,6 +419,7 @@ private:
     std::shared_ptr<std::atomic<bool>> dialogAlive_ = std::make_shared<std::atomic<bool>>(true);
     bool busy_ = false;
     bool syncingUi_ = false;
+    quint64 loadGeneration_ = 0;
 };
 
 } // namespace detail

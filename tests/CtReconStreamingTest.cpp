@@ -8757,4 +8757,380 @@ TEST(CtReconStreaming, SessionV1BatchAndOfficialExportGateRejectsAll17AnomaliesA
     }
 }
 
+TEST(CtReconStreaming, SessionV1ManualVCenterVoxelAndRecipeParityWithDigestConflict) {
+    // Reproduces PR #21 review 6541726490 High-Priority #2 (manual fixed vCenterPx across session/
+    // coverage/digest/export/metadata + checkpoint conflict) AND High-Priority #3 (voxel size 0.5->1.0,
+    // projectorModel, and shortScanMode parity between preview, official export, and digest).
+    const int rawW = 80, rawH = 64;
+    const int roiX = 0, roiY = 16, roiW = 80, roiH = 48;
+    const int nViews = 36;
+    const double i0Val = 40000.0;
+    const ReconRoiBox manualRoi{-20.0, 20.0, -20.0, 20.0, -3.0, 3.0};
+    const int nx = manualRoi.nx(0.5), ny = manualRoi.ny(0.5), nz = manualRoi.nz(0.5);
+    ASSERT_EQ(nx, 80);
+    ASSERT_EQ(ny, 80);
+    ASSERT_EQ(nz, 12);
+
+    // Build an axially asymmetric phantom (bright off-midplane disc on z > 0.5 mm) so shifting vCenterPx
+    // produces a clear, measurable slice shift!
+    std::vector<float> phantom(static_cast<std::size_t>(nz) * ny * nx, 0.0f);
+    for (int iz = 0; iz < nz; ++iz) {
+        const double z = manualRoi.zMinMm + (iz + 0.5) * 0.5;
+        for (int iy = 0; iy < ny; ++iy) {
+            const double y = manualRoi.yMinMm + (iy + 0.5) * 0.5;
+            for (int ix = 0; ix < nx; ++ix) {
+                const double x = manualRoi.xMinMm + (ix + 0.5) * 0.5;
+                float mu = 0.0f;
+                if (x * x + y * y <= 12.0 * 12.0 && z >= -2.5 && z <= 2.5) mu = 0.025f;
+                if ((x - 4.0) * (x - 4.0) + (y + 3.0) * (y + 3.0) <= 5.0 * 5.0 && z >= 0.5 && z <= 2.5) mu = 0.09f;
+                phantom[(static_cast<std::size_t>(iz) * ny + iy) * nx + ix] = mu;
+            }
+        }
+    }
+
+    LeapReconBackend cpuLeap(/*forceCpu=*/true);
+    auto makeFwd = [&](bool tx, double spanDeg, int views) {
+        ReconGeometry g;
+        g.modality = ReconModality::ConeBeam;
+        g.sodMm = 200.0;
+        g.sddMm = 400.0;
+        g.pixelWidthMm = 1.0;
+        g.pixelHeightMm = 1.0;
+        g.voxelWidthMm = 0.5;
+        g.voxelHeightMm = 0.5;
+        g.detCols = roiW;
+        g.detRows = roiH;
+        g.totalFrames = views;
+        g.startAngleDeg = 0.0;
+        g.angularSpanDeg = spanDeg;
+        g.rotationDir = RotationDirection::Clockwise;
+        g.verticalFlip = false;
+        g.uCorPx = 39.5;
+        g.vCenterPx = 15.5;
+        if (tx) {
+            g.txOffset.enabled = true;
+            g.txOffset.txCenterMm = 120.0;
+            g.txOffset.txActualMm = 130.0;
+            g.txOffset.txSignToDetectorU = 1;
+            g.offsetScan = true;
+        }
+        g.anglesDeg.resize(static_cast<std::size_t>(views));
+        for (int i = 0; i < views; ++i) g.anglesDeg[static_cast<std::size_t>(i)] = static_cast<double>(i) * (spanDeg / views);
+        return cpuLeap.forwardProjectVolume(g, manualRoi, phantom, HardwareProfile::CpuOnly);
+    };
+
+    const auto fpTx = makeFwd(true, 360.0, nViews);
+    ASSERT_TRUE(fpTx.ok) << fpTx.errorText.toStdString();
+
+    auto writeV1Archive = [&](const QString &dir, const QString &runId, bool tx, double spanDeg, int views,
+                              const std::vector<float> &projAtt) {
+        QJsonObject det{
+            {QStringLiteral("model"), QStringLiteral("Varex-4343HE")},
+            {QStringLiteral("modeId"), QStringLiteral("M0")},
+            {QStringLiteral("binX"), 1}, {QStringLiteral("binY"), 1},
+            {QStringLiteral("rawWidth"), rawW}, {QStringLiteral("rawHeight"), rawH},
+            {QStringLiteral("basePixelWidthMm"), 1.0}, {QStringLiteral("basePixelHeightMm"), 1.0},
+            {QStringLiteral("pixelWidthMm"), 1.0}, {QStringLiteral("pixelHeightMm"), 1.0},
+            {QStringLiteral("clockwiseDegrees"), 0},
+            {QStringLiteral("flipX"), false}, {QStringLiteral("flipY"), false},
+            {QStringLiteral("roi"), QJsonArray{roiX, roiY, roiW, roiH}},
+            {QStringLiteral("opticalPrincipalPointRawPx"), QJsonArray{39.5, 31.5}},
+            {QStringLiteral("principalPointOutputPx"), QJsonArray{39.5, 15.5}},
+            {QStringLiteral("corInitMode"), QStringLiteral("PendingAuto")},
+            {QStringLiteral("corResidualPx"), 0.0}};
+        QJsonObject geomObj{
+            {QStringLiteral("geomCalibVersion"), QStringLiteral("cal-v-vox-v1")},
+            {QStringLiteral("sodMm"), 200.0}, {QStringLiteral("sddMm"), 400.0},
+            {QStringLiteral("detector"), det}};
+        if (tx) {
+            geomObj.insert(QStringLiteral("tx"),
+                           QJsonObject{{QStringLiteral("txCenterMm"), 120.0},
+                                       {QStringLiteral("txActualMm"), 130.0},
+                                       {QStringLiteral("txSignToDetectorU"), 1},
+                                       {QStringLiteral("txSignAppliedInOutputCoords"), false},
+                                       {QStringLiteral("txPoseSource"), QStringLiteral("Measured")},
+                                       {QStringLiteral("txPoseTrusted"), true}});
+        }
+        QJsonObject root{
+            {QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session/v1")},
+            {QStringLiteral("schemaVersion"), 1},
+            {QStringLiteral("runId"), runId},
+            {QStringLiteral("scanKind"), tx ? QStringLiteral("TxOffsetCBCT") : QStringLiteral("CircularCBCT")},
+            {QStringLiteral("stationCalibrated"), true},
+            {QStringLiteral("plannedTrajectory"),
+             QJsonObject{{QStringLiteral("plannedProjectionCount"), views},
+                         {QStringLiteral("projsPerTurn"), views},
+                         {QStringLiteral("plannedStartAngleDeg"), 0.0},
+                         {QStringLiteral("plannedAngularSpanDeg"), spanDeg},
+                         {QStringLiteral("rotationDir"), QStringLiteral("CW")}}},
+            {QStringLiteral("geometry"), geomObj},
+            {QStringLiteral("intensity"),
+             QJsonObject{{QStringLiteral("domain"), QStringLiteral("CorrectedCounts")},
+                         {QStringLiteral("pixelType"), QStringLiteral("UInt16")},
+                         {QStringLiteral("storageContainer"), QStringLiteral("tiff")},
+                         {QStringLiteral("calibrationScale"),
+                          QJsonObject{{QStringLiteral("effectiveAirI0"), i0Val},
+                                      {QStringLiteral("zeroOffset"), 0.0},
+                                      {QStringLiteral("scaleSource"), QStringLiteral("CalibrationGainTarget")}}},
+                         {QStringLiteral("appliedCorrections"),
+                          QJsonObject{{QStringLiteral("offsetApplied"), true},
+                                      {QStringLiteral("gainApplied"), true},
+                                      {QStringLiteral("defectMapApplied"), true}}}}}};
+        SessionWriterHelper w{dir};
+        w.writeSessionJson(root);
+        const std::size_t frameN = static_cast<std::size_t>(roiH) * roiW;
+        for (int i = 0; i < views; ++i) {
+            const QString rel = QStringLiteral("Projections/Proj_%1.tif").arg(i + 1, 6, 10, QLatin1Char('0'));
+            const QString absPath = QDir(dir).filePath(rel);
+            QDir().mkpath(QFileInfo(absPath).absolutePath());
+            std::vector<float> scaled(frameN, 0.0f);
+            for (std::size_t k = 0; k < frameN; ++k) {
+                const float att = projAtt[static_cast<std::size_t>(i) * frameN + k];
+                scaled[k] = static_cast<float>(std::clamp(i0Val * std::exp(-static_cast<double>(att)), 1.0, 65535.0));
+            }
+            ASSERT_TRUE(helical::saveSliceTiffUInt16(absPath, scaled.data(), roiW, roiH, 1.0, 0.0f, 65535.0f));
+            QFile tf(absPath);
+            ASSERT_TRUE(tf.open(QIODevice::ReadOnly));
+            const QByteArray tb = tf.readAll();
+            tf.close();
+            CommittedProjectionRecord r;
+            r.schemaVersion = 1;
+            r.runId = w.runId;
+            r.projectionIndex = i + 1;
+            r.sourceFrameFirst = i + 1;
+            r.sourceFrameLast = i + 1;
+            r.averagedFrames = 1;
+            r.aggregationVersion = QStringLiteral("single-u16-v1");
+            r.relativePath = rel;
+            r.pixelFormat = QStringLiteral("UInt16");
+            r.storageContainer = QStringLiteral("tiff");
+            r.width = roiW; r.height = roiH;
+            r.byteLength = tb.size();
+            r.sha256 = sha256Hex(tb);
+            r.appliedCorrections = {true, true, true};
+            r.cumulativeAngleDeg = static_cast<double>(i) * (spanDeg / views);
+            r.txMm = tx ? 130.0 : 0.0;
+            r.poseSource = PoseSource::Measured;
+            r.poseTrusted = true;
+            r.timeSource = QStringLiteral("HardwareExposureSync");
+            w.committed.push_back(r);
+            QJsonObject lineObj{
+                {QStringLiteral("schemaVersion"), 1},
+                {QStringLiteral("runId"), r.runId},
+                {QStringLiteral("projectionIndex"), r.projectionIndex},
+                {QStringLiteral("sourceFrameRange"), QJsonArray{r.sourceFrameFirst, r.sourceFrameLast}},
+                {QStringLiteral("averagedFrames"), 1},
+                {QStringLiteral("aggregationVersion"), r.aggregationVersion},
+                {QStringLiteral("relativePath"), r.relativePath},
+                {QStringLiteral("pixelFormat"), r.pixelFormat},
+                {QStringLiteral("storageContainer"), r.storageContainer},
+                {QStringLiteral("width"), r.width}, {QStringLiteral("height"), r.height},
+                {QStringLiteral("byteLength"), r.byteLength},
+                {QStringLiteral("sha256"), r.sha256},
+                {QStringLiteral("appliedCorrections"),
+                 QJsonObject{{QStringLiteral("offsetApplied"), true},
+                             {QStringLiteral("gainApplied"), true},
+                             {QStringLiteral("defectMapApplied"), true}}},
+                {QStringLiteral("cumulativeAngleDeg"), r.cumulativeAngleDeg},
+                {QStringLiteral("szMm"), 0.0}, {QStringLiteral("dzMm"), 0.0},
+                {QStringLiteral("txMm"), r.txMm},
+                {QStringLiteral("poseSource"), QStringLiteral("Measured")},
+                {QStringLiteral("poseTrusted"), true},
+                {QStringLiteral("timeSource"), r.timeSource}};
+            QFile jf(QDir(dir).filePath(QStringLiteral("projections.committed.jsonl")));
+            ASSERT_TRUE(jf.open(QIODevice::WriteOnly | QIODevice::Append));
+            jf.write(QJsonDocument(lineObj).toJson(QJsonDocument::Compact) + "\n");
+        }
+        w.writeFinalJson(QStringLiteral("Completed"), views, true);
+    };
+
+    QTemporaryDir txDir;
+    ASSERT_TRUE(txDir.isValid());
+    writeV1Archive(txDir.path(), QStringLiteral("tx_vvox"), true, 360.0, nViews, fpTx.projections);
+
+    auto readMeta = [](const QString &dir) {
+        QFile f(QDir(dir).filePath(QStringLiteral("recon_metadata.json")));
+        EXPECT_TRUE(f.open(QIODevice::ReadOnly));
+        return QJsonDocument::fromJson(f.readAll()).object();
+    };
+    auto readFirstSlice = [](const QString &dir, int *outW, int *outH) {
+        const auto ds = helical::scanProjectionDataset(dir);
+        EXPECT_TRUE(ds.valid && !ds.framePaths.isEmpty()) << ds.errorText.toStdString();
+        const int idx = std::min(5, static_cast<int>(ds.framePaths.size()) - 1);
+        helical::HelicalGeometryParams hp = ds.detectedParams;
+        hp.verticalFlip = false;
+        std::vector<float> pix;
+        QString err;
+        EXPECT_TRUE(helical::loadProjectionFloat32(ds, hp, idx, &pix, &err)) << err.toStdString();
+        if (outW) *outW = hp.detCols;
+        if (outH) *outH = hp.detRows;
+        return pix;
+    };
+
+    // 1) ManualFixed: change ONLY vCenterPx 15.5 -> 20.25 with u=40.25, voxel=0.5
+    QTemporaryDir outV15, outV20, outDirectV;
+    ASSERT_TRUE(outV15.isValid() && outV20.isValid() && outDirectV.isValid());
+
+    ReconGeometry req;
+    req.centerPolicy = ReconCenterPolicy::ManualFixed;
+    req.uCorPx = 40.25;
+    req.vCenterPx = 15.5;
+    req.voxelWidthMm = 0.5;
+    req.voxelHeightMm = 0.5;
+
+    ReconExportOptions exp;
+    exp.bitDepth = OutputBitDepth::UInt16;
+    exp.autoEstimateWindow = false;
+    exp.floatMin = 0.0f;
+    exp.floatMax = 0.12f;
+    exp.backend = ReconBackendKind::LeapCpu;
+
+    exp.outputDir = outV15.path();
+    const auto rV15 = exportSessionV1OfficialVolume(txDir.path(), req, manualRoi, exp, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(rV15.batchResult.ok) << rV15.batchResult.errorText.toStdString();
+    EXPECT_EQ(rV15.batchResult.slicesWritten, 12);
+    EXPECT_NEAR(rV15.effectiveUCorPx, 40.25, 1e-6);
+    EXPECT_NEAR(rV15.effectiveVCenterPx, 15.5, 1e-6);
+
+    req.vCenterPx = 20.25;
+    exp.outputDir = outV20.path();
+    const auto rV20 = exportSessionV1OfficialVolume(txDir.path(), req, manualRoi, exp, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(rV20.batchResult.ok) << rV20.batchResult.errorText.toStdString();
+    EXPECT_EQ(rV20.batchResult.slicesWritten, 12);
+    EXPECT_NEAR(rV20.effectiveUCorPx, 40.25, 1e-6);
+    EXPECT_NEAR(rV20.effectiveVCenterPx, 20.25, 1e-6);
+
+    const QJsonObject mV15 = readMeta(outV15.path());
+    const QJsonObject mV20 = readMeta(outV20.path());
+    EXPECT_NEAR(mV15.value(QStringLiteral("effectiveUCorPx")).toDouble(), 40.25, 1e-6);
+    EXPECT_NEAR(mV15.value(QStringLiteral("effectiveVCenterPx")).toDouble(), 15.5, 1e-6);
+    EXPECT_NEAR(mV20.value(QStringLiteral("effectiveUCorPx")).toDouble(), 40.25, 1e-6);
+    EXPECT_NEAR(mV20.value(QStringLiteral("effectiveVCenterPx")).toDouble(), 20.25, 1e-6);
+
+    int w15 = 0, h15 = 0, w20 = 0, h20 = 0;
+    const auto s15 = readFirstSlice(outV15.path(), &w15, &h15);
+    const auto s20 = readFirstSlice(outV20.path(), &w20, &h20);
+    ASSERT_EQ(w15, 80); ASSERT_EQ(h15, 80);
+    ASSERT_EQ(w20, 80); ASSERT_EQ(h20, 80);
+    float maxVDiff = 0.0f;
+    for (std::size_t i = 0; i < s15.size(); ++i) maxVDiff = std::max(maxVDiff, std::abs(s15[i] - s20[i]));
+    EXPECT_GT(maxVDiff, 500.0f) << "Changing manual fixed v=15.5->20.25 MUST change official exported slices";
+
+    // Direct mode MUST continue locking archive v=15.5 even if requestedGeom.vCenterPx=20.25
+    req.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+    req.vCenterPx = 20.25;
+    exp.outputDir = outDirectV.path();
+    const auto rDirV = exportSessionV1OfficialVolume(txDir.path(), req, manualRoi, exp, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(rDirV.batchResult.ok) << rDirV.batchResult.errorText.toStdString();
+    EXPECT_NEAR(readMeta(outDirectV.path()).value(QStringLiteral("effectiveVCenterPx")).toDouble(), 15.5, 1e-6);
+
+    // 2) Checkpoint / digest conflict when ONLY manual V changes (15.5 -> 20.25)
+    {
+        auto src = std::make_shared<CommittedStreamProjectionSource>();
+        QString openErr;
+        ASSERT_TRUE(src->open(txDir.path(), &openErr)) << openErr.toStdString();
+        QTemporaryDir ckOut;
+        ASSERT_TRUE(ckOut.isValid());
+        IncrementalSessionOptions o1;
+        o1.exportOpts = exp;
+        o1.exportOpts.outputDir = ckOut.path();
+        o1.centerPolicy = ReconCenterPolicy::ManualFixed;
+        o1.hasManualUCorOverride = true;
+        o1.manualUCorOverridePx = 40.25;
+        o1.hasManualVCenterOverride = true;
+        o1.manualVCenterOverridePx = 15.5;
+        o1.hardwareProfile = HardwareProfile::CpuOnly;
+        o1.maxViewsPerIncrementalUnit = 8;
+
+        IncrementalSessionOptions o2 = o1;
+        o2.manualVCenterOverridePx = 20.25;
+        EXPECT_NE(computeReconOptionsDigestSha256(src->header(), manualRoi, o1),
+                  computeReconOptionsDigestSha256(src->header(), manualRoi, o2));
+
+        IncrementalSessionOptions oVox = o1;
+        oVox.voxelWidthOverrideMm = 1.0;
+        oVox.voxelHeightOverrideMm = 1.0;
+        EXPECT_NE(computeReconOptionsDigestSha256(src->header(), manualRoi, o1),
+                  computeReconOptionsDigestSha256(src->header(), manualRoi, oVox));
+
+        IncrementalSessionOptions oProj = o1;
+        oProj.projectorModel = ProjectorModel::VoxelDriven;
+        EXPECT_NE(computeReconOptionsDigestSha256(src->header(), manualRoi, o1),
+                  computeReconOptionsDigestSha256(src->header(), manualRoi, oProj));
+
+        IncrementalSessionOptions oShort = o1;
+        oShort.shortScanMode = ShortScanMode::ForceOff;
+        EXPECT_NE(computeReconOptionsDigestSha256(src->header(), manualRoi, o1),
+                  computeReconOptionsDigestSha256(src->header(), manualRoi, oShort));
+
+        LeapIncrementalReconSession s1;
+        ASSERT_TRUE(s1.open(src, manualRoi, o1, &openErr)) << openErr.toStdString();
+        s1.requestPause(QStringLiteral("test-v-conflict"));
+        const auto st = s1.stepIncremental();
+        ASSERT_TRUE(st.ok);
+        ASSERT_EQ(st.state, SessionRunState::Paused);
+
+        LeapIncrementalReconSession s2;
+        QString conflictErr;
+        EXPECT_FALSE(s2.open(src, manualRoi, o2, &conflictErr));
+        EXPECT_EQ(s2.state(), SessionRunState::Conflict) << conflictErr.toStdString();
+    }
+
+    // 3) Voxel size 0.5 -> 1.0 mm parity in BOTH Direct and ManualFixed: 80x80x12 -> 40x40x6
+    for (ReconCenterPolicy pol : {ReconCenterPolicy::AcquisitionGeometryDirect, ReconCenterPolicy::ManualFixed}) {
+        QTemporaryDir outVox1;
+        ASSERT_TRUE(outVox1.isValid());
+        ReconGeometry rVox;
+        rVox.centerPolicy = pol;
+        rVox.uCorPx = 40.25;
+        rVox.vCenterPx = 15.5;
+        rVox.voxelWidthMm = 1.0;
+        rVox.voxelHeightMm = 1.0;
+        rVox.projectorModel = ProjectorModel::VoxelDriven;
+        exp.outputDir = outVox1.path();
+        const auto rOut = exportSessionV1OfficialVolume(txDir.path(), rVox, manualRoi, exp, HardwareProfile::CpuOnly);
+        ASSERT_TRUE(rOut.batchResult.ok) << rOut.batchResult.errorText.toStdString();
+        EXPECT_EQ(rOut.batchResult.slicesWritten, 6);
+        const QJsonObject m = readMeta(outVox1.path());
+        EXPECT_NEAR(m.value(QStringLiteral("voxelWidthMm")).toDouble(), 1.0, 1e-6);
+        EXPECT_NEAR(m.value(QStringLiteral("voxelHeightMm")).toDouble(), 1.0, 1e-6);
+        EXPECT_EQ(m.value(QStringLiteral("sliceWidth")).toInt(), 40);
+        EXPECT_EQ(m.value(QStringLiteral("sliceHeight")).toInt(), 40);
+        EXPECT_EQ(m.value(QStringLiteral("projectorModel")).toInt(), static_cast<int>(ProjectorModel::VoxelDriven));
+        int sw = 0, sh = 0;
+        (void)readFirstSlice(outVox1.path(), &sw, &sh);
+        EXPECT_EQ(sw, 40);
+        EXPECT_EQ(sh, 40);
+    }
+
+    // 4) ShortScanMode forwarding (Auto vs ForceOff) on 220-deg short-scan circular v1 archive
+    {
+        const auto fpShort = makeFwd(false, 220.0, 30);
+        ASSERT_TRUE(fpShort.ok);
+        QTemporaryDir shortDir, outAuto, outOff;
+        ASSERT_TRUE(shortDir.isValid() && outAuto.isValid() && outOff.isValid());
+        writeV1Archive(shortDir.path(), QStringLiteral("circ_short"), false, 220.0, 30, fpShort.projections);
+        ReconGeometry gS;
+        gS.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+        gS.voxelWidthMm = 1.0;
+        gS.voxelHeightMm = 1.0;
+        gS.shortScanMode = ShortScanMode::Auto;
+        exp.outputDir = outAuto.path();
+        const auto rAuto = exportSessionV1OfficialVolume(shortDir.path(), gS, manualRoi, exp, HardwareProfile::CpuOnly);
+        ASSERT_TRUE(rAuto.batchResult.ok) << rAuto.batchResult.errorText.toStdString();
+        gS.shortScanMode = ShortScanMode::ForceOff;
+        exp.outputDir = outOff.path();
+        const auto rOff = exportSessionV1OfficialVolume(shortDir.path(), gS, manualRoi, exp, HardwareProfile::CpuOnly);
+        ASSERT_TRUE(rOff.batchResult.ok) << rOff.batchResult.errorText.toStdString();
+        EXPECT_EQ(readMeta(outAuto.path()).value(QStringLiteral("shortScanMode")).toInt(), static_cast<int>(ShortScanMode::Auto));
+        EXPECT_EQ(readMeta(outOff.path()).value(QStringLiteral("shortScanMode")).toInt(), static_cast<int>(ShortScanMode::ForceOff));
+        int wa = 0, ha = 0, wo = 0, ho = 0;
+        const auto sa = readFirstSlice(outAuto.path(), &wa, &ha);
+        const auto so = readFirstSlice(outOff.path(), &wo, &ho);
+        float maxSDiff = 0.0f;
+        for (std::size_t i = 0; i < sa.size(); ++i) maxSDiff = std::max(maxSDiff, std::abs(sa[i] - so[i]));
+        EXPECT_GT(maxSDiff, 100.0f) << "ShortScanMode Auto vs ForceOff must propagate through v1 bridge";
+    }
+}
+
 } // namespace ct::recon

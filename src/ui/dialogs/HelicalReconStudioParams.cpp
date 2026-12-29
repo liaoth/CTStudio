@@ -64,7 +64,7 @@ QFormLayout *addScrollFormTab(QTabWidget *tabs, const QString &title) {
     form->setVerticalSpacing(7);
     form->setHorizontalSpacing(10);
     form->setRowWrapPolicy(QFormLayout::DontWrapRows);
-    form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     auto *scroll = ui::wrapScrollableBody(body, tabs);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -88,6 +88,12 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     inputDirEdit_ = new QLineEdit;
     inputDirEdit_->setObjectName(QStringLiteral("HelicalInputDirEdit"));
     inputDirEdit_->setPlaceholderText(ct::i18n::tr("Select projection folder (.rvct / .tif / raw / CTStudio)..."));
+    connect(inputDirEdit_, &QLineEdit::textChanged, this, [this]() {
+        if (syncingUi_ || busy_) return;
+        setBusyState(false, isLoadedInputMatchingCurrentDir()
+                                ? ct::i18n::tr("Scouts Ready")
+                                : ct::i18n::tr("Reload Required"));
+    });
     auto *browseInBtn = new QPushButton(ct::i18n::tr("Browse"));
     browseInBtn->setAutoDefault(false);
     IconManager::instance().bind(browseInBtn, QStringLiteral("folder_open"), 16);
@@ -210,11 +216,12 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     connect(centerPolicyCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             &HelicalReconStudioDialog::updateCenterPolicyUi);
     centerSourceLabel_ = makeNoteLabel(ct::i18n::tr("Source: Auto / Manual"));
-    centerSourceLabel_->setWordWrap(true);
-    centerSourceLabel_->setMinimumWidth(0);
-    centerSourceLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::MinimumExpanding);
+    centerSourceLabel_->setMinimumWidth(120);
+    corResultLabel_ = makeNoteLabel(ct::i18n::tr("Enter COR manually or run One-Click COR."));
+    corResultLabel_->setMinimumWidth(120);
     fCor->addRow(ct::i18n::tr("Center Mode"), centerPolicyCombo_);
     fCor->addRow(ct::i18n::tr("Center Source"), centerSourceLabel_);
+    fCor->addRow(ct::i18n::tr("Calibration Status"), corResultLabel_);
 
     corSpin_ = makeDblSpin(0.0, 16384.0, 1011.0, 2, 0.5, QStringLiteral(" px"));
     auto *corBox = new QVBoxLayout;
@@ -253,10 +260,6 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     corBinCombo_ = makeSafeCombo();
     corBinCombo_->addItem(ct::i18n::tr("2x Fast Sweep (Recommended)"), 2);
     corBinCombo_->addItem(ct::i18n::tr("1x Full-Resolution Sweep"), 1);
-    corResultLabel_ = makeNoteLabel(ct::i18n::tr("Enter COR manually or run One-Click COR."));
-    corResultLabel_->setWordWrap(true);
-    corResultLabel_->setMinimumWidth(0);
-    corResultLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::MinimumExpanding);
 
     fCor->addRow(corUseProjInitCheck_);
     fCor->addRow(ct::i18n::tr("Coarse Half-Range"), corCoarseHalfSpin_);
@@ -264,7 +267,6 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     fCor->addRow(ct::i18n::tr("Fine Half-Range"), corFineHalfSpin_);
     fCor->addRow(ct::i18n::tr("Fine Step"), corFineStepSpin_);
     fCor->addRow(ct::i18n::tr("Sweep Resolution"), corBinCombo_);
-    fCor->addRow(ct::i18n::tr("Calibration Status"), corResultLabel_);
     fCor->addRow(ui::createDividerLine(paramTabs_));
 
     buildDarkFieldSection(fCor);
@@ -728,12 +730,13 @@ void HelicalReconStudioDialog::updateRawSizeValidation() {
 }
 
 void HelicalReconStudioDialog::updateAirModeControlStates() {
+    const bool lockHw = scanInfo_.valid && scanInfo_.isSessionV1Archive;
     const auto mode = static_cast<recon::AirFieldMode>(airModeCombo_->currentData().toInt());
-    airStartSpin_->setEnabled(mode == recon::AirFieldMode::CustomFrameRange);
-    airEndSpin_->setEnabled(mode == recon::AirFieldMode::CustomFrameRange);
-    airFileEdit_->setEnabled(mode == recon::AirFieldMode::ExternalFile);
-    airBrowseBtn_->setEnabled(mode == recon::AirFieldMode::ExternalFile);
-    airFixedSpin_->setEnabled(mode == recon::AirFieldMode::FixedScalar);
+    airStartSpin_->setEnabled(!lockHw && mode == recon::AirFieldMode::CustomFrameRange);
+    airEndSpin_->setEnabled(!lockHw && mode == recon::AirFieldMode::CustomFrameRange);
+    airFileEdit_->setEnabled(!lockHw && mode == recon::AirFieldMode::ExternalFile);
+    airBrowseBtn_->setEnabled(!lockHw && mode == recon::AirFieldMode::ExternalFile);
+    airFixedSpin_->setEnabled(!lockHw && mode == recon::AirFieldMode::FixedScalar);
 }
 
 void HelicalReconStudioDialog::syncRoiToCanvases() {

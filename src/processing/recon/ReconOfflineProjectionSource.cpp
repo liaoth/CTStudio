@@ -478,10 +478,14 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
                                      const ReconRoiBox &currentRoi,
                                      RoiValidReconCoverage *outCoverage,
                                      QString *outBlockReason,
-                                     const IProjectionSource *source) {
+                                     const IProjectionSource *source,
+                                     double lockedVCenterPx) {
     ReconSessionHeader evalHeader = baseHeader;
     if (std::isfinite(lockedUCorPx)) {
         evalHeader.detector.corResidualPx = lockedUCorPx - evalHeader.detector.principalPointOutputX;
+    }
+    if (std::isfinite(lockedVCenterPx)) {
+        evalHeader.detector.principalPointOutputY = lockedVCenterPx;
     }
     RoiValidReconCoverage cov = computeRoiValidReconCoverage(evalHeader);
     auto finishFail = [&](const QString &reason) {

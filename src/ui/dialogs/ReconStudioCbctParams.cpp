@@ -374,14 +374,41 @@ void HelicalReconStudioDialog::updateModalityControlStates() {
         }
     }
     updateArtifactControlStates();
+    updateV1ArchiveFieldLocks();
+}
+
+void HelicalReconStudioDialog::updateV1ArchiveFieldLocks() {
+    const bool lockHw = scanInfo_.valid && scanInfo_.isSessionV1Archive;
+    const bool en = !lockHw;
+    for (QWidget *w : std::initializer_list<QWidget *>{
+             sodSpin_, sddSpin_, pixelSizeSpin_, totalFramesSpin_, detRowsSpin_, detColsSpin_,
+             rotDirCombo_, vFlipCheck_, detTiltSpin_, startAngleSpin_, angularSpanSpin_,
+             anglesCsvEdit_, anglesCsvBrowseBtn_, offsetScanCheck_,
+             pitchSpin_, turnsSpin_, projsPerTurnSpin_, helicalDirCombo_,
+             rawForceBinaryCheck_, rawHeaderBytesSpin_, rawPixelTypeCombo_, rawBigEndianCheck_,
+             darkModeCombo_, airModeCombo_, airDriftCheck_, airBorderSpin_}) {
+        if (w) w->setEnabled(en);
+    }
+    if (modalityCombo_) modalityCombo_->setEnabled(!busy_ && en);
+    if (lockHw) {
+        for (QWidget *w : std::initializer_list<QWidget *>{
+                 darkFileEdit_, darkBrowseBtn_, darkFixedSpin_,
+                 airStartSpin_, airEndSpin_, airFileEdit_, airBrowseBtn_, airFixedSpin_}) {
+            if (w) w->setEnabled(false);
+        }
+    } else {
+        updateDarkModeControlStates();
+        updateAirModeControlStates();
+    }
 }
 
 void HelicalReconStudioDialog::updateDarkModeControlStates() {
     if (!darkModeCombo_) return;
+    const bool lockHw = scanInfo_.valid && scanInfo_.isSessionV1Archive;
     const auto dm = static_cast<recon::DarkFieldMode>(darkModeCombo_->currentData().toInt());
-    if (darkFileEdit_) darkFileEdit_->setEnabled(dm == recon::DarkFieldMode::ExternalFile);
-    if (darkBrowseBtn_) darkBrowseBtn_->setEnabled(dm == recon::DarkFieldMode::ExternalFile);
-    if (darkFixedSpin_) darkFixedSpin_->setEnabled(dm == recon::DarkFieldMode::FixedScalar);
+    if (darkFileEdit_) darkFileEdit_->setEnabled(!lockHw && dm == recon::DarkFieldMode::ExternalFile);
+    if (darkBrowseBtn_) darkBrowseBtn_->setEnabled(!lockHw && dm == recon::DarkFieldMode::ExternalFile);
+    if (darkFixedSpin_) darkFixedSpin_->setEnabled(!lockHw && dm == recon::DarkFieldMode::FixedScalar);
 }
 
 void HelicalReconStudioDialog::onBrowseDarkFile() {
@@ -466,7 +493,7 @@ void HelicalReconStudioDialog::updateCenterPolicyUi() {
     for (QPushButton *b : corNudgeBtns_) {
         if (b) b->setEnabled(!direct);
     }
-    if (autoCorBtn_) autoCorBtn_->setEnabled(!busy_ && scanInfo_.valid && !direct);
+    if (autoCorBtn_) autoCorBtn_->setEnabled(!busy_ && isLoadedInputMatchingCurrentDir() && !direct);
     if (corResultLabel_) {
         if (direct) {
             corResultLabel_->setText(ct::i18n::tr("Acquisition Geometry Direct: image search disabled (u/v locked)."));

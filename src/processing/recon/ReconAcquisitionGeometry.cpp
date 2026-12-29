@@ -582,13 +582,17 @@ bool configureSessionInitialCorState(const ReconSessionHeader &header,
 
     if (options.centerPolicy == ReconCenterPolicy::ManualFixed ||
         header.detector.corInitMode == CorInitMode::LockedManual) {
-        const double useU = (options.centerPolicy == ReconCenterPolicy::ManualFixed &&
-                             options.hasManualUCorOverride &&
+        const bool isManualFixed = (options.centerPolicy == ReconCenterPolicy::ManualFixed);
+        const double useU = (isManualFixed && options.hasManualUCorOverride &&
                              std::isfinite(options.manualUCorOverridePx))
                                 ? options.manualUCorOverridePx
                                 : header.detector.effectiveCenterColPx();
+        const double useV = (isManualFixed && options.hasManualVCenterOverride &&
+                             std::isfinite(options.manualVCenterOverridePx))
+                                ? options.manualVCenterOverridePx
+                                : header.detector.principalPointOutputY;
         if (outUCorPx) *outUCorPx = useU;
-        if (outVCenterPx) *outVCenterPx = header.detector.principalPointOutputY;
+        if (outVCenterPx) *outVCenterPx = useV;
         corRecord->status = CorSolveStatus::NotRequired;
         corRecord->centerSource = CorCenterSource::LockedManual;
         corRecord->solvedCorResidualPx = useU - header.detector.principalPointOutputX;

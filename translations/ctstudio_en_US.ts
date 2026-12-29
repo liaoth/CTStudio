@@ -5779,6 +5779,9 @@ Verification evidence: %5</translation></message>
     <message><source>Dual Color (Cyan Primary + Amber Mirrored)</source><translation>Dual Color (Cyan Primary + Amber Mirrored)</translation></message>
     <message><source>Primary Angles Only</source><translation>Primary Angles Only</translation></message>
     <message><source>Mirrored Opposite Only</source><translation>Mirrored Opposite Only</translation></message>
+    <message><source>Reload Required</source><translation>Reload Required</translation></message>
+    <message><source>Loading new directory...</source><translation>Loading new directory...</translation></message>
+    <message><source>Input directory is not loaded or failed to load; please reload a valid dataset first.</source><translation>Input directory is not loaded or failed to load; please reload a valid dataset first.</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

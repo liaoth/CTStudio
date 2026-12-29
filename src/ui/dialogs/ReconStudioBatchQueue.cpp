@@ -612,7 +612,7 @@ void HelicalReconStudioDialog::onBatchSaveConfigToRow() {
     const auto probe = recon::scanReconDataset(it.inputDir, g.forceRawBinary);
     if (probe.valid && (probe.isSessionV1Archive || probe.detectedGeometry.txOffset.enabled ||
                         std::abs(probe.detectedGeometry.txOffset.mechanicalOffsetMm()) > 1e-6)) {
-        recon::applySharedTemplatePreservingScanHardware(g, probe, &g);
+        recon::applySharedTemplatePreservingScanHardware(g, probe, &g, /*preserveVoxelAndManualCenter=*/true);
     } else if (probe.valid && probe.hasMetadataFile &&
                (g.txOffset.enabled || std::abs(g.txOffset.mechanicalOffsetMm()) > 1e-6)) {
         g.txOffset = recon::TxOffsetConfig{};

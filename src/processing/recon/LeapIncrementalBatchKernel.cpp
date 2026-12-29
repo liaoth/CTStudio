@@ -299,7 +299,9 @@ bool LeapIncrementalReconSession::accumulateViewBatchIntoSlabs(int firstIdx1Base
 
     const double tauMm = geom_.txOffset.effectiveTauMm();
     const double spanAbs = std::abs(header_.plannedAngularSpanDeg);
-    const bool applyParker = !geom_.offsetScan && spanAbs < 359.5 && spanAbs >= 180.0;
+    const bool applyParker = !geom_.offsetScan &&
+                             ((geom_.shortScanMode == ShortScanMode::ForceOn) ||
+                              (geom_.shortScanMode == ShortScanMode::Auto && spanAbs < 359.5 && spanAbs >= 180.0));
     const double betaMaxRad = spanAbs * kPi / 180.0;
     const double gammaRad = std::asin(std::clamp(tauMm / std::hypot(geom_.sodMm, tauMm), -0.99, 0.99));
     const double uMin = (0.0 - geom_.uCorPx) * geom_.pixelWidthMm / geom_.sddMm;

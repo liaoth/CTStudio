@@ -293,9 +293,10 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
         geom.totalFrames = actualFrames;
         if (info.isSessionV1Archive) {
             // Preserve immutable v1 archive hardware geometry (measured TX, offsetScan, modality,
-            // detector/trajectory, intensity domain) and inherit ONLY shared recon recipe fields.
+            // detector/trajectory, intensity domain) and inherit ONLY shared recon recipe fields
+            // (plus per-row voxel size & manual u/v when item.useCustomGeometry is enabled).
             const ReconGeometry &srcTpl = item.useCustomGeometry ? item.customGeometry : geom;
-            applySharedTemplatePreservingScanHardware(srcTpl, info, &geom);
+            applySharedTemplatePreservingScanHardware(srcTpl, info, &geom, item.useCustomGeometry);
             if (!item.useCustomGeometry) {
                 geom.artifacts = options.artifactsTemplate;
                 geom.filterKernel = options.cbctFilterKernel;

@@ -393,7 +393,7 @@ void HelicalReconStudioDialog::setCorStripExpanded(bool expanded) {
 
 void HelicalReconStudioDialog::setBusyState(bool busy, const QString &badgeText) {
     busy_ = busy;
-    const bool hasData = scanInfo_.valid;
+    const bool hasData = isLoadedInputMatchingCurrentDir();
     const bool directAcq = centerPolicyCombo_ &&
                            static_cast<recon::ReconCenterPolicy>(centerPolicyCombo_->currentData().toInt()) ==
                                recon::ReconCenterPolicy::AcquisitionGeometryDirect;
@@ -401,11 +401,12 @@ void HelicalReconStudioDialog::setBusyState(bool busy, const QString &badgeText)
     autoCorBtn_->setEnabled(!busy && hasData && !directAcq);
     previewBtn_->setEnabled(!busy && hasData);
     exportBtn_->setEnabled(!busy && hasData);
-    openMainBtn_->setEnabled(!busy && lastSlice_.ok && hooks_.openInMainWindow);
+    openMainBtn_->setEnabled(!busy && hasData && lastSlice_.ok && hooks_.openInMainWindow);
     stopBtn_->setEnabled(busy);
     paramTabs_->setEnabled(!busy);
-    if (modalityCombo_) modalityCombo_->setEnabled(!busy);
+    if (modalityCombo_) modalityCombo_->setEnabled(!busy && !(hasData && scanInfo_.isSessionV1Archive));
     if (backendCombo_) backendCombo_->setEnabled(!busy);
+    if (!busy) updateV1ArchiveFieldLocks();
     updateBatchQueueControls();
 
     ui::setTextIfChanged(statusBadge_, badgeText);

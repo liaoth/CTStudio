@@ -52,14 +52,27 @@ SessionV1ExportOutcome exportSessionV1OfficialVolume(
     sOpts.exportOpts = exportOpts;
     sOpts.artifacts = requestedGeom.artifacts;
     sOpts.filterKernel = requestedGeom.filterKernel;
+    sOpts.projectorModel = requestedGeom.projectorModel;
+    sOpts.shortScanMode = requestedGeom.shortScanMode;
+    if (std::isfinite(requestedGeom.voxelWidthMm) && requestedGeom.voxelWidthMm > 1e-6) {
+        sOpts.voxelWidthOverrideMm = requestedGeom.voxelWidthMm;
+    }
+    if (std::isfinite(requestedGeom.voxelHeightMm) && requestedGeom.voxelHeightMm > 1e-6) {
+        sOpts.voxelHeightOverrideMm = requestedGeom.voxelHeightMm;
+    }
     sOpts.hardwareProfile = hardwareProfile;
     sOpts.centerPolicy = requestedGeom.centerPolicy;
     sOpts.allowUnverifiedPreview = false;
     sOpts.executeDeferredStage2InFinalize = true;
-    if (requestedGeom.centerPolicy == ReconCenterPolicy::ManualFixed &&
-        std::isfinite(requestedGeom.uCorPx) && requestedGeom.uCorPx >= 0.0) {
-        sOpts.hasManualUCorOverride = true;
-        sOpts.manualUCorOverridePx = requestedGeom.uCorPx;
+    if (requestedGeom.centerPolicy == ReconCenterPolicy::ManualFixed) {
+        if (std::isfinite(requestedGeom.uCorPx) && requestedGeom.uCorPx >= 0.0) {
+            sOpts.hasManualUCorOverride = true;
+            sOpts.manualUCorOverridePx = requestedGeom.uCorPx;
+        }
+        if (std::isfinite(requestedGeom.vCenterPx)) {
+            sOpts.hasManualVCenterOverride = true;
+            sOpts.manualVCenterOverridePx = requestedGeom.vCenterPx;
+        }
     }
 
     std::unique_ptr<IIncrementalReconSession> session;
@@ -124,7 +137,9 @@ SessionV1ExportOutcome exportSessionV1OfficialVolume(
     out.vCenterSearchCalls = fin.progress.corRecord.vCenterSearchInvocationCount;
     out.corSearchCalls = fin.progress.corRecord.autoCorSearchInvocationCount;
     out.effectiveUCorPx = hdr.detector.principalPointOutputX + fin.progress.corRecord.solvedCorResidualPx;
-    out.effectiveVCenterPx = hdr.detector.principalPointOutputY;
+    out.effectiveVCenterPx = (sOpts.centerPolicy == ReconCenterPolicy::ManualFixed && sOpts.hasManualVCenterOverride)
+                                 ? sOpts.manualVCenterOverridePx
+                                 : hdr.detector.principalPointOutputY;
 
     if (cancelFlag && cancelFlag->load()) {
         out.batchResult.ok = false;
@@ -160,18 +175,35 @@ SessionV1ExportOutcome exportSessionV1OfficialVolume(
 
 void applySharedTemplatePreservingScanHardware(const ReconGeometry &sharedTemplate,
                                                const ReconDatasetInfo &targetProbe,
-                                               ReconGeometry *dstGeom) {
+                                               ReconGeometry *dstGeom,
+                                               bool preserveVoxelAndManualCenter) {
     if (!dstGeom) return;
     if (targetProbe.valid && targetProbe.isSessionV1Archive) {
         // Immutable v1 archive: preserve ALL per-scan hardware/acquisition geometry (TX, offsetScan,
         // modality, detector dims/pitch, SOD/SDD, angles, verticalFlip, raw format) and copy ONLY
-        // shared reconstruction recipe settings (centerPolicy, filterKernel, projector, artifacts).
+        // shared reconstruction recipe settings (centerPolicy, filterKernel, projector, shortScan, artifacts).
         ReconGeometry g = targetProbe.detectedGeometry;
         g.centerPolicy = sharedTemplate.centerPolicy;
         g.filterKernel = sharedTemplate.filterKernel;
         g.projectorModel = sharedTemplate.projectorModel;
         g.shortScanMode = sharedTemplate.shortScanMode;
         g.artifacts = sharedTemplate.artifacts;
+        if (preserveVoxelAndManualCenter) {
+            if (std::isfinite(sharedTemplate.voxelWidthMm) && sharedTemplate.voxelWidthMm > 1e-6) {
+                g.voxelWidthMm = sharedTemplate.voxelWidthMm;
+            }
+            if (std::isfinite(sharedTemplate.voxelHeightMm) && sharedTemplate.voxelHeightMm > 1e-6) {
+                g.voxelHeightMm = sharedTemplate.voxelHeightMm;
+            }
+            if (sharedTemplate.centerPolicy == ReconCenterPolicy::ManualFixed) {
+                if (std::isfinite(sharedTemplate.uCorPx) && sharedTemplate.uCorPx >= 0.0) {
+                    g.uCorPx = sharedTemplate.uCorPx;
+                }
+                if (std::isfinite(sharedTemplate.vCenterPx)) {
+                    g.vCenterPx = sharedTemplate.vCenterPx;
+                }
+            }
+        }
         *dstGeom = std::move(g);
         return;
     }

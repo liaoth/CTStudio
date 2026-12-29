@@ -60,6 +60,15 @@ bool LeapIncrementalReconSession::open(std::shared_ptr<IProjectionSource> source
 
     geom_ = header_.toBaseReconGeometry();
     geom_.filterKernel = options_.filterKernel;
+    geom_.projectorModel = options_.projectorModel;
+    geom_.shortScanMode = options_.shortScanMode;
+    if (std::isfinite(options_.voxelWidthOverrideMm) && options_.voxelWidthOverrideMm > 1e-6) {
+        geom_.voxelWidthMm = options_.voxelWidthOverrideMm;
+        geom_.voxelHeightMm = (std::isfinite(options_.voxelHeightOverrideMm) && options_.voxelHeightOverrideMm > 1e-6)
+                                  ? options_.voxelHeightOverrideMm : options_.voxelWidthOverrideMm;
+    } else if (std::isfinite(options_.voxelHeightOverrideMm) && options_.voxelHeightOverrideMm > 1e-6) {
+        geom_.voxelHeightMm = options_.voxelHeightOverrideMm;
+    }
 
     nx_ = roi_.nx(geom_.voxelWidthMm);
     ny_ = roi_.ny(geom_.voxelWidthMm);
@@ -539,9 +548,9 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
         return out;
     }
 
-    // Recompute ROI/TX coverage & final measured angular integrity using locked COR before any official publish.
+    // Recompute ROI/TX coverage & final measured angular integrity using locked COR/V before any official publish.
     QString covErr;
-    if (!evaluateOfficialPublishCoverage(header_, geom_.uCorPx, roi_, &out.coverage, &covErr, source_.get())) {
+    if (!evaluateOfficialPublishCoverage(header_, geom_.uCorPx, roi_, &out.coverage, &covErr, source_.get(), geom_.vCenterPx)) {
         finalizeTerminalStateLocked(SessionRunState::Failed);
         out.ok = false;
         out.publishable = false;
@@ -754,6 +763,12 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
         meta.insert(QStringLiteral("solvedCorResidualPx"), progress_.corRecord.solvedCorResidualPx);
         meta.insert(QStringLiteral("effectiveUCorPx"), geom_.uCorPx);
         meta.insert(QStringLiteral("effectiveVCenterPx"), geom_.vCenterPx);
+        meta.insert(QStringLiteral("voxelWidthMm"), geom_.voxelWidthMm);
+        meta.insert(QStringLiteral("voxelHeightMm"), geom_.voxelHeightMm);
+        meta.insert(QStringLiteral("sliceWidth"), nx_);
+        meta.insert(QStringLiteral("sliceHeight"), ny_);
+        meta.insert(QStringLiteral("projectorModel"), static_cast<int>(geom_.projectorModel));
+        meta.insert(QStringLiteral("shortScanMode"), static_cast<int>(geom_.shortScanMode));
         meta.insert(QStringLiteral("reusedProvisionalAccumulation"), progress_.corRecord.reusedProvisionalAccumulation);
         meta.insert(QStringLiteral("replayTriggered"), progress_.corRecord.replayTriggered);
         meta.insert(QStringLiteral("bitDepth"), options_.exportOpts.bitDepth == OutputBitDepth::Float32 ? 32 : 16);
