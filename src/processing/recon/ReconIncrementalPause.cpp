@@ -75,8 +75,8 @@ void LeapIncrementalReconSession::resetLiveStateForFallback() {
     exportedSliceCount_ = 0;
     consumedProjectionCount_ = 0;
     consumedPrefixSha256_.clear();
-    exportFloatMin_ = 0.0f;
-    exportFloatMax_ = 1.0f;
+    exportFloatMin_ = 0.0f; exportFloatMax_ = 1.0f;
+    view1AccumulatedClosedSeam_ = -1;
     for (auto &sp : slabs_) {
         if (sp.resident) {
             sp.accumVolume.assign(static_cast<std::size_t>(sp.zCount) * ny_ * nx_, 0.0f);
@@ -127,8 +127,8 @@ bool LeapIncrementalReconSession::tryRestoreCheckpointOnOpen(QString *error) {
         exportedSliceCount_ = ckMeta.exportedSliceCount;
         consumedProjectionCount_ = ckMeta.consumedProjectionCount;
         consumedPrefixSha256_ = ckMeta.consumedPrefixSha256;
-        exportFloatMin_ = ckMeta.exportFloatMin;
-        exportFloatMax_ = ckMeta.exportFloatMax;
+        exportFloatMin_ = ckMeta.exportFloatMin; exportFloatMax_ = ckMeta.exportFloatMax;
+        view1AccumulatedClosedSeam_ = ckMeta.view1AccumulatedClosedSeam;
         if (ckMeta.parkedPhase == SessionExecutionPhase::FinalExport) {
             pendingWork_.requiresFullRecompute = false;
             pendingWork_.deferredArtifacts.clear();
@@ -299,9 +299,8 @@ bool LeapIncrementalReconSession::saveCurrentCheckpoint(SessionExecutionPhase ph
     meta.exportedSliceCount = exportedSliceCount_;
     meta.consumedProjectionCount = consumedCount;
     meta.consumedPrefixSha256 = prefixSha;
-    meta.exportFloatMin = exportFloatMin_;
-    meta.exportFloatMax = exportFloatMax_;
-    meta.activeUCorPx = geom_.uCorPx;
+    meta.exportFloatMin = exportFloatMin_; meta.exportFloatMax = exportFloatMax_;
+    meta.activeUCorPx = geom_.uCorPx; meta.view1AccumulatedClosedSeam = view1AccumulatedClosedSeam_;
     meta.corRecord = progress_.corRecord;
     meta.layout = buildLeapLayout(header_, nx_, ny_, totalNz_, slabs_, progress_.processedUpToIndex);
 

@@ -256,6 +256,11 @@ bool LeapIncrementalReconSession::accumulateViewBatchIntoSlabs(int firstIdx1Base
         }
     }
 
+    // Record exact seam weight provenance baked into view #1 (never overwritten by subsequent batches).
+    if (firstIdx1Based == 1) {
+        view1AccumulatedClosedSeam_ = closed360Seam_ ? 1 : 0;
+    }
+
     for (int i = 0; i < batchCount; ++i) {
         const int idx1 = firstIdx1Based + i;
         const double leftDeg = (i == 0) ? prevAngleDeg : recs[static_cast<std::size_t>(i - 1)].cumulativeAngleDeg;

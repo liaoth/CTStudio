@@ -133,9 +133,8 @@ QByteArray computeCheckpointStateSha256Raw(const SessionCheckpointData &meta) {
     hashI64(h, meta.exportedSliceCount);
     hashI64(h, meta.consumedProjectionCount);
     hashStr(h, meta.consumedPrefixSha256.toLower());
-    hashU64(h, f32CanonicalBits(meta.exportFloatMin));
-    hashU64(h, f32CanonicalBits(meta.exportFloatMax));
-    hashU64(h, f64CanonicalBits(meta.activeUCorPx));
+    hashU64(h, f32CanonicalBits(meta.exportFloatMin)); hashU64(h, f32CanonicalBits(meta.exportFloatMax));
+    hashU64(h, f64CanonicalBits(meta.activeUCorPx)); hashI64(h, meta.view1AccumulatedClosedSeam);
 
     hashStr(h, corSolveStatusToString(meta.corRecord.status));
     hashStr(h, corCenterSourceToString(meta.corRecord.centerSource));
@@ -488,6 +487,7 @@ bool saveSessionCheckpointAtomic(const QString &checkpointDir,
     root.insert(QStringLiteral("exportFloatMin"), static_cast<double>(meta.exportFloatMin));
     root.insert(QStringLiteral("exportFloatMax"), static_cast<double>(meta.exportFloatMax));
     root.insert(QStringLiteral("activeUCorPx"), meta.activeUCorPx);
+    root.insert(QStringLiteral("view1AccumulatedClosedSeam"), meta.view1AccumulatedClosedSeam);
     root.insert(QStringLiteral("volumeLayout"), volLayoutObj);
 
     QJsonObject corObj;
@@ -634,8 +634,8 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
     meta.exportFloatMin = static_cast<float>(root.value(QStringLiteral("exportFloatMin")).toDouble(0.0));
     meta.exportFloatMax = static_cast<float>(root.value(QStringLiteral("exportFloatMax")).toDouble(1.0));
     meta.activeUCorPx = root.value(QStringLiteral("activeUCorPx")).toDouble(0.0);
-    meta.layout = expectedLayout;
-    meta.layout.slabs = savedLayout;
+    meta.view1AccumulatedClosedSeam = root.value(QStringLiteral("view1AccumulatedClosedSeam")).toInt(-1);
+    meta.layout = expectedLayout; meta.layout.slabs = savedLayout;
 
     const int totalSlabs = static_cast<int>(expectedLayout.slabs.size());
     if (meta.processedUpToIndex < 0 || meta.processedUpToIndex > expectedLayout.plannedProjectionCount ||

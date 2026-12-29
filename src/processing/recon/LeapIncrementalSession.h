@@ -108,6 +108,7 @@ private:
     bool useGpu_ = false;
     int gpuId_ = 0;
     bool closed360Seam_ = false;
+    int view1AccumulatedClosedSeam_ = -1; // -1=not accumulated, 0=open360 baked into view#1, 1=closed360 baked into view#1
     double plannedStepDeg_ = 1.0;
     double alignedStartAngleDeg_ = 0.0;
     bool hasUnverifiedPoses_ = false;

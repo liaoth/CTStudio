@@ -648,9 +648,9 @@ QString computeReconOptionsDigestSha256(const ReconSessionHeader &header,
                                         const IncrementalSessionOptions &opts) {
     const ReconGeometry g = header.toBaseReconGeometry();
     QCryptographicHash h(QCryptographicHash::Sha256);
-    hashStr(h, QStringLiteral("ctstudio-incremental-options-digest/v4"));
+    hashStr(h, QStringLiteral("ctstudio-incremental-options-digest/v5"));
     hashStr(h, QStringLiteral("recon-coord-mapping/v2-helical-ccw-grid-anchored"));
-    hashStr(h, QStringLiteral("cbct-weighting/v2-turn-aligned-robust-seam"));
+    hashStr(h, QStringLiteral("cbct-weighting/v3-view1-seam-provenance"));
     hashStr(h, header.runId);
     hashStr(h, header.rawSessionSha256.trimmed().toLower());
     hashStr(h, header.geomCalibVersion);

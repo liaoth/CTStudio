@@ -7718,6 +7718,212 @@ TEST(CtReconStreaming, CbctV4CheckpointZeroSpanAndRobustSeamClassification) {
             EXPECT_LT(maxD, 1e-5) << "tx=" << txOn << " closed=" << closedRef << " maxD=" << maxD;
         }
     }
+
+    // --- 4) PR #21 review 6539145409: Same-input invariance across ALL 4 incremental schedules ---
+    // Open-360 (6k, view#2=6.0505 triggers false-closed on frame 2) and Closed-360 (360k/59, view#2=6.0504
+    // triggers false-open on frame 2): per-frame stepIncremental, pause@2->reopen, step@2+step@45,
+    // and full-manifest finalize MUST ALL match fresh offline float32 volume AND disk UInt16 TIFFs!
+    for (const bool txOn : {false, true}) {
+        for (const bool closedRef : {false, true}) {
+            std::vector<double> ang(60);
+            for (int i = 0; i < 60; ++i) {
+                ang[static_cast<std::size_t>(i)] =
+                    closedRef ? (360.0 * static_cast<double>(i) / 59.0) : (6.0 * static_cast<double>(i));
+            }
+            ang[1] = closedRef ? 6.0504 : 6.0505; // Deliberately misleads 2-frame provisional guess!
+
+            ReconGeometry gSim = gBase;
+            gSim.angularSpanDeg = 360.0; gSim.anglesDeg = ang; gSim.uCorPx = 40.5;
+            if (txOn) {
+                gSim.txOffset.enabled = true; gSim.txOffset.txCenterMm = 120.0; gSim.txOffset.txActualMm = 130.0;
+                gSim.txOffset.txSignToDetectorU = 1; gSim.offsetScan = true;
+            }
+            const ForwardProjectResult fp = leap.forwardProjectVolume(gSim, roi, phantom, HardwareProfile::CpuOnly);
+            ASSERT_TRUE(fp.ok);
+
+            auto writePrefixFrames = [&](SessionWriterHelper &w, int fromIdx0, int toIdx0Excl) {
+                for (int i = fromIdx0; i < toIdx0Excl; ++i) {
+                    std::vector<float> f(fp.projections.begin() + static_cast<std::size_t>(i) * frameN,
+                                         fp.projections.begin() + static_cast<std::size_t>(i + 1) * frameN);
+                    w.appendProjectionFloat32Raw(i + 1, f, gBase.detCols, gBase.detRows,
+                                                 ang[static_cast<std::size_t>(i)], 0.0, 0.0, txOn ? 130.0 : 120.0);
+                }
+            };
+            auto initSessionDir = [&](const QString &dirPath, const QString &runId) {
+                ReconGeometry g = gBase;
+                if (txOn) {
+                    g.txOffset.enabled = true; g.txOffset.txCenterMm = 120.0; g.txOffset.txActualMm = 130.0;
+                    g.txOffset.txSignToDetectorU = 1; g.offsetScan = true;
+                }
+                SessionWriterHelper w{dirPath};
+                QJsonObject sj = buildCbctSessionJson(runId, g, 60, 60, 360.0, false, 0, 0, 1.0);
+                QJsonObject gm = sj.value(QStringLiteral("geometry")).toObject();
+                QJsonObject dm = gm.value(QStringLiteral("detector")).toObject();
+                dm.insert(QStringLiteral("corInitMode"), QStringLiteral("LockedManual"));
+                gm.insert(QStringLiteral("detector"), dm);
+                sj.insert(QStringLiteral("geometry"), gm);
+                sj.insert(QStringLiteral("validationPolicy"), QJsonObject{{QStringLiteral("maxAllowedAngularGapDeg"), 18.0}});
+                w.writeSessionJson(sj);
+                return w;
+            };
+
+            // Ground-truth fresh offline reference on identical input
+            QTemporaryDir refRun, refOut;
+            ASSERT_TRUE(refRun.isValid() && refOut.isValid());
+            {
+                auto w = initSessionDir(refRun.path(), QStringLiteral("sched_ref"));
+                writePrefixFrames(w, 0, 60);
+                w.writeFinalJson(QStringLiteral("Completed"), 60, true);
+            }
+            std::vector<float> refVol;
+            {
+                IncrementalSessionOptions opts;
+                opts.hardwareProfile = HardwareProfile::CpuOnly;
+                opts.exportOpts.outputDir = refOut.path();
+                opts.exportOpts.filePrefix = QStringLiteral("s");
+                auto src = std::make_shared<OfflineDatasetProjectionSource>();
+                QString err;
+                ASSERT_TRUE(src->open(refRun.path(), &err));
+                LeapIncrementalReconSession s;
+                ASSERT_TRUE(s.open(src, roi, opts, &err));
+                const auto fin = s.finalizeAndVerify();
+                ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+                refVol = extractFullVolume(s);
+            }
+
+            auto compareVolAndTiffs = [&](const std::vector<float> &vol, const QString &outDir, const char *schedName) {
+                ASSERT_EQ(vol.size(), refVol.size()) << schedName;
+                double maxF = 0.0;
+                for (std::size_t i = 0; i < refVol.size(); ++i) {
+                    maxF = std::max(maxF, std::abs(static_cast<double>(vol[i]) - static_cast<double>(refVol[i])));
+                }
+                EXPECT_LT(maxF, 1e-6) << schedName << " tx=" << txOn << " closed=" << closedRef;
+                helical::HelicalGeometryParams hp;
+                hp.detCols = nx; hp.detRows = ny; hp.verticalFlip = false;
+                for (int iz = 0; iz < nz; ++iz) {
+                    helical::DatasetScanInfo siA, siB;
+                    siA.valid = siB.valid = true;
+                    siA.format = siB.format = helical::ProjectionFormat::TiffUInt16;
+                    const QString fname = QStringLiteral("s_%1.tif").arg(iz, 4, 10, QLatin1Char('0'));
+                    siA.framePaths = {QDir(refOut.path()).filePath(fname)};
+                    siB.framePaths = {QDir(outDir).filePath(fname)};
+                    std::vector<float> pA, pB;
+                    QString ioErr;
+                    ASSERT_TRUE(helical::loadProjectionFloat32(siA, hp, 0, &pA, &ioErr));
+                    ASSERT_TRUE(helical::loadProjectionFloat32(siB, hp, 0, &pB, &ioErr));
+                    ASSERT_EQ(pA.size(), pB.size());
+                    float maxG = 0.0f;
+                    for (std::size_t i = 0; i < pA.size(); ++i) maxG = std::max(maxG, std::abs(pA[i] - pB[i]));
+                    EXPECT_LE(maxG, 1.0f) << schedName << " slice=" << iz;
+                }
+            };
+
+            // Schedule A: Per-frame stepIncremental() for every frame 1..60
+            {
+                QTemporaryDir runDir, outDir;
+                ASSERT_TRUE(runDir.isValid() && outDir.isValid());
+                auto w = initSessionDir(runDir.path(), QStringLiteral("sched_perframe"));
+                IncrementalSessionOptions opts;
+                opts.hardwareProfile = HardwareProfile::CpuOnly;
+                opts.exportOpts.outputDir = outDir.path();
+                opts.exportOpts.filePrefix = QStringLiteral("s");
+                auto src = std::make_shared<CommittedStreamProjectionSource>();
+                QString err;
+                ASSERT_TRUE(src->open(runDir.path(), &err));
+                LeapIncrementalReconSession s;
+                ASSERT_TRUE(s.open(src, roi, opts, &err));
+                for (int i = 0; i < 60; ++i) {
+                    writePrefixFrames(w, i, i + 1);
+                    ASSERT_TRUE(s.stepIncremental().ok);
+                }
+                w.writeFinalJson(QStringLiteral("Completed"), 60, true);
+                const auto fin = s.finalizeAndVerify();
+                ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+                EXPECT_TRUE(fin.triggeredBackfillOrRecompute);
+                compareVolAndTiffs(extractFullVolume(s), outDir.path(), "per_frame");
+            }
+
+            // Schedule B: Step at frame #2 -> pause -> reopen at frame #60 -> finalize
+            {
+                QTemporaryDir runDir, outDir;
+                ASSERT_TRUE(runDir.isValid() && outDir.isValid());
+                auto w = initSessionDir(runDir.path(), QStringLiteral("sched_pause2"));
+                writePrefixFrames(w, 0, 2);
+                IncrementalSessionOptions opts;
+                opts.hardwareProfile = HardwareProfile::CpuOnly;
+                opts.exportOpts.outputDir = outDir.path();
+                opts.exportOpts.filePrefix = QStringLiteral("s");
+                QString err;
+                {
+                    auto src1 = std::make_shared<CommittedStreamProjectionSource>();
+                    ASSERT_TRUE(src1->open(runDir.path(), &err));
+                    LeapIncrementalReconSession s1;
+                    ASSERT_TRUE(s1.open(src1, roi, opts, &err));
+                    ASSERT_TRUE(s1.stepIncremental().ok);
+                    EXPECT_EQ(s1.progress().processedUpToIndex, 1);
+                    s1.requestPause(QStringLiteral("pause-at-2"));
+                    ASSERT_TRUE(s1.stepIncremental().ok);
+                    EXPECT_EQ(s1.state(), SessionRunState::Paused);
+                }
+                writePrefixFrames(w, 2, 60);
+                w.writeFinalJson(QStringLiteral("Completed"), 60, true);
+                {
+                    auto src2 = std::make_shared<CommittedStreamProjectionSource>();
+                    ASSERT_TRUE(src2->open(runDir.path(), &err));
+                    LeapIncrementalReconSession s2;
+                    ASSERT_TRUE(s2.open(src2, roi, opts, &err));
+                    const auto fin = s2.finalizeAndVerify();
+                    ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+                    EXPECT_TRUE(fin.triggeredBackfillOrRecompute);
+                    compareVolAndTiffs(extractFullVolume(s2), outDir.path(), "pause_at_2");
+                }
+            }
+
+            // Schedule C: Step at frame #2 + step at frame #45 -> finalize at frame #60
+            {
+                QTemporaryDir runDir, outDir;
+                ASSERT_TRUE(runDir.isValid() && outDir.isValid());
+                auto w = initSessionDir(runDir.path(), QStringLiteral("sched_2_45"));
+                IncrementalSessionOptions opts;
+                opts.hardwareProfile = HardwareProfile::CpuOnly;
+                opts.exportOpts.outputDir = outDir.path();
+                opts.exportOpts.filePrefix = QStringLiteral("s");
+                auto src = std::make_shared<CommittedStreamProjectionSource>();
+                QString err;
+                ASSERT_TRUE(src->open(runDir.path(), &err));
+                LeapIncrementalReconSession s;
+                ASSERT_TRUE(s.open(src, roi, opts, &err));
+                writePrefixFrames(w, 0, 2);
+                ASSERT_TRUE(s.stepIncremental().ok);
+                writePrefixFrames(w, 2, 45);
+                ASSERT_TRUE(s.stepIncremental().ok);
+                writePrefixFrames(w, 45, 60);
+                w.writeFinalJson(QStringLiteral("Completed"), 60, true);
+                const auto fin = s.finalizeAndVerify();
+                ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+                EXPECT_TRUE(fin.triggeredBackfillOrRecompute);
+                compareVolAndTiffs(extractFullVolume(s), outDir.path(), "step_2_and_45");
+            }
+
+            // Schedule D: Direct full-manifest online finalize
+            {
+                QTemporaryDir outDir;
+                ASSERT_TRUE(outDir.isValid());
+                IncrementalSessionOptions opts;
+                opts.hardwareProfile = HardwareProfile::CpuOnly;
+                opts.exportOpts.outputDir = outDir.path();
+                opts.exportOpts.filePrefix = QStringLiteral("s");
+                auto src = std::make_shared<CommittedStreamProjectionSource>();
+                QString err;
+                ASSERT_TRUE(src->open(refRun.path(), &err));
+                LeapIncrementalReconSession s;
+                ASSERT_TRUE(s.open(src, roi, opts, &err));
+                const auto fin = s.finalizeAndVerify();
+                ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+                compareVolAndTiffs(extractFullVolume(s), outDir.path(), "full_manifest");
+            }
+        }
+    }
 }
 
 } // namespace ct::recon

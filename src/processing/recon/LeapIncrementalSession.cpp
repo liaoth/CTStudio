@@ -83,10 +83,8 @@ bool LeapIncrementalReconSession::open(std::shared_ptr<IProjectionSource> source
     const double spanAbs = std::abs(header_.plannedAngularSpanDeg);
     closed360Seam_ = (nPlanned >= 3 && std::abs(spanAbs - 360.0) <= 0.5 &&
                       header_.projsPerTurn > 0 && nPlanned == header_.projsPerTurn + 1);
-    plannedStepDeg_ = (closed360Seam_ && nPlanned > 1)
-                          ? (spanAbs / static_cast<double>(nPlanned - 1))
-                          : (spanAbs / static_cast<double>(std::max(1, nPlanned)));
-    alignedStartAngleDeg_ = header_.plannedStartAngleDeg;
+    plannedStepDeg_ = spanAbs / static_cast<double>(std::max(1, closed360Seam_ ? (nPlanned - 1) : nPlanned));
+    alignedStartAngleDeg_ = header_.plannedStartAngleDeg; view1AccumulatedClosedSeam_ = -1;
 
     const HardwareCaps caps = probeUnifiedHardwareCaps();
     const HardwareSchedule sched =
@@ -634,16 +632,18 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
         out.stage2Completed = true;
         out.reusedIncrementalWork = false;
     } else {
-        // Authoritative full-scan closed-360 seam reconciliation: if provisional preview guessed wrong, reset & recompute.
+        // Authoritative full-scan closed-360 seam reconciliation: compare against actual provenance baked into view #1.
         if (nPlanned >= 3 && std::abs(std::abs(header_.plannedAngularSpanDeg) - 360.0) <= 0.5) {
             CommittedProjectionRecord rFirst, rLast;
             if (source_->readProjectionRecord(1, &rFirst, nullptr) && source_->readProjectionRecord(nPlanned, &rLast, nullptr)) {
                 const bool authClosed = (header_.projsPerTurn > 0 && nPlanned == header_.projsPerTurn + 1) ||
                     isClosed360SeamFromAngles(nPlanned, header_.plannedAngularSpanDeg,
                                               rFirst.cumulativeAngleDeg, rLast.cumulativeAngleDeg, nPlanned);
-                if (progress_.processedUpToIndex > 0 && authClosed != closed360Seam_) {
+                const int expectedView1Seam = authClosed ? 1 : 0;
+                if (progress_.processedUpToIndex > 0 && view1AccumulatedClosedSeam_ != expectedView1Seam) {
                     for (auto &sp : slabs_) { if (sp.resident) sp.accumVolume.assign(static_cast<std::size_t>(sp.zCount) * ny_ * nx_, 0.0f); }
-                    progress_.processedUpToIndex = 0; progress_.reusableOfficialViewsCommitted = 0; out.triggeredBackfillOrRecompute = true;
+                    progress_.processedUpToIndex = 0; progress_.reusableOfficialViewsCommitted = 0;
+                    view1AccumulatedClosedSeam_ = -1; out.triggeredBackfillOrRecompute = true;
                 }
                 closed360Seam_ = authClosed;
                 plannedStepDeg_ = authClosed ? (360.0 / static_cast<double>(nPlanned - 1)) : (360.0 / static_cast<double>(nPlanned));

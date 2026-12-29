@@ -51,6 +51,7 @@ struct SessionCheckpointData {
     float exportFloatMin = 0.0f;
     float exportFloatMax = 1.0f;
     double activeUCorPx = 0.0;
+    int view1AccumulatedClosedSeam = -1; // -1=unaccumulated/unknown, 0=open360, 1=closed360
     CorTaskRecord corRecord;
     CheckpointVolumeLayout layout;
     QVector<int> savedSlabIndices;

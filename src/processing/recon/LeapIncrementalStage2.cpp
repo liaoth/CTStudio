@@ -330,6 +330,7 @@ bool LeapIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
             progress_.corRecord.replayCompletedViews = 0;
             progress_.corRecord.replayTotalViews = progress_.processedUpToIndex;
             progress_.processedUpToIndex = 0;
+            view1AccumulatedClosedSeam_ = -1;
             progress_.reusableOfficialViewsCommitted = 0;
             for (auto &sp : slabs_) {
                 if (!sp.accumVolume.empty()) {
