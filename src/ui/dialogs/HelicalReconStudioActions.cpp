@@ -113,6 +113,10 @@ bool HelicalReconStudioDialog::isLoadedInputMatchingCurrentDir() const {
             QDir::cleanPath(scanInfo_.sessionV1RootDir) == cur);
 }
 
+bool HelicalReconStudioDialog::hasSliceCanvasImageInUi() const {
+    return sliceCanvas_ && sliceCanvas_->hasImage();
+}
+
 void HelicalReconStudioDialog::clearLoadedDatasetState(const QString &reasonSummary) {
     scanInfo_ = recon::ReconDatasetInfo{};
     scanInputRootDir_.clear();
@@ -120,7 +124,12 @@ void HelicalReconStudioDialog::clearLoadedDatasetState(const QString &reasonSumm
     lastScouts_ = recon::OrthogonalScoutResult{};
     lastCorCandidates_.clear();
     lastSlice_ = recon::ReconSliceResult{};
-    if (corStrip_) corStrip_->setCandidates({}, 0.0);
+    if (front0Canvas_) front0Canvas_->clearScout();
+    if (side90Canvas_) side90Canvas_->clearScout();
+    if (sliceCanvas_) sliceCanvas_->clear();
+    if (corStrip_) corStrip_->clearCandidates();
+    if (sliceInfoLabel_) sliceInfoLabel_->setText(ct::i18n::tr("No slice preview yet"));
+    if (openMainBtn_) openMainBtn_->setEnabled(false);
     if (datasetSummaryLabel_) {
         datasetSummaryLabel_->setText(reasonSummary.isEmpty() ? ct::i18n::tr("No dataset loaded") : reasonSummary);
     }
@@ -152,6 +161,9 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
     const QString cleanDir = QDir::cleanPath(dir);
     const bool sameDir = (scanInfo_.valid && QDir::cleanPath(scanInfo_.directory) == cleanDir) ||
                          (!scanInputRootDir_.isEmpty() && QDir::cleanPath(scanInputRootDir_) == cleanDir);
+    const bool prevIsV1 = scanInfo_.valid && scanInfo_.isSessionV1Archive;
+    const QString prevV1RunId = prevIsV1 ? scanInfo_.sessionV1RunId : QString();
+    const QString prevV1Sha = prevIsV1 ? scanInfo_.sessionV1Sha256 : QString();
     const auto editedGeom = readGeometryFromUi();
     const auto userSelectedPolicy = editedGeom.centerPolicy;
     const bool reuseEdited = keepUiParamsOnNextLoad_ || sameDir;
@@ -172,15 +184,37 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
     auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([alive, self, gen, dir, cleanDir, reuseEdited, editedGeom, userSelectedPolicy, reqBackend, cancel]() {
+    QThreadPool::globalInstance()->start([alive, self, gen, dir, cleanDir, reuseEdited, prevIsV1, prevV1RunId, prevV1Sha, editedGeom, userSelectedPolicy, reqBackend, cancel]() {
         recon::ReconDatasetInfo info = recon::scanReconDataset(dir, reuseEdited && editedGeom.forceRawBinary);
         if (!info.valid && editedGeom.forceRawBinary) {
             info = recon::scanReconDataset(dir, true);
         }
-        const bool useEditedParams = reuseEdited || (!info.hasMetadataFile && editedGeom.forceRawBinary);
-        recon::ReconGeometry geom = useEditedParams ? editedGeom : info.detectedGeometry;
-        if (!useEditedParams) {
-            geom.centerPolicy = userSelectedPolicy;
+        const bool sameV1Identity =
+            prevIsV1 && info.valid && info.isSessionV1Archive &&
+            (info.sessionV1RunId == prevV1RunId) &&
+            (info.sessionV1Sha256.compare(prevV1Sha, Qt::CaseInsensitive) == 0);
+        const bool archiveIdentityChanged =
+            info.valid && ((prevIsV1 != info.isSessionV1Archive) || (prevIsV1 && !sameV1Identity));
+
+        bool useEditedParams = !archiveIdentityChanged &&
+                               (reuseEdited || (!info.hasMetadataFile && editedGeom.forceRawBinary));
+        recon::ReconGeometry geom;
+        if (info.valid && info.isSessionV1Archive) {
+            if (sameV1Identity && useEditedParams) {
+                // Same online/offline v1 session reloaded (e.g. newly committed frames):
+                // refresh immutable hardware geometry & frame count while preserving editable recipe.
+                recon::applySharedTemplatePreservingScanHardware(editedGeom, info, &geom, true);
+            } else {
+                // New or replaced v1 archive at the same path: discard stale UI TX/geometry/ROI completely!
+                useEditedParams = false;
+                geom = info.detectedGeometry;
+                geom.centerPolicy = userSelectedPolicy;
+            }
+        } else {
+            geom = useEditedParams ? editedGeom : info.detectedGeometry;
+            if (!useEditedParams) {
+                geom.centerPolicy = userSelectedPolicy;
+            }
         }
         if (info.valid) {
             geom.totalFrames = static_cast<int>(info.framePaths.size());
@@ -199,7 +233,7 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
         postToStudioUi(alive, self, [gen, info = std::move(info), cleanDir, geom, reuseEdited = useEditedParams, dfCache = std::move(dfCache), scouts = std::move(scouts)](HelicalReconStudioDialog *dlg) mutable {
                 if (gen != dlg->loadGeneration_) return;
                 dlg->progressBar_->setRange(0, 100);
-                dlg->progressBar_->setValue(100);
+                dlg->progressBar_->setValue(info.valid ? 100 : 0);
                 if (!info.valid) {
                     dlg->pendingBatchEditApply_ = false;
                     dlg->clearLoadedDatasetState(info.errorText);
@@ -340,7 +374,10 @@ void HelicalReconStudioDialog::onRunAutoCor() {
         double appliedDeltaZMm = 0.0;
         bool dfUpdated = false;
         QString dfErr;
-        if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
+        if (info.isSessionV1Archive &&
+            !recon::verifySessionV1IdentityOnDisk(info.sessionV1RootDir, {info.sessionV1RunId, info.sessionV1Sha256}, &dfErr)) {
+            res.errorText = dfErr;
+        } else if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
             res.errorText = dfErr;
         } else {
             auto be = recon::createReconBackend(geom.modality, reqBackend);
@@ -494,7 +531,10 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
         recon::ReconSliceResult res;
         bool dfUpdated = false;
         QString dfErr;
-        if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
+        if (info.isSessionV1Archive &&
+            !recon::verifySessionV1IdentityOnDisk(info.sessionV1RootDir, {info.sessionV1RunId, info.sessionV1Sha256}, &dfErr)) {
+            res.errorText = dfErr;
+        } else if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
             res.errorText = dfErr;
         } else {
             auto be = recon::createReconBackend(geom.modality, reqBackend);
@@ -626,14 +666,19 @@ void HelicalReconStudioDialog::onStartBatchExport() {
             postToStudioUi(alive, self, [p](HelicalReconStudioDialog *dlg) { dlg->updateStatusTelemetry(p); });
         };
         recon::ReconBatchResult res;
+        QString coverageNote;
+        bool identityMismatch = false;
         bool dfUpdated = false;
         QString dfErr;
         if (info.isSessionV1Archive) {
             // ctstudio-recon-session/v1 official export MUST go through standard session finalization
-            // (manifest, per-frame SHA-256, pose trust, TX drift, stationCalibrated, effectiveAirI0, coverage).
+            // AND verify the on-disk archive still matches the loaded (runId, scanSessionSha256)!
+            const recon::SessionV1ExpectedIdentity expId{info.sessionV1RunId, info.sessionV1Sha256};
             const auto v1Out = recon::exportSessionV1OfficialVolume(
-                info.sessionV1RootDir, geom, roi, expOpts, profile, cancel.get(), cb);
+                info.sessionV1RootDir, geom, roi, expOpts, profile, cancel.get(), cb, expId);
             res = v1Out.batchResult;
+            coverageNote = v1Out.coverageNote;
+            identityMismatch = v1Out.archiveIdentityMismatch;
         } else if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
             res.errorText = dfErr;
         } else {
@@ -641,7 +686,7 @@ void HelicalReconStudioDialog::onStartBatchExport() {
             res = be->reconstructVolumeBatch(info, geom, roi, dfCache.darkPixels, dfCache.airPixels,
                                              expOpts, profile, overrides, cancel.get(), cb);
         }
-        postToStudioUi(alive, self, [res = std::move(res), dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
+        postToStudioUi(alive, self, [res = std::move(res), coverageNote, identityMismatch, dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
                 if (dfUpdated) {
                     dlg->darkFlatCache_ = std::move(dfCache);
                     dlg->airSummaryLabel_->setText(dlg->darkFlatCache_.summary);
@@ -652,20 +697,24 @@ void HelicalReconStudioDialog::onStartBatchExport() {
                 }
                 dlg->progressBar_->setValue(res.ok ? 100 : 0);
                 if (res.ok) {
-                    dlg->telemetryLabel_->setText(
-                        ct::i18n::tr("Exported %1 slices (%2 skipped) in %3 min · Window [%4, %5]")
-                            .arg(res.slicesWritten).arg(res.slicesSkipped)
-                            .arg(res.elapsedSec / 60.0, 0, 'f', 1)
-                            .arg(res.usedFloatMin, 0, 'f', 5)
-                            .arg(res.usedFloatMax, 0, 'f', 5));
+                    QString msg = ct::i18n::tr("Exported %1 slices (%2 skipped) in %3 min · Window [%4, %5]")
+                                      .arg(res.slicesWritten).arg(res.slicesSkipped)
+                                      .arg(res.elapsedSec / 60.0, 0, 'f', 1)
+                                      .arg(res.usedFloatMin, 0, 'f', 5)
+                                      .arg(res.usedFloatMax, 0, 'f', 5);
+                    if (!coverageNote.isEmpty()) msg += QStringLiteral(" · ") + coverageNote;
+                    dlg->telemetryLabel_->setText(msg);
                     dlg->setBusyState(false, ct::i18n::tr("Completed"));
                 } else if (res.canceled) {
                     dlg->telemetryLabel_->setText(ct::i18n::tr("Export canceled (%1 slices already saved; resumable)")
                                                        .arg(res.slicesWritten + res.slicesSkipped));
                     dlg->setBusyState(false, ct::i18n::tr("Canceled"));
                 } else {
+                    if (identityMismatch) {
+                        dlg->clearLoadedDatasetState(res.errorText);
+                    }
                     dlg->telemetryLabel_->setText(res.errorText);
-                    dlg->setBusyState(false, ct::i18n::tr("Export Failed"));
+                    dlg->setBusyState(false, identityMismatch ? ct::i18n::tr("Reload Required") : ct::i18n::tr("Export Failed"));
                     ui::setPropertyIfChanged(dlg->statusLed_, "status", QStringLiteral("fault"));
                 }
         });

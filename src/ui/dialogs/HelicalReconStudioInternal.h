@@ -93,11 +93,20 @@ public:
     bool isExportButtonEnabled() const { return exportBtn_ && exportBtn_->isEnabled(); }
     bool isPreviewButtonEnabled() const { return previewBtn_ && previewBtn_->isEnabled(); }
     bool isHardwareGeomLockedInUi() const { return sodSpin_ && !sodSpin_->isEnabled() && vFlipCheck_ && !vFlipCheck_->isEnabled(); }
+    bool hasScoutCanvasImageInUi() const {
+        return (front0Canvas_ && front0Canvas_->hasScout()) || (side90Canvas_ && side90Canvas_->hasScout());
+    }
+    bool hasSliceCanvasImageInUi() const;
+    QImage frontScoutRenderedImageInUi() const { return front0Canvas_ ? front0Canvas_->renderedCompositeImage() : QImage(); }
+    QImage sideScoutRenderedImageInUi() const { return side90Canvas_ ? side90Canvas_->renderedCompositeImage() : QImage(); }
+    QString loadedV1RunIdInUi() const { return scanInfo_.valid ? scanInfo_.sessionV1RunId : QString(); }
+    QString loadedV1Sha256InUi() const { return scanInfo_.valid ? scanInfo_.sessionV1Sha256 : QString(); }
     QString inputDirTextInUi() const { return inputDirEdit_ ? inputDirEdit_->text() : QString(); }
     QString statusBadgeTextInUi() const { return statusBadge_ ? statusBadge_->text() : QString(); }
     QString telemetryTextInUi() const { return telemetryLabel_ ? telemetryLabel_->text() : QString(); }
     bool isStudioBusy() const noexcept { return busy_; }
     void selectParamTabInUi(int idx) { if (paramTabs_ && idx >= 0 && idx < paramTabs_->count()) paramTabs_->setCurrentIndex(idx); }
+    void selectViewTabInUi(int idx) { if (viewTabs_ && idx >= 0 && idx < viewTabs_->count()) viewTabs_->setCurrentIndex(idx); }
     void setVoxelSizeInUi(double v) { if (voxelSizeSpin_) voxelSizeSpin_->setValue(v); }
     void setUCorInUi(double u) { if (corSpin_) corSpin_->setValue(u); }
     void setVCenterInUi(double v) { if (vCenterSpin_) vCenterSpin_->setValue(v); }

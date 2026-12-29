@@ -61,6 +61,10 @@ struct BatchQueueItem {
     int vCenterSearchCalls = 0;
     int corSearchCalls = 0;
     ReconRoiBox usedRoi;
+    double axialRayReachMinMm = 0.0;
+    double axialRayReachMaxMm = 0.0;
+    int uncoveredSliceCount = 0;
+    QString coverageSummaryText;
 
     int slicesWritten = 0;
     int slicesSkipped = 0;

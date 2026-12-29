@@ -280,9 +280,13 @@ void OrthogonalRoiCanvas::clearScout() {
     dataHeight_ = 0;
     primaryPixels_.clear();
     oppositePixels_.clear();
+    primaryAngleDeg_ = (axis_ == AxisKind::Front0DegYZ) ? 0 : 90;
+    oppositeAngleDeg_ = (axis_ == AxisKind::Front0DegYZ) ? 180 : 270;
     hasValidZGuides_ = false;
     scoutLoaded_ = false;
+    dragMode_ = DragMode::None;
     image_ = QImage();
+    unsetCursor();
     update();
 }
 

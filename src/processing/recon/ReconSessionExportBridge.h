@@ -13,8 +13,20 @@
 
 namespace ct::recon {
 
+struct SessionV1ExpectedIdentity {
+    QString runId;
+    QString scanSessionSha256;
+
+    bool hasExpectation() const noexcept {
+        return !runId.trimmed().isEmpty() || !scanSessionSha256.trimmed().isEmpty();
+    }
+};
+
 struct SessionV1ExportOutcome {
     ReconBatchResult batchResult;
+    RoiValidReconCoverage coverage;
+    QString coverageNote;
+    bool archiveIdentityMismatch = false;
     double effectiveUCorPx = 0.0;
     double effectiveVCenterPx = 0.0;
     CorCenterSource centerSource = CorCenterSource::LockedManual;
@@ -22,6 +34,13 @@ struct SessionV1ExportOutcome {
     int vCenterSearchCalls = 0;
     int corSearchCalls = 0;
 };
+
+// Verifies that the v1 archive currently on disk at sessionRootDir still matches the immutable
+// (runId, scanSessionSha256) identity captured when the user loaded it. Allows live online frame
+// appends to the SAME session while immediately rejecting swapped archives or modified headers.
+bool verifySessionV1IdentityOnDisk(const QString &sessionRootDir,
+                                   const SessionV1ExpectedIdentity &expectedIdentity,
+                                   QString *outError = nullptr);
 
 // Executes official volume export for a ctstudio-recon-session/v1 archive via the standard
 // session finalization pipeline (LeapIncrementalReconSession / HelicalIncrementalReconSession).
@@ -33,7 +52,8 @@ SessionV1ExportOutcome exportSessionV1OfficialVolume(
     const ReconExportOptions &exportOpts,
     HardwareProfile hardwareProfile,
     const std::atomic<bool> *cancelFlag = nullptr,
-    const ProgressCallback &progressCb = nullptr);
+    const ProgressCallback &progressCb = nullptr,
+    const SessionV1ExpectedIdentity &expectedIdentity = {});
 
 // Preserves per-scan authoritative hardware geometry (measured TX offset, scan-kind offsetScan,
 // and immutable v1 archive physical detector/trajectory fields) when applying shared Studio

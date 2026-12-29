@@ -267,6 +267,14 @@ struct RoiValidReconCoverage {
     double txOverlapPx = 0.0;
     double zValidMinMm = 0.0;
     double zValidMaxMm = 0.0;
+    double axialRayReachMinMm = 0.0;
+    double axialRayReachMaxMm = 0.0;
+    int requestedSliceCount = 0;
+    int coveredSliceCount = 0;
+    int uncoveredSliceCount = 0;
+    int uncoveredBottomSliceCount = 0;
+    int uncoveredTopSliceCount = 0;
+    bool partialConeEdgeCoverage = false;
     double helicalLeadInMarginMm = 0.0;
     bool hasMeasuredHelicalZ = false;
     double plannedHelicalZMinMm = 0.0;
@@ -276,6 +284,7 @@ struct RoiValidReconCoverage {
     bool tamDanielssonTruncated = false;
     int tamDanielssonMissingRows = 0;
     QStringList warnings;
+    bool hasZeroRaySlices() const noexcept { return uncoveredSliceCount > 0; }
 };
 
 class IProjectionSource;
@@ -287,7 +296,11 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
                                      RoiValidReconCoverage *outCoverage,
                                      QString *outBlockReason,
                                      const IProjectionSource *source = nullptr,
-                                     double lockedVCenterPx = std::numeric_limits<double>::quiet_NaN());
+                                     double lockedVCenterPx = std::numeric_limits<double>::quiet_NaN(),
+                                     double effectiveVoxelHeightMm = 0.0,
+                                     bool allowZeroRayUncoveredSlices = false);
+void appendCoverageMetadataJson(QJsonObject *meta, const RoiValidReconCoverage &cov);
+QString formatCoverageDiagnosticNote(const RoiValidReconCoverage &cov);
 
 struct CommittedProjectionRecord {
     int schemaVersion = 1;
@@ -488,6 +501,7 @@ struct IncrementalSessionOptions {
     double manualUCorOverridePx = 0.0;
     bool hasManualVCenterOverride = false;
     double manualVCenterOverridePx = 0.0;
+    bool allowZeroRayUncoveredSlices = false;
     QString taskId; // Optional unique task identifier isolating checkpoints across concurrent tasks
     int maxViewsPerIncrementalUnit = 0; // Safe-unit view batch size for cooperative pause/yield (0 = auto default 32)
     std::uint64_t maxResidentVolumeBytesOverride = 0;

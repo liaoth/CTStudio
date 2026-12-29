@@ -550,7 +550,8 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
 
     // Recompute ROI/TX coverage & final measured angular integrity using locked COR/V before any official publish.
     QString covErr;
-    if (!evaluateOfficialPublishCoverage(header_, geom_.uCorPx, roi_, &out.coverage, &covErr, source_.get(), geom_.vCenterPx)) {
+    if (!evaluateOfficialPublishCoverage(header_, geom_.uCorPx, roi_, &out.coverage, &covErr, source_.get(),
+                                         geom_.vCenterPx, geom_.voxelHeightMm, options_.allowZeroRayUncoveredSlices)) {
         finalizeTerminalStateLocked(SessionRunState::Failed);
         out.ok = false;
         out.publishable = false;
@@ -753,8 +754,7 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
         meta.insert(QStringLiteral("effectiveTauMm"), geom_.txOffset.effectiveTauMm());
         meta.insert(QStringLiteral("txEffectiveTauMm"), geom_.txOffset.effectiveTauMm());
         meta.insert(QStringLiteral("offsetScan"), geom_.offsetScan);
-        meta.insert(QStringLiteral("rotationAxisInsideRoi"), out.coverage.rotationAxisInsideRoi);
-        meta.insert(QStringLiteral("txOverlapPx"), out.coverage.txOverlapPx);
+        appendCoverageMetadataJson(&meta, out.coverage);
         meta.insert(QStringLiteral("reusedIncrementalViews"), progress_.reusableOfficialViewsCommitted);
         meta.insert(QStringLiteral("stage2Completed"), out.stage2Completed);
         meta.insert(QStringLiteral("centerPolicy"), reconCenterPolicyToString(options_.centerPolicy));

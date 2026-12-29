@@ -627,7 +627,7 @@ IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(cons
         writeStateFile(out.errorText);
         return out;
     }
-    if (QString covErr; !evaluateOfficialPublishCoverage(header_, hParams_.uCorPx, roi_, &out.coverage, &covErr, source_.get(), hParams_.vCenterPx)) {
+    if (QString covErr; !evaluateOfficialPublishCoverage(header_, hParams_.uCorPx, roi_, &out.coverage, &covErr, source_.get(), hParams_.vCenterPx, hParams_.voxelSizeMm, options_.allowZeroRayUncoveredSlices)) {
         finalizeTerminalStateLocked(SessionRunState::Failed);
         out.ok = false; out.publishable = false; out.state = loadState(); out.progress = progress_; out.pendingWork = pendingWork_; out.errorText = covErr;
         writeStateFile(covErr); return out;
@@ -768,15 +768,13 @@ IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(cons
         meta.insert(QStringLiteral("uCorPx"), hParams_.uCorPx);
         meta.insert(QStringLiteral("effectiveUCorPx"), hParams_.uCorPx);
         meta.insert(QStringLiteral("effectiveVCenterPx"), hParams_.vCenterPx);
-        meta.insert(QStringLiteral("voxelWidthMm"), hParams_.voxelSizeMm);
-        meta.insert(QStringLiteral("voxelHeightMm"), hParams_.voxelSizeMm);
-        meta.insert(QStringLiteral("sliceWidth"), nx_);
-        meta.insert(QStringLiteral("sliceHeight"), ny_);
+        meta.insert(QStringLiteral("voxelWidthMm"), hParams_.voxelSizeMm); meta.insert(QStringLiteral("voxelHeightMm"), hParams_.voxelSizeMm);
+        meta.insert(QStringLiteral("sliceWidth"), nx_); meta.insert(QStringLiteral("sliceHeight"), ny_);
         meta.insert(QStringLiteral("bitDepth"), options_.exportOpts.bitDepth == OutputBitDepth::Float32 ? 32 : 16);
-        meta.insert(QStringLiteral("quantizationFloatMin"), static_cast<double>(fMin));
-        meta.insert(QStringLiteral("quantizationFloatMax"), static_cast<double>(fMax));
+        meta.insert(QStringLiteral("quantizationFloatMin"), static_cast<double>(fMin)); meta.insert(QStringLiteral("quantizationFloatMax"), static_cast<double>(fMax));
         meta.insert(QStringLiteral("publishable"), true);
         meta.insert(QStringLiteral("exportedSlices"), written);
+        appendCoverageMetadataJson(&meta, out.coverage);
         QSaveFile mf(metaPath);
         if (mf.open(QIODevice::WriteOnly)) {
             mf.write(QJsonDocument(meta).toJson(QJsonDocument::Indented));

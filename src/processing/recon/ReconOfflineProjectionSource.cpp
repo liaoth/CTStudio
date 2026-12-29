@@ -479,7 +479,9 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
                                      RoiValidReconCoverage *outCoverage,
                                      QString *outBlockReason,
                                      const IProjectionSource *source,
-                                     double lockedVCenterPx) {
+                                     double lockedVCenterPx,
+                                     double effectiveVoxelHeightMm,
+                                     bool allowZeroRayUncoveredSlices) {
     ReconSessionHeader evalHeader = baseHeader;
     if (std::isfinite(lockedUCorPx)) {
         evalHeader.detector.corResidualPx = lockedUCorPx - evalHeader.detector.principalPointOutputX;
@@ -707,7 +709,25 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
             }
         }
     }
-    if (currentRoi.zMaxMm <= zReachMin || currentRoi.zMinMm >= zReachMax) {
+    cov.axialRayReachMinMm = zReachMin;
+    cov.axialRayReachMaxMm = zReachMax;
+    const double effVoxZ = (std::isfinite(effectiveVoxelHeightMm) && effectiveVoxelHeightMm > 1e-9)
+                               ? effectiveVoxelHeightMm
+                               : evalHeader.toBaseReconGeometry().voxelHeightMm;
+    const int nzSlices = currentRoi.nz(effVoxZ);
+    cov.requestedSliceCount = nzSlices;
+    cov.coveredSliceCount = 0;
+    cov.uncoveredBottomSliceCount = 0;
+    cov.uncoveredTopSliceCount = 0;
+    for (int k = 0; k < nzSlices; ++k) {
+        const double zCenter = currentRoi.zMinMm + (static_cast<double>(k) + 0.5) * effVoxZ;
+        if (zCenter < zReachMin - 1e-6) ++cov.uncoveredBottomSliceCount;
+        else if (zCenter > zReachMax + 1e-6) ++cov.uncoveredTopSliceCount;
+        else ++cov.coveredSliceCount;
+    }
+    cov.uncoveredSliceCount = cov.uncoveredBottomSliceCount + cov.uncoveredTopSliceCount;
+
+    if (currentRoi.zMaxMm <= zReachMin || currentRoi.zMinMm >= zReachMax || cov.coveredSliceCount <= 0) {
         QString msg = QStringLiteral("Requested reconstruction ROI Z [%1,%2] mm does not intersect imaged axial range [%3,%4] mm")
                           .arg(currentRoi.zMinMm, 0, 'f', 2).arg(currentRoi.zMaxMm, 0, 'f', 2)
                           .arg(zReachMin, 0, 'f', 2).arg(zReachMax, 0, 'f', 2);
@@ -719,7 +739,27 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
         cov.warnings.push_back(msg);
         return finishFail(msg);
     }
+    if (cov.uncoveredSliceCount > 0) {
+        QStringList ranges;
+        if (cov.uncoveredBottomSliceCount > 0) {
+            ranges << QStringLiteral("1..%1").arg(cov.uncoveredBottomSliceCount);
+        }
+        if (cov.uncoveredTopSliceCount > 0) {
+            ranges << QStringLiteral("%1..%2").arg(nzSlices - cov.uncoveredTopSliceCount + 1).arg(nzSlices);
+        }
+        const QString msg = QStringLiteral(
+            "Axial zero-ray coverage: %1/%2 requested slice(s) (1-based slices %3) lie completely outside "
+            "geometrically ray-reachable Z [%4,%5] mm (cone-complete Z [%6,%7] mm); adjust ROI Z or explicitly confirm zero-ray slices")
+                                .arg(cov.uncoveredSliceCount).arg(nzSlices).arg(ranges.join(QStringLiteral(", ")))
+                                .arg(zReachMin, 0, 'f', 2).arg(zReachMax, 0, 'f', 2)
+                                .arg(cov.zValidMinMm, 0, 'f', 2).arg(cov.zValidMaxMm, 0, 'f', 2);
+        cov.warnings.push_back(msg);
+        if (!allowZeroRayUncoveredSlices) {
+            return finishFail(msg);
+        }
+    }
     if (currentRoi.zMinMm < cov.zValidMinMm || currentRoi.zMaxMm > cov.zValidMaxMm) {
+        cov.partialConeEdgeCoverage = true;
         cov.warnings.push_back(QStringLiteral("Requested ROI Z [%1,%2] mm extends partially beyond cone-complete Z [%3,%4] mm")
                                    .arg(currentRoi.zMinMm, 0, 'f', 2).arg(currentRoi.zMaxMm, 0, 'f', 2)
                                    .arg(cov.zValidMinMm, 0, 'f', 2).arg(cov.zValidMaxMm, 0, 'f', 2));

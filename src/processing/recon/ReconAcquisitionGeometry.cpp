@@ -441,6 +441,8 @@ bool tryScanSessionV1ToDatasetInfo(const QString &sessionDir, ReconDatasetInfo *
     outInfo->hasMetadataFile = true;
     outInfo->isSessionV1Archive = true;
     outInfo->sessionV1RootDir = h.runDir;
+    outInfo->sessionV1RunId = h.runId;
+    outInfo->sessionV1Sha256 = h.rawSessionSha256.trimmed().toLower();
     outInfo->sessionPlannedFrameCount = h.plannedProjectionCount;
     outInfo->sessionPlannedAngularSpanDeg = h.plannedAngularSpanDeg;
     outInfo->directory = h.runDir;

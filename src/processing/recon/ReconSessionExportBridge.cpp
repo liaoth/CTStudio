@@ -5,12 +5,51 @@
 #include "processing/recon/ReconProjectionSource.h"
 
 #include <QDir>
+#include <QJsonArray>
+#include <QJsonObject>
 
 #include <chrono>
 #include <cmath>
 #include <memory>
 
 namespace ct::recon {
+
+namespace {
+
+bool checkHeaderAgainstExpectedIdentity(const ReconSessionHeader &hdr,
+                                        const SessionV1ExpectedIdentity &expected,
+                                        QString *outError) {
+    if (!expected.hasExpectation()) return true;
+    const bool runIdMismatch = !expected.runId.trimmed().isEmpty() && hdr.runId != expected.runId;
+    const bool shaMismatch = !expected.scanSessionSha256.trimmed().isEmpty() &&
+                             hdr.rawSessionSha256.compare(expected.scanSessionSha256, Qt::CaseInsensitive) != 0;
+    if (!runIdMismatch && !shaMismatch) return true;
+    if (outError) {
+        *outError = QStringLiteral(
+            "Loaded v1 archive identity changed on disk (expected runId='%1', actual='%2', header SHA-256 mismatch=%3); "
+            "refusing stale operation — please reload the directory first")
+                        .arg(expected.runId, hdr.runId, shaMismatch ? QStringLiteral("true") : QStringLiteral("false"));
+    }
+    return false;
+}
+
+} // namespace
+
+bool verifySessionV1IdentityOnDisk(const QString &sessionRootDir,
+                                   const SessionV1ExpectedIdentity &expectedIdentity,
+                                   QString *outError) {
+    if (!expectedIdentity.hasExpectation()) return true;
+    auto src = std::make_shared<CommittedStreamProjectionSource>(
+        PrincipalPointResolutionMode::AllowRawSizeMidpointFallback);
+    QString err;
+    if (!src->open(sessionRootDir, &err)) {
+        if (outError) {
+            *outError = QStringLiteral("Archive on disk is no longer readable (%1); please reload").arg(err);
+        }
+        return false;
+    }
+    return checkHeaderAgainstExpectedIdentity(src->header(), expectedIdentity, outError);
+}
 
 SessionV1ExportOutcome exportSessionV1OfficialVolume(
     const QString &sessionRootDir,
@@ -19,7 +58,8 @@ SessionV1ExportOutcome exportSessionV1OfficialVolume(
     const ReconExportOptions &exportOpts,
     HardwareProfile hardwareProfile,
     const std::atomic<bool> *cancelFlag,
-    const ProgressCallback &progressCb) {
+    const ProgressCallback &progressCb,
+    const SessionV1ExpectedIdentity &expectedIdentity) {
     SessionV1ExportOutcome out;
     const auto t0 = std::chrono::steady_clock::now();
 
@@ -48,8 +88,16 @@ SessionV1ExportOutcome exportSessionV1OfficialVolume(
     }
 
     const ReconSessionHeader hdr = src->header();
+    if (!checkHeaderAgainstExpectedIdentity(hdr, expectedIdentity, &err)) {
+        out.archiveIdentityMismatch = true;
+        out.batchResult.ok = false;
+        out.batchResult.errorText = err;
+        out.batchResult.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        return out;
+    }
     IncrementalSessionOptions sOpts;
     sOpts.exportOpts = exportOpts;
+    sOpts.allowZeroRayUncoveredSlices = exportOpts.allowZeroRayUncoveredSlices;
     sOpts.artifacts = requestedGeom.artifacts;
     sOpts.filterKernel = requestedGeom.filterKernel;
     sOpts.projectorModel = requestedGeom.projectorModel;
@@ -132,6 +180,8 @@ SessionV1ExportOutcome exportSessionV1OfficialVolume(
     emitProg(75, 100, QStringLiteral("Finalizing & verifying v1 manifest, poses, SHA-256 & coverage..."));
     const IncrementalFinalizeResult fin = session->finalizeAndVerify(cancelFlag);
     out.batchResult.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    out.coverage = fin.coverage;
+    out.coverageNote = formatCoverageDiagnosticNote(fin.coverage);
     out.centerSource = fin.progress.corRecord.centerSource;
     out.centerSourceText = fin.progress.corRecord.note;
     out.vCenterSearchCalls = fin.progress.corRecord.vCenterSearchInvocationCount;
@@ -236,6 +286,41 @@ void applySharedTemplatePreservingScanHardware(const ReconGeometry &sharedTempla
         }
     }
     *dstGeom = std::move(g);
+}
+
+void appendCoverageMetadataJson(QJsonObject *meta, const RoiValidReconCoverage &cov) {
+    if (!meta) return;
+    meta->insert(QStringLiteral("rotationAxisInsideRoi"), cov.rotationAxisInsideRoi);
+    meta->insert(QStringLiteral("txOverlapPx"), cov.txOverlapPx);
+    meta->insert(QStringLiteral("zValidMinMm"), cov.zValidMinMm);
+    meta->insert(QStringLiteral("zValidMaxMm"), cov.zValidMaxMm);
+    meta->insert(QStringLiteral("axialRayReachMinMm"), cov.axialRayReachMinMm);
+    meta->insert(QStringLiteral("axialRayReachMaxMm"), cov.axialRayReachMaxMm);
+    meta->insert(QStringLiteral("requestedSliceCount"), cov.requestedSliceCount);
+    meta->insert(QStringLiteral("coveredSliceCount"), cov.coveredSliceCount);
+    meta->insert(QStringLiteral("uncoveredSliceCount"), cov.uncoveredSliceCount);
+    meta->insert(QStringLiteral("uncoveredBottomSliceCount"), cov.uncoveredBottomSliceCount);
+    meta->insert(QStringLiteral("uncoveredTopSliceCount"), cov.uncoveredTopSliceCount);
+    meta->insert(QStringLiteral("partialConeEdgeCoverage"), cov.partialConeEdgeCoverage);
+    if (!cov.warnings.isEmpty()) {
+        QJsonArray wArr;
+        for (const QString &w : cov.warnings) wArr.append(w);
+        meta->insert(QStringLiteral("coverageWarnings"), wArr);
+    }
+}
+
+QString formatCoverageDiagnosticNote(const RoiValidReconCoverage &cov) {
+    if (cov.uncoveredSliceCount > 0) {
+        return QStringLiteral("Coverage: %1/%2 zero-ray slices outside Z [%3,%4] mm (explicitly allowed)")
+            .arg(cov.uncoveredSliceCount).arg(cov.requestedSliceCount)
+            .arg(cov.axialRayReachMinMm, 0, 'f', 2).arg(cov.axialRayReachMaxMm, 0, 'f', 2);
+    }
+    if (cov.partialConeEdgeCoverage) {
+        return QStringLiteral("Coverage: partial cone-beam edge outside [%1,%2] mm (ray-reachable [%3,%4] mm)")
+            .arg(cov.zValidMinMm, 0, 'f', 2).arg(cov.zValidMaxMm, 0, 'f', 2)
+            .arg(cov.axialRayReachMinMm, 0, 'f', 2).arg(cov.axialRayReachMaxMm, 0, 'f', 2);
+    }
+    return QString();
 }
 
 } // namespace ct::recon

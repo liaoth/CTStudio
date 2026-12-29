@@ -437,6 +437,7 @@ struct ReconExportOptions {
     float floatMax = 0.045f;
     bool skipExistingSlabs = true;
     bool writeMetadataJson = true;
+    bool allowZeroRayUncoveredSlices = false;
     QString filePrefix = QStringLiteral("slice_");
     ReconBackendKind backend = ReconBackendKind::Auto;
 
@@ -459,6 +460,8 @@ struct ReconDatasetInfo {
     bool hasMetadataFile = false;
     bool isSessionV1Archive = false;
     QString sessionV1RootDir;
+    QString sessionV1RunId;
+    QString sessionV1Sha256;
     int sessionPlannedFrameCount = 0;
     double sessionPlannedAngularSpanDeg = 0.0;
     QString directory;

@@ -2545,13 +2545,19 @@ TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
             EXPECT_TRUE(QDir(abOutDir).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
             EXPECT_FALSE(QFileInfo::exists(QDir(abOutDir).filePath(QStringLiteral("recon_metadata.json"))));
 
-            // Blocker #1 regression (review 6541726490): A succeeds -> B fails (malformed '{') -> export disabled &
-            // clicking export yields 0 TIFFs / 0 metadata -> repair B & reload -> exports strictly B (NEVER A)!
+            // Blocker #1 regression (review 6541726490) + Medium #3 (review 6544040379):
+            // A succeeds -> preview slice -> B fails (malformed '{') -> export/preview disabled, BOTH scout canvases
+            // AND slice canvas cleared (verified visually in 1300x800 screenshot!), clicking export yields 0 TIFFs / 0 metadata ->
+            // repair B & reload -> exports strictly B (NEVER A)!
             studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
             studioDlg->loadDirectory(txGoodDir);
             waitStudio();
             EXPECT_TRUE(studioDlg->isExportButtonEnabled());
             EXPECT_TRUE(studioDlg->isPreviewButtonEnabled());
+            EXPECT_TRUE(studioDlg->hasScoutCanvasImageInUi());
+            studioDlg->triggerPreviewSliceInUi();
+            waitStudio();
+            EXPECT_TRUE(studioDlg->hasSliceCanvasImageInUi());
 
             QDir().mkpath(badDir);
             {
@@ -2563,12 +2569,82 @@ TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
             waitStudio();
             EXPECT_FALSE(studioDlg->isExportButtonEnabled()) << "Failed directory load MUST disable export";
             EXPECT_FALSE(studioDlg->isPreviewButtonEnabled()) << "Failed directory load MUST disable preview";
+            EXPECT_FALSE(studioDlg->hasScoutCanvasImageInUi()) << "Failed directory load MUST clear orthogonal scout canvases";
+            EXPECT_FALSE(studioDlg->hasSliceCanvasImageInUi()) << "Failed directory load MUST clear single-slice preview canvas";
+            studioDlg->selectViewTabInUi(0); // Orthogonal scout canvases tab
+            pumpEvents(60);
+            EXPECT_TRUE(shell.window()->grab().save(
+                QDir(outDir).filePath(QStringLiteral("recon-studio-load-failed-cleared-1300x800-dark.png"))));
             const QString failedOutDir = txTmp.filePath(QStringLiteral("v1_ui_failed_B_out"));
             QDir().mkpath(failedOutDir);
             studioDlg->startStudioExportToDir(failedOutDir);
             waitStudio();
             EXPECT_TRUE(QDir(failedOutDir).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
             EXPECT_FALSE(QFileInfo::exists(QDir(failedOutDir).filePath(QStringLiteral("recon_metadata.json"))));
+
+            // Same-path archive replacement regression (review 6544040379 Blocker #1):
+            // 1) Load standalone circular B baseline to capture reference scout canvases;
+            // 2) Load TX archive A (runId=archive-A, tau=10) at samePathDir;
+            // 3) Replace samePathDir with circular B (runId=archive-B, tau=0) WITHOUT reloading -> export MUST fail (0 files);
+            // 4) Reload samePathDir -> UI tau MUST become 0, offsetScan=false, scout canvases MUST match B baseline;
+            // 5) Replace samePathDir with SAME runId=archive-B but modified header (TX tau=10) WITHOUT reloading -> export MUST fail (0 files);
+            // 6) Reload -> UI tau MUST become 10 and SHA-256 must update!
+            {
+                const QString baseBDir = txTmp.filePath(QStringLiteral("v1_ui_baseline_B"));
+                const QString sameSlotDir = txTmp.filePath(QStringLiteral("v1_ui_same_slot"));
+                makeV1Dir(baseBDir, false, false, QStringLiteral("archive-B"));
+                studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+                studioDlg->loadDirectory(baseBDir);
+                waitStudio();
+                const QImage refFrontB = studioDlg->frontScoutRenderedImageInUi();
+                const QImage refSideB = studioDlg->sideScoutRenderedImageInUi();
+                ASSERT_FALSE(refFrontB.isNull());
+                ASSERT_FALSE(refSideB.isNull());
+
+                makeV1Dir(sameSlotDir, true, false, QStringLiteral("archive-A"));
+                studioDlg->loadDirectory(sameSlotDir);
+                waitStudio();
+                EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("archive-A"));
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 10.0, 1e-6);
+
+                // Replace in-place with archive-B (different runId, tau=0) WITHOUT reloading -> export refused!
+                QDir(sameSlotDir).removeRecursively();
+                makeV1Dir(sameSlotDir, false, false, QStringLiteral("archive-B"));
+                const QString swapOut1 = txTmp.filePath(QStringLiteral("v1_ui_swap_out1"));
+                QDir().mkpath(swapOut1);
+                studioDlg->startStudioExportToDir(swapOut1);
+                waitStudio();
+                EXPECT_TRUE(QDir(swapOut1).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                EXPECT_FALSE(QFileInfo::exists(QDir(swapOut1).filePath(QStringLiteral("recon_metadata.json"))));
+                EXPECT_FALSE(studioDlg->isExportButtonEnabled());
+
+                // Explicitly reload sameSlotDir -> must adopt B's tau=0, offsetScan=false, and identical scout canvases!
+                studioDlg->loadDirectory(sameSlotDir);
+                waitStudio();
+                EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("archive-B"));
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 0.0, 1e-6);
+                EXPECT_FALSE(studioDlg->readGeometryFromUi().offsetScan);
+                EXPECT_EQ(studioDlg->frontScoutRenderedImageInUi(), refFrontB);
+                EXPECT_EQ(studioDlg->sideScoutRenderedImageInUi(), refSideB);
+                const QString shaB1 = studioDlg->loadedV1Sha256InUi();
+
+                // Replace in-place with SAME runId="archive-B" but modified header (TX tau=10) WITHOUT reloading -> export refused!
+                QDir(sameSlotDir).removeRecursively();
+                makeV1Dir(sameSlotDir, true, false, QStringLiteral("archive-B"));
+                const QString swapOut2 = txTmp.filePath(QStringLiteral("v1_ui_swap_out2"));
+                QDir().mkpath(swapOut2);
+                studioDlg->startStudioExportToDir(swapOut2);
+                waitStudio();
+                EXPECT_TRUE(QDir(swapOut2).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                EXPECT_FALSE(QFileInfo::exists(QDir(swapOut2).filePath(QStringLiteral("recon_metadata.json"))));
+
+                // Reload -> must adopt modified header (tau=10) & updated SHA-256!
+                studioDlg->loadDirectory(sameSlotDir);
+                waitStudio();
+                EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("archive-B"));
+                EXPECT_NE(studioDlg->loadedV1Sha256InUi(), shaB1);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 10.0, 1e-6);
+            }
 
             // Repair B into a valid circular v1 archive -> reload -> export -> MUST export B's runId & tau=0!
             makeV1Dir(badDir, false, false, QStringLiteral("ui_B_repaired"));

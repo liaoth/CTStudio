@@ -673,6 +673,7 @@ QString computeReconOptionsDigestSha256(const ReconSessionHeader &header,
     if (opts.hasManualUCorOverride) hashF64Bits(h, opts.manualUCorOverridePx);
     hashI64(h, opts.hasManualVCenterOverride ? 1 : 0);
     if (opts.hasManualVCenterOverride) hashF64Bits(h, opts.manualVCenterOverridePx);
+    hashI64(h, opts.allowZeroRayUncoveredSlices ? 1 : 0);
     hashF64Bits(h, header.detector.principalPointOutputX);
     hashF64Bits(h, header.detector.principalPointOutputY);
     hashF64Bits(h, header.detector.corResidualPx);

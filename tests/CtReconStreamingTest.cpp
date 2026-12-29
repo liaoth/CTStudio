@@ -5826,11 +5826,13 @@ TEST(CtReconStreaming, DisjointRoiOutsideImagedFovBlockedWhilePartialAndAirScanA
     writeCompletedRun(runDir.path(), QStringLiteral("tx_roi_fov_obj"), /*allZeroAirScan=*/false);
     writeCompletedRun(airRunDir.path(), QStringLiteral("tx_roi_fov_air"), /*allZeroAirScan=*/true);
 
-    auto testRoiCase = [&](const QString &srcDir, const ReconRoiBox &reqRoi, bool expectPublishable, const char *label) {
+    auto testRoiCase = [&](const QString &srcDir, const ReconRoiBox &reqRoi, bool expectPublishable,
+                           const char *label, bool allowZeroRay = false) {
         QTemporaryDir outOn, outOff;
         ASSERT_TRUE(outOn.isValid() && outOff.isValid());
         IncrementalSessionOptions optsOn;
         optsOn.hardwareProfile = HardwareProfile::CpuOnly;
+        optsOn.allowZeroRayUncoveredSlices = allowZeroRay;
         optsOn.exportOpts.outputDir = outOn.path();
         optsOn.exportOpts.filePrefix = QString::fromLatin1(label);
         optsOn.exportOpts.bitDepth = OutputBitDepth::UInt16;
@@ -5869,19 +5871,25 @@ TEST(CtReconStreaming, DisjointRoiOutsideImagedFovBlockedWhilePartialAndAirScanA
         EXPECT_EQ(finOff.publishable, expectPublishable) << label << " offErr=" << finOff.errorText.toStdString();
     };
 
-    // Completely disjoint Z (+50..+58 mm and -58..-50 mm) and disjoint XY -> MUST reject
-    testRoiCase(runDir.path(), {-22.0, 22.0, -22.0, 22.0, 50.0, 58.0}, false, "disjoint_z_pos");
-    testRoiCase(runDir.path(), {-22.0, 22.0, -22.0, 22.0, -58.0, -50.0}, false, "disjoint_z_neg");
-    testRoiCase(runDir.path(), {50.0, 60.0, -4.0, 4.0, -4.0, 4.0}, false, "disjoint_xy");
+    // Completely disjoint Z (+50..+58 mm and -58..-50 mm) and disjoint XY -> MUST ALWAYS reject (even if allowZeroRay=true)
+    testRoiCase(runDir.path(), {-22.0, 22.0, -22.0, 22.0, 50.0, 58.0}, false, "disjoint_z_pos", true);
+    testRoiCase(runDir.path(), {-22.0, 22.0, -22.0, 22.0, -58.0, -50.0}, false, "disjoint_z_neg", true);
+    testRoiCase(runDir.path(), {50.0, 60.0, -4.0, 4.0, -4.0, 4.0}, false, "disjoint_xy", true);
     // Small near-axis boxes outside tight local cone reach (~12.17 mm for XY=[-2,2]) -> MUST reject (PR #21 review 6534591624 #2)
-    testRoiCase(runDir.path(), {-2.0, 2.0, -2.0, 2.0, 12.5, 16.5}, false, "near_axis_disjoint_z_pos");
-    testRoiCase(runDir.path(), {-2.0, 2.0, -2.0, 2.0, -16.5, -12.5}, false, "near_axis_disjoint_z_neg");
-    // Near-axis control & true partial overlap (Z=[10,14] intersects [-12.17,+12.17]), normal ROI, and air scan -> MUST pass
-    testRoiCase(runDir.path(), {-2.0, 2.0, -2.0, 2.0, -2.0, 2.0}, true, "near_axis_control");
-    testRoiCase(runDir.path(), {-2.0, 2.0, -2.0, 2.0, 10.0, 14.0}, true, "near_axis_partial_z");
-    testRoiCase(runDir.path(), {-22.0, 22.0, -22.0, 22.0, 8.0, 16.0}, true, "partial_z_overlap");
-    testRoiCase(runDir.path(), normalRoi, true, "normal_fov");
-    testRoiCase(airRunDir.path(), normalRoi, true, "legitimate_air_scan");
+    testRoiCase(runDir.path(), {-2.0, 2.0, -2.0, 2.0, 12.5, 16.5}, false, "near_axis_disjoint_z_pos", true);
+    testRoiCase(runDir.path(), {-2.0, 2.0, -2.0, 2.0, -16.5, -12.5}, false, "near_axis_disjoint_z_neg", true);
+    // ROIs containing whole zero-ray slices (Z=[10,14] has slices 5..8 > 12.17 mm; Z=[8,16] has slices > 13.56 mm) ->
+    // BLOCKED by default against silent official publish, ALLOWED only when explicitly confirmed (allowZeroRay=true)!
+    testRoiCase(runDir.path(), {-2.0, 2.0, -2.0, 2.0, 10.0, 14.0}, false, "near_axis_zero_ray_blocked", false);
+    testRoiCase(runDir.path(), {-2.0, 2.0, -2.0, 2.0, 10.0, 14.0}, true, "near_axis_zero_ray_confirmed", true);
+    testRoiCase(runDir.path(), {-22.0, 22.0, -22.0, 22.0, 8.0, 16.0}, false, "partial_z_zero_ray_blocked", false);
+    testRoiCase(runDir.path(), {-22.0, 22.0, -22.0, 22.0, 8.0, 16.0}, true, "partial_z_zero_ray_confirmed", true);
+    // True cone-beam partial edge coverage (Z=[8,13.0] is beyond zValidMax=10.245 mm yet every slice has rays <= 13.56 mm),
+    // near-axis control, normal ROI, and air scan -> MUST pass by default!
+    testRoiCase(runDir.path(), {-22.0, 22.0, -22.0, 22.0, 8.0, 13.0}, true, "cone_edge_partial_all_slices_hit", false);
+    testRoiCase(runDir.path(), {-2.0, 2.0, -2.0, 2.0, -2.0, 2.0}, true, "near_axis_control", false);
+    testRoiCase(runDir.path(), normalRoi, true, "normal_fov", false);
+    testRoiCase(airRunDir.path(), normalRoi, true, "legitimate_air_scan", false);
 }
 
 TEST(CtReconStreaming, HelicalDirectedZCoverageFirstFrameAndMidpointUpDown) {
@@ -9130,6 +9138,262 @@ TEST(CtReconStreaming, SessionV1ManualVCenterVoxelAndRecipeParityWithDigestConfl
         float maxSDiff = 0.0f;
         for (std::size_t i = 0; i < sa.size(); ++i) maxSDiff = std::max(maxSDiff, std::abs(sa[i] - so[i]));
         EXPECT_GT(maxSDiff, 100.0f) << "ShortScanMode Auto vs ForceOff must propagate through v1 bridge";
+    }
+}
+
+TEST(CtReconStreaming, SessionV1ArchiveIdentitySwapAndBoundaryVZeroRaySliceGate) {
+    // Reproduces PR #21 review 6544040379:
+    //  1) Blocker #1: same-path archive replacement (different runId AND same runId with modified header)
+    //     MUST reject stale export with 0 TIFFs / 0 metadata, while appending frames to the SAME session is allowed.
+    //  2) High-Priority #2: boundary manual v=47 (slices 8..12 zero-ray) & v=0 (slices 1..5 zero-ray)
+    //     on SOD/SDD=200/400, 80x48, 1 mm, u=40.25, voxel=0.5, XY+-20, Z+-3 MUST block silent publish by default
+    //     and expose exact geometric coverage in online, batch, and metadata when explicitly confirmed.
+    const int rawW = 80, rawH = 48;
+    const int nViews = 36;
+    const double i0Val = 40000.0;
+    const ReconRoiBox manualRoi{-20.0, 20.0, -20.0, 20.0, -3.0, 3.0};
+    const int nx = manualRoi.nx(0.5), ny = manualRoi.ny(0.5), nz = manualRoi.nz(0.5);
+    ASSERT_EQ(nz, 12);
+    const auto phantom = makeCylinderPinPhantom(nx, ny, nz, manualRoi.xMinMm, manualRoi.yMinMm, manualRoi.zMinMm,
+                                                0.5, 0.5, 14.0, 6.0, -4.0);
+    LeapReconBackend cpuLeap(/*forceCpu=*/true);
+
+    auto makeFwd = [&](bool tx) {
+        ReconGeometry g;
+        g.modality = ReconModality::ConeBeam;
+        g.sodMm = 200.0; g.sddMm = 400.0;
+        g.pixelWidthMm = 1.0; g.pixelHeightMm = 1.0;
+        g.voxelWidthMm = 0.5; g.voxelHeightMm = 0.5;
+        g.detCols = rawW; g.detRows = rawH;
+        g.totalFrames = nViews; g.startAngleDeg = 0.0; g.angularSpanDeg = 360.0;
+        g.rotationDir = RotationDirection::Clockwise; g.verticalFlip = false;
+        g.uCorPx = 39.5; g.vCenterPx = 23.5;
+        if (tx) {
+            g.txOffset.enabled = true; g.txOffset.txCenterMm = 120.0;
+            g.txOffset.txActualMm = 130.0; g.txOffset.txSignToDetectorU = 1;
+            g.offsetScan = true;
+        }
+        g.anglesDeg.resize(static_cast<std::size_t>(nViews));
+        for (int i = 0; i < nViews; ++i) g.anglesDeg[static_cast<std::size_t>(i)] = static_cast<double>(i) * 10.0;
+        return cpuLeap.forwardProjectVolume(g, manualRoi, phantom, HardwareProfile::CpuOnly);
+    };
+    const auto fpTx = makeFwd(true);
+    const auto fpCirc = makeFwd(false);
+    ASSERT_TRUE(fpTx.ok && fpCirc.ok);
+
+    auto writeArchive = [&](const QString &dir, const QString &runId, bool tx,
+                            const std::vector<float> &projAtt, int commitCount, bool writeFinal) {
+        QDir(dir).removeRecursively();
+        QDir().mkpath(QDir(dir).filePath(QStringLiteral("Projections")));
+        QJsonObject det{
+            {QStringLiteral("model"), QStringLiteral("Varex")}, {QStringLiteral("modeId"), QStringLiteral("M0")},
+            {QStringLiteral("binX"), 1}, {QStringLiteral("binY"), 1},
+            {QStringLiteral("rawWidth"), rawW}, {QStringLiteral("rawHeight"), rawH},
+            {QStringLiteral("basePixelWidthMm"), 1.0}, {QStringLiteral("basePixelHeightMm"), 1.0},
+            {QStringLiteral("pixelWidthMm"), 1.0}, {QStringLiteral("pixelHeightMm"), 1.0},
+            {QStringLiteral("clockwiseDegrees"), 0}, {QStringLiteral("flipX"), false}, {QStringLiteral("flipY"), false},
+            {QStringLiteral("roi"), QJsonArray{0, 0, rawW, rawH}},
+            {QStringLiteral("opticalPrincipalPointRawPx"), QJsonArray{39.5, 23.5}},
+            {QStringLiteral("principalPointOutputPx"), QJsonArray{39.5, 23.5}},
+            {QStringLiteral("corInitMode"), QStringLiteral("PendingAuto")},
+            {QStringLiteral("corResidualPx"), 0.0}};
+        QJsonObject geomObj{
+            {QStringLiteral("geomCalibVersion"), QStringLiteral("cal-id-cov")},
+            {QStringLiteral("sodMm"), 200.0}, {QStringLiteral("sddMm"), 400.0},
+            {QStringLiteral("detector"), det}};
+        if (tx) {
+            geomObj.insert(QStringLiteral("tx"),
+                           QJsonObject{{QStringLiteral("txCenterMm"), 120.0}, {QStringLiteral("txActualMm"), 130.0},
+                                       {QStringLiteral("txSignToDetectorU"), 1}, {QStringLiteral("txSignAppliedInOutputCoords"), false},
+                                       {QStringLiteral("txPoseSource"), QStringLiteral("Measured")}, {QStringLiteral("txPoseTrusted"), true}});
+        }
+        QJsonObject root{
+            {QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session/v1")},
+            {QStringLiteral("schemaVersion"), 1},
+            {QStringLiteral("runId"), runId},
+            {QStringLiteral("scanKind"), tx ? QStringLiteral("TxOffsetCBCT") : QStringLiteral("CircularCBCT")},
+            {QStringLiteral("stationCalibrated"), true},
+            {QStringLiteral("plannedTrajectory"),
+             QJsonObject{{QStringLiteral("plannedProjectionCount"), nViews}, {QStringLiteral("projsPerTurn"), nViews},
+                         {QStringLiteral("plannedStartAngleDeg"), 0.0}, {QStringLiteral("plannedAngularSpanDeg"), 360.0},
+                         {QStringLiteral("rotationDir"), QStringLiteral("CW")}}},
+            {QStringLiteral("geometry"), geomObj},
+            {QStringLiteral("intensity"),
+             QJsonObject{{QStringLiteral("domain"), QStringLiteral("CorrectedCounts")},
+                         {QStringLiteral("pixelType"), QStringLiteral("UInt16")},
+                         {QStringLiteral("storageContainer"), QStringLiteral("tiff")},
+                         {QStringLiteral("calibrationScale"), QJsonObject{{QStringLiteral("effectiveAirI0"), i0Val}}},
+                         {QStringLiteral("appliedCorrections"),
+                          QJsonObject{{QStringLiteral("offsetApplied"), true}, {QStringLiteral("gainApplied"), true}, {QStringLiteral("defectMapApplied"), true}}}}}};
+        SessionWriterHelper w{dir};
+        w.writeSessionJson(root);
+        const std::size_t frameN = static_cast<std::size_t>(rawH) * rawW;
+        for (int i = 0; i < commitCount; ++i) {
+            const QString rel = QStringLiteral("Projections/P_%1.tif").arg(i + 1, 4, 10, QLatin1Char('0'));
+            const QString abs = QDir(dir).filePath(rel);
+            std::vector<float> scaled(frameN, 0.0f);
+            for (std::size_t k = 0; k < frameN; ++k) {
+                scaled[k] = static_cast<float>(std::clamp(i0Val * std::exp(-static_cast<double>(projAtt[static_cast<std::size_t>(i) * frameN + k])), 1.0, 65535.0));
+            }
+            ASSERT_TRUE(helical::saveSliceTiffUInt16(abs, scaled.data(), rawW, rawH, 1.0, 0.0f, 65535.0f));
+            QFile tf(abs); ASSERT_TRUE(tf.open(QIODevice::ReadOnly)); const QByteArray tb = tf.readAll(); tf.close();
+            CommittedProjectionRecord r;
+            r.schemaVersion = 1; r.runId = w.runId; r.projectionIndex = i + 1;
+            r.sourceFrameFirst = i + 1; r.sourceFrameLast = i + 1; r.averagedFrames = 1;
+            r.aggregationVersion = QStringLiteral("v1"); r.relativePath = rel;
+            r.pixelFormat = QStringLiteral("UInt16"); r.storageContainer = QStringLiteral("tiff");
+            r.width = rawW; r.height = rawH; r.byteLength = tb.size(); r.sha256 = sha256Hex(tb);
+            r.appliedCorrections = {true, true, true};
+            r.cumulativeAngleDeg = static_cast<double>(i) * 10.0;
+            r.txMm = tx ? 130.0 : 0.0;
+            r.poseSource = PoseSource::Measured; r.poseTrusted = true;
+            r.timeSource = QStringLiteral("HardwareExposureSync");
+            w.committed.push_back(r);
+            QJsonObject lineObj{
+                {QStringLiteral("schemaVersion"), 1}, {QStringLiteral("runId"), r.runId},
+                {QStringLiteral("projectionIndex"), r.projectionIndex},
+                {QStringLiteral("sourceFrameRange"), QJsonArray{r.sourceFrameFirst, r.sourceFrameLast}},
+                {QStringLiteral("averagedFrames"), 1}, {QStringLiteral("aggregationVersion"), r.aggregationVersion},
+                {QStringLiteral("relativePath"), r.relativePath}, {QStringLiteral("pixelFormat"), r.pixelFormat},
+                {QStringLiteral("storageContainer"), r.storageContainer},
+                {QStringLiteral("width"), r.width}, {QStringLiteral("height"), r.height},
+                {QStringLiteral("byteLength"), r.byteLength}, {QStringLiteral("sha256"), r.sha256},
+                {QStringLiteral("appliedCorrections"), QJsonObject{{QStringLiteral("offsetApplied"), true}, {QStringLiteral("gainApplied"), true}, {QStringLiteral("defectMapApplied"), true}}},
+                {QStringLiteral("cumulativeAngleDeg"), r.cumulativeAngleDeg},
+                {QStringLiteral("szMm"), 0.0}, {QStringLiteral("dzMm"), 0.0}, {QStringLiteral("txMm"), r.txMm},
+                {QStringLiteral("poseSource"), QStringLiteral("Measured")}, {QStringLiteral("poseTrusted"), true},
+                {QStringLiteral("timeSource"), r.timeSource}};
+            QFile jf(QDir(dir).filePath(QStringLiteral("projections.committed.jsonl")));
+            ASSERT_TRUE(jf.open(QIODevice::WriteOnly | QIODevice::Append));
+            jf.write(QJsonDocument(lineObj).toJson(QJsonDocument::Compact) + "\n");
+        }
+        if (writeFinal) w.writeFinalJson(QStringLiteral("Completed"), nViews, true);
+    };
+
+    QTemporaryDir workRoot;
+    ASSERT_TRUE(workRoot.isValid());
+    const QString samePath = workRoot.filePath(QStringLiteral("active_slot"));
+    writeArchive(samePath, QStringLiteral("archive-A"), true, fpTx.projections, nViews, true);
+
+    const ReconDatasetInfo infoA = scanReconDataset(samePath);
+    ASSERT_TRUE(infoA.valid && infoA.isSessionV1Archive);
+    ASSERT_EQ(infoA.sessionV1RunId, QStringLiteral("archive-A"));
+    ASSERT_FALSE(infoA.sessionV1Sha256.isEmpty());
+    const SessionV1ExpectedIdentity idA{infoA.sessionV1RunId, infoA.sessionV1Sha256};
+
+    // 1) Boundary manual v tests on archive-A (v=23.5 OK, v=47 & v=0 blocked by default, confirmed when allowZeroRay=true)
+    ReconGeometry gMan = infoA.detectedGeometry;
+    gMan.centerPolicy = ReconCenterPolicy::ManualFixed;
+    gMan.uCorPx = 40.25;
+    gMan.voxelWidthMm = 0.5; gMan.voxelHeightMm = 0.5;
+    ReconExportOptions exp;
+    exp.bitDepth = OutputBitDepth::UInt16;
+    exp.backend = ReconBackendKind::LeapCpu;
+
+    // 1a) v=23.5 -> all 12 slices covered
+    {
+        QTemporaryDir out23; ASSERT_TRUE(out23.isValid());
+        gMan.vCenterPx = 23.5; exp.outputDir = out23.path(); exp.allowZeroRayUncoveredSlices = false;
+        const auto r = exportSessionV1OfficialVolume(samePath, gMan, manualRoi, exp, HardwareProfile::CpuOnly, nullptr, nullptr, idA);
+        ASSERT_TRUE(r.batchResult.ok) << r.batchResult.errorText.toStdString();
+        EXPECT_EQ(r.batchResult.slicesWritten, 12);
+        EXPECT_EQ(r.coverage.uncoveredSliceCount, 0);
+        EXPECT_EQ(r.coverage.coveredSliceCount, 12);
+    }
+
+    // 1b) v=47.0 -> slices 8..12 zero-ray -> blocked by default (0 TIFFs / 0 metadata), allowed if explicitly confirmed
+    {
+        QTemporaryDir out47Blk, out47Ok; ASSERT_TRUE(out47Blk.isValid() && out47Ok.isValid());
+        gMan.vCenterPx = 47.0; exp.outputDir = out47Blk.path(); exp.allowZeroRayUncoveredSlices = false;
+        const auto rBlk = exportSessionV1OfficialVolume(samePath, gMan, manualRoi, exp, HardwareProfile::CpuOnly, nullptr, nullptr, idA);
+        EXPECT_FALSE(rBlk.batchResult.ok);
+        EXPECT_EQ(rBlk.coverage.uncoveredTopSliceCount, 5);
+        EXPECT_EQ(rBlk.coverage.uncoveredSliceCount, 5);
+        EXPECT_TRUE(rBlk.batchResult.errorText.contains(QStringLiteral("8..12"))) << rBlk.batchResult.errorText.toStdString();
+        EXPECT_TRUE(QDir(out47Blk.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+        EXPECT_FALSE(QFileInfo::exists(QDir(out47Blk.path()).filePath(QStringLiteral("recon_metadata.json"))));
+
+        // Batch queue also blocks & exposes coverage diagnostics
+        BatchQueueOptions bOpts;
+        bOpts.exportTemplate = exp;
+        bOpts.hardwareProfile = HardwareProfile::CpuOnly;
+        bOpts.preferredBackend = ReconBackendKind::LeapCpu;
+        BatchQueueItem bi;
+        bi.inputDir = samePath; bi.outputDir = out47Blk.path();
+        bi.useCustomGeometry = true; bi.customGeometry = gMan;
+        bi.centerPolicy = ReconCenterPolicy::ManualFixed; bi.autoCor = false; bi.manualCorPx = 40.25;
+        bi.autoRoi = false; bi.manualRoi = manualRoi;
+        const BatchQueueSummary bSum = runReconBatchQueue({bi}, bOpts);
+        EXPECT_EQ(bSum.failedItems, 1);
+        EXPECT_EQ(bSum.items[0].uncoveredSliceCount, 5);
+
+        // Explicitly confirmed -> publishes with full coverage metadata
+        exp.outputDir = out47Ok.path(); exp.allowZeroRayUncoveredSlices = true;
+        const auto rOk = exportSessionV1OfficialVolume(samePath, gMan, manualRoi, exp, HardwareProfile::CpuOnly, nullptr, nullptr, idA);
+        ASSERT_TRUE(rOk.batchResult.ok) << rOk.batchResult.errorText.toStdString();
+        QFile mf(QDir(out47Ok.path()).filePath(QStringLiteral("recon_metadata.json")));
+        ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+        const QJsonObject meta = QJsonDocument::fromJson(mf.readAll()).object();
+        EXPECT_EQ(meta.value(QStringLiteral("uncoveredSliceCount")).toInt(), 5);
+        EXPECT_EQ(meta.value(QStringLiteral("uncoveredTopSliceCount")).toInt(), 5);
+        EXPECT_EQ(meta.value(QStringLiteral("coveredSliceCount")).toInt(), 7);
+        EXPECT_LT(meta.value(QStringLiteral("axialRayReachMaxMm")).toDouble(), 0.5);
+    }
+
+    // 1c) v=0.0 -> slices 1..5 zero-ray -> blocked by default (0 TIFFs / 0 metadata), allowed if explicitly confirmed
+    {
+        QTemporaryDir out0Blk, out0Ok; ASSERT_TRUE(out0Blk.isValid() && out0Ok.isValid());
+        gMan.vCenterPx = 0.0; exp.outputDir = out0Blk.path(); exp.allowZeroRayUncoveredSlices = false;
+        const auto rBlk = exportSessionV1OfficialVolume(samePath, gMan, manualRoi, exp, HardwareProfile::CpuOnly, nullptr, nullptr, idA);
+        EXPECT_FALSE(rBlk.batchResult.ok);
+        EXPECT_EQ(rBlk.coverage.uncoveredBottomSliceCount, 5);
+        EXPECT_TRUE(rBlk.batchResult.errorText.contains(QStringLiteral("1..5"))) << rBlk.batchResult.errorText.toStdString();
+        EXPECT_TRUE(QDir(out0Blk.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+        EXPECT_FALSE(QFileInfo::exists(QDir(out0Blk.path()).filePath(QStringLiteral("recon_metadata.json"))));
+
+        exp.outputDir = out0Ok.path(); exp.allowZeroRayUncoveredSlices = true;
+        const auto rOk = exportSessionV1OfficialVolume(samePath, gMan, manualRoi, exp, HardwareProfile::CpuOnly, nullptr, nullptr, idA);
+        ASSERT_TRUE(rOk.batchResult.ok) << rOk.batchResult.errorText.toStdString();
+        QFile mf(QDir(out0Ok.path()).filePath(QStringLiteral("recon_metadata.json")));
+        ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+        const QJsonObject meta = QJsonDocument::fromJson(mf.readAll()).object();
+        EXPECT_EQ(meta.value(QStringLiteral("uncoveredBottomSliceCount")).toInt(), 5);
+        EXPECT_EQ(meta.value(QStringLiteral("coveredSliceCount")).toInt(), 7);
+    }
+
+    // 2) Same-path identity check: appending frames to SAME session (same runId & header SHA) succeeds;
+    //    replacing with different runId OR same runId with modified header MUST fail with 0 TIFFs / 0 metadata!
+    {
+        // Append frames to same online session (same runId & header SHA-256)
+        const QString livePath = workRoot.filePath(QStringLiteral("live_slot"));
+        writeArchive(livePath, QStringLiteral("live-A"), true, fpTx.projections, 10, false);
+        const ReconDatasetInfo liveInfo10 = scanReconDataset(livePath);
+        ASSERT_TRUE(liveInfo10.valid && liveInfo10.isSessionV1Archive);
+        const SessionV1ExpectedIdentity liveId{liveInfo10.sessionV1RunId, liveInfo10.sessionV1Sha256};
+        writeArchive(livePath, QStringLiteral("live-A"), true, fpTx.projections, nViews, true);
+        EXPECT_TRUE(verifySessionV1IdentityOnDisk(livePath, liveId));
+
+        // Swap samePath -> archive-B (different runId, tau=0)
+        writeArchive(samePath, QStringLiteral("archive-B"), false, fpCirc.projections, nViews, true);
+        EXPECT_FALSE(verifySessionV1IdentityOnDisk(samePath, idA));
+        QTemporaryDir outSwap1; ASSERT_TRUE(outSwap1.isValid());
+        gMan.vCenterPx = 23.5; exp.outputDir = outSwap1.path(); exp.allowZeroRayUncoveredSlices = false;
+        const auto rSwap1 = exportSessionV1OfficialVolume(samePath, gMan, manualRoi, exp, HardwareProfile::CpuOnly, nullptr, nullptr, idA);
+        EXPECT_FALSE(rSwap1.batchResult.ok);
+        EXPECT_TRUE(rSwap1.archiveIdentityMismatch);
+        EXPECT_TRUE(QDir(outSwap1.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+        EXPECT_FALSE(QFileInfo::exists(QDir(outSwap1.path()).filePath(QStringLiteral("recon_metadata.json"))));
+
+        // Swap samePath -> SAME runId="archive-A" but modified scan_session.json header (tau=0, different SHA-256)
+        writeArchive(samePath, QStringLiteral("archive-A"), false, fpCirc.projections, nViews, true);
+        EXPECT_FALSE(verifySessionV1IdentityOnDisk(samePath, idA));
+        QTemporaryDir outSwap2; ASSERT_TRUE(outSwap2.isValid());
+        exp.outputDir = outSwap2.path();
+        const auto rSwap2 = exportSessionV1OfficialVolume(samePath, gMan, manualRoi, exp, HardwareProfile::CpuOnly, nullptr, nullptr, idA);
+        EXPECT_FALSE(rSwap2.batchResult.ok);
+        EXPECT_TRUE(rSwap2.archiveIdentityMismatch);
+        EXPECT_TRUE(QDir(outSwap2.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+        EXPECT_FALSE(QFileInfo::exists(QDir(outSwap2.path()).filePath(QStringLiteral("recon_metadata.json"))));
     }
 }
 

@@ -143,6 +143,10 @@ bool writeBatchQueueSummaryJson(const QString &jsonPath,
         o.insert(QStringLiteral("centerSourceText"), it.centerSourceText);
         o.insert(QStringLiteral("vCenterSearchCalls"), it.vCenterSearchCalls);
         o.insert(QStringLiteral("corSearchCalls"), it.corSearchCalls);
+        o.insert(QStringLiteral("axialRayReachMinMm"), it.axialRayReachMinMm);
+        o.insert(QStringLiteral("axialRayReachMaxMm"), it.axialRayReachMaxMm);
+        o.insert(QStringLiteral("uncoveredSliceCount"), it.uncoveredSliceCount);
+        if (!it.coverageSummaryText.isEmpty()) o.insert(QStringLiteral("coverageSummary"), it.coverageSummaryText);
         o.insert(QStringLiteral("slicesWritten"), it.slicesWritten);
         o.insert(QStringLiteral("slicesSkipped"), it.slicesSkipped);
         o.insert(QStringLiteral("totalSlices"), it.totalSlices);
@@ -689,9 +693,11 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
 
         ReconBatchResult batchRes;
         if (info.isSessionV1Archive) {
+            const SessionV1ExpectedIdentity expId{info.sessionV1RunId, info.sessionV1Sha256};
             const SessionV1ExportOutcome v1Out = exportSessionV1OfficialVolume(
                 info.sessionV1RootDir, geom, finalRoi, expOpts, itemHwProfile, cancelFlag,
-                [&](const ReconProgress &p) { emitProgress(BatchQueueItemState::Reconstructing, p.stageText, p); });
+                [&](const ReconProgress &p) { emitProgress(BatchQueueItemState::Reconstructing, p.stageText, p); },
+                expId);
             batchRes = v1Out.batchResult;
             if (v1Out.effectiveUCorPx > 0.0 || v1Out.batchResult.ok) {
                 item.calibratedCorPx = v1Out.effectiveUCorPx;
@@ -700,6 +706,10 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             if (!v1Out.centerSourceText.isEmpty()) item.centerSourceText = v1Out.centerSourceText;
             item.vCenterSearchCalls = v1Out.vCenterSearchCalls;
             item.corSearchCalls = v1Out.corSearchCalls;
+            item.axialRayReachMinMm = v1Out.coverage.axialRayReachMinMm;
+            item.axialRayReachMaxMm = v1Out.coverage.axialRayReachMaxMm;
+            item.uncoveredSliceCount = v1Out.coverage.uncoveredSliceCount;
+            item.coverageSummaryText = v1Out.coverageNote;
         } else {
             batchRes = backend->reconstructVolumeBatch(
                 info, geom, finalRoi, dfCache.darkPixels, dfCache.airPixels, expOpts,
