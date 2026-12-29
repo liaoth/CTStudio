@@ -1,5 +1,6 @@
 #include "processing/recon/ReconSessionExportBridge.h"
 
+#include "processing/helical/HelicalDatasetIO.h"
 #include "processing/helical/OfflineSlabLedger.h"
 #include "processing/recon/ReconNonV1PublishInternal.h"
 
@@ -90,20 +91,10 @@ bool publishStagedResultSetTransactionally(const QString &stageDir,
                                            QString *outPublishedMetaPath,
                                            QString *outError,
                                            int *outResidualCount,
+                                           const PublishFinalVerifySpec &finalVerify,
                                            const std::function<void()> &beforePhase1Hook) {
     if (outPublishedMetaPath) outPublishedMetaPath->clear();
     if (outResidualCount) *outResidualCount = 0;
-
-    const QString stageMeta = QDir(stageDir).filePath(QStringLiteral("recon_metadata.json"));
-    const QString officialMeta = QDir(officialOutDir).filePath(QStringLiteral("recon_metadata.json"));
-    if (publishMetadata) {
-        QString normErr;
-        if (!normalizeStagedMetadataInPlace(stageMeta, officialOutDir, &normErr)) {
-            QDir(stageDir).removeRecursively();
-            if (outError) *outError = normErr;
-            return false;
-        }
-    }
 
     auto cleanupStageOnly = [&](const QString &cause) -> bool {
         QString cleanNote;
@@ -114,6 +105,25 @@ bool publishStagedResultSetTransactionally(const QString &stageDir,
         if (outError) *outError = cause + cleanNote;
         return false;
     };
+
+    const QString stageMeta = QDir(stageDir).filePath(QStringLiteral("recon_metadata.json"));
+    const QString officialMeta = QDir(officialOutDir).filePath(QStringLiteral("recon_metadata.json"));
+    helical::CommittedSliceRecord expectedPublishedMetaRec;
+    bool hasExpectedPublishedMetaRec = false;
+    if (publishMetadata) {
+        QString normErr;
+        if (!normalizeStagedMetadataInPlace(stageMeta, officialOutDir, &normErr)) {
+            return cleanupStageOnly(normErr);
+        }
+        helical::OfflineSlabLedger normLedger;
+        if (!readLedgerFromFile(stageMeta, &normLedger) ||
+            !helical::computeSliceFileRecord(stageMeta, &expectedPublishedMetaRec, &normErr)) {
+            return cleanupStageOnly(normErr.isEmpty()
+                                        ? QStringLiteral("Normalized staged recon_metadata.json failed ledger verification")
+                                        : normErr);
+        }
+        hasExpectedPublishedMetaRec = true;
+    }
 
     // Phase 0: Strict pre-flight type, permission, and content check BEFORE touching officialOutDir.
     for (const auto &entry : commitList) {
@@ -128,7 +138,15 @@ bool publishStagedResultSetTransactionally(const QString &stageDir,
                                "existing file preserved")
                     .arg(entry.dst));
         }
-        if (entry.allowReplace && entry.verifyBackupRecord) {
+        if (entry.allowReplace && entry.verifyBackupEmptyIdentity) {
+            QString idErr;
+            if (!existsReg || !verifyEmptyFileMatchesIdentity(entry.dst, entry.expectedBackupEmptyIdentity, &idErr)) {
+                return cleanupStageOnly(
+                    QStringLiteral("Publish conflict: previously empty target (%1) changed externally during "
+                                   "reconstruction; existing file preserved (%2)")
+                        .arg(entry.dst, idErr));
+            }
+        } else if (entry.allowReplace && entry.verifyBackupRecord) {
             if (!existsReg) {
                 if (entry.requireExistsForBackup) {
                     return cleanupStageOnly(
@@ -196,21 +214,23 @@ bool publishStagedResultSetTransactionally(const QString &stageDir,
     };
 
     // Phase 1: Reversibly evacuate ONLY explicitly authorized overwrite targets & verified stale evictions,
-    // and re-verify evacuated backup SHA-256 inside _prev_backup/ (TOCTOU-proof!).
+    // and re-verify evacuated backup SHA-256 / empty-file identity inside _prev_backup/ (TOCTOU-proof!).
     const QString backupDir = QDir(stageDir).filePath(QStringLiteral("_prev_backup"));
     bool createdBackupDir = false;
     auto backupTarget = [&](const QString &dstPath,
                             const QString &name,
                             bool verifyRecord,
+                            bool verifyEmptyId,
                             bool requireExists,
-                            const helical::CommittedSliceRecord &expectedRec) -> bool {
+                            const helical::CommittedSliceRecord &expectedRec,
+                            const EmptyFileIdentity &expectedEmptyId) -> bool {
         bool existsReg = false;
         QString typeErr;
         if (!checkPathIsRegularOrAbsent(dstPath, &existsReg, &typeErr)) {
             return rollbackAll(typeErr);
         }
         if (!existsReg) {
-            if (verifyRecord && requireExists) {
+            if ((verifyRecord || verifyEmptyId) && requireExists) {
                 return rollbackAll(
                     QStringLiteral("Publish conflict: target %1 vanished concurrently before replacement").arg(name));
             }
@@ -229,12 +249,20 @@ bool publishStagedResultSetTransactionally(const QString &stageDir,
         }
         // Push BEFORE post-move verification so rollbackAll ALWAYS restores this evacuated file!
         backedUp.push_back({dstPath, bakPath});
-        if (verifyRecord) {
+        if (verifyEmptyId) {
+            QString idErr;
+            if (!verifyEmptyFileMatchesIdentity(bakPath, expectedEmptyId, &idErr)) {
+                return rollbackAll(
+                    QStringLiteral("Publish conflict: evacuated empty target %1 changed concurrently right before "
+                                   "replacement; rolling back to preserve external file (%2)")
+                        .arg(name, idErr));
+            }
+        } else if (verifyRecord) {
             QString recErr;
             if (!helical::verifyFileMatchesRecord(bakPath, expectedRec, &recErr)) {
                 return rollbackAll(
-                    QStringLiteral("Publish conflict: evacuated target %1 changed concurrently right before replacement; "
-                                   "rolling back to preserve external file (%2)")
+                    QStringLiteral("Publish conflict: evacuated target %1 changed concurrently right before "
+                                   "replacement; rolling back to preserve external file (%2)")
                         .arg(name, recErr));
             }
         }
@@ -243,14 +271,14 @@ bool publishStagedResultSetTransactionally(const QString &stageDir,
 
     for (const auto &entry : commitList) {
         if (!entry.allowReplace) continue;
-        if (!backupTarget(entry.dst, entry.name, entry.verifyBackupRecord,
-                          entry.requireExistsForBackup, entry.expectedBackupRecord)) {
+        if (!backupTarget(entry.dst, entry.name, entry.verifyBackupRecord, entry.verifyBackupEmptyIdentity,
+                          entry.requireExistsForBackup, entry.expectedBackupRecord, entry.expectedBackupEmptyIdentity)) {
             return false;
         }
     }
     for (const auto &ev : staleEvictions) {
-        if (!backupTarget(ev.dst, ev.name, ev.verifyBackupRecord,
-                          ev.requireExistsForBackup, ev.expectedBackupRecord)) {
+        if (!backupTarget(ev.dst, ev.name, ev.verifyBackupRecord, false,
+                          ev.requireExistsForBackup, ev.expectedBackupRecord, {})) {
             return false;
         }
     }
@@ -262,6 +290,51 @@ bool publishStagedResultSetTransactionally(const QString &stageDir,
             return rollbackAll(QStringLiteral("Failed to publish staged output %1: %2").arg(entry.name, mvErr));
         }
         movedIn.push_back(entry);
+    }
+
+    // Phase 3: Verify moved-in content (SHA-256 + TIFF spec + normalized metadata) AND final
+    // officialOutDir index set BEFORE deleting stageDir/_prev_backup/ (TOCTOU-proof!).
+    for (const auto &entry : movedIn) {
+        bool existsReg = false;
+        QString err;
+        if (!checkPathIsRegularOrAbsent(entry.dst, &existsReg, &err) || !existsReg) {
+            return rollbackAll(err.isEmpty()
+                                   ? QStringLiteral("Published output missing before finalization: %1").arg(entry.dst)
+                                   : err);
+        }
+        if (entry.verifyCommittedRecord) {
+            if (!helical::verifyFileMatchesRecord(entry.dst, entry.expectedCommittedRecord, &err)) {
+                return rollbackAll(
+                    QStringLiteral("Final publish verification failed: moved-in output %1 does not match "
+                                   "committed SHA-256 (%2)")
+                        .arg(entry.name, err));
+            }
+        }
+        if (entry.verifySliceTiffSpec && finalVerify.enabled) {
+            if (!helical::validateExistingSliceTiff(entry.dst, finalVerify.expectedNx,
+                                                    finalVerify.expectedNy, finalVerify.expectedBitDepth)) {
+                return rollbackAll(
+                    QStringLiteral("Final publish verification failed: moved-in slice %1 failed TIFF spec check (%2×%3)")
+                        .arg(entry.name).arg(finalVerify.expectedNx).arg(finalVerify.expectedNy));
+            }
+        }
+        if (publishMetadata && hasExpectedPublishedMetaRec &&
+            entry.name == QStringLiteral("recon_metadata.json")) {
+            helical::OfflineSlabLedger finalMetaLedger;
+            if (!helical::verifyFileMatchesRecord(entry.dst, expectedPublishedMetaRec, &err) ||
+                !readLedgerFromFile(entry.dst, &finalMetaLedger)) {
+                return rollbackAll(
+                    QStringLiteral("Final publish verification failed: moved-in recon_metadata.json tampered (%1)")
+                        .arg(err));
+            }
+        }
+    }
+
+    if (finalVerify.enabled) {
+        QString dirErr;
+        if (!verifyFinalPublishedDirectory(officialOutDir, finalVerify, &dirErr)) {
+            return rollbackAll(dirErr);
+        }
     }
 
     if (publishMetadata && outPublishedMetaPath) {
@@ -460,10 +533,21 @@ ReconBatchResult reconstructNonV1VolumeWithIdentityGuard(
         return res;
     }
 
+    detail::PublishFinalVerifySpec finalVerify;
+    finalVerify.enabled = true;
+    finalVerify.filePrefix = exportOpts.filePrefix;
+    finalVerify.expectedNx = expectedNx;
+    finalVerify.expectedNy = expectedNy;
+    finalVerify.expectedNz = expectedNz;
+    finalVerify.expectedBitDepth = exportOpts.bitDepth;
+    finalVerify.allowedIndices.insert(requiredIndices.begin(), requiredIndices.end());
+    finalVerify.expectedLedger = stagedLedger;
+
     QString pubMetaPath, pubErr;
     int residual = 0;
     if (!detail::publishStagedResultSetTransactionally(stageDir, officialOutDir, commitList, staleEvictions,
-                                                       publishMetadata, &pubMetaPath, &pubErr, &residual)) {
+                                                       publishMetadata, &pubMetaPath, &pubErr, &residual,
+                                                       finalVerify)) {
         res.ok = false;
         res.canceled = false;
         res.slicesWritten = residual;
