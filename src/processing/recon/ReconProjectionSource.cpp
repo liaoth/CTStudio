@@ -152,6 +152,13 @@ bool CommittedStreamProjectionSource::isSessionV1Directory(const QString &dir) {
     return QFileInfo::exists(QDir(dir).filePath(QStringLiteral("scan_session.json")));
 }
 
+bool CommittedStreamProjectionSource::open(const QString &runDir,
+                                           PrincipalPointResolutionMode ppMode,
+                                           QString *error) {
+    ppMode_ = ppMode;
+    return open(runDir, error);
+}
+
 bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error) {
     runDir_ = QDir::cleanPath(runDir);
     header_ = {};
@@ -252,64 +259,8 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
         return false;
     }
 
-    const auto parseStrictInt = [](const QJsonValue &val, int *out) -> bool {
-        if (!val.isDouble()) return false;
-        const double d = val.toDouble(std::numeric_limits<double>::quiet_NaN());
-        if (!std::isfinite(d) || std::floor(d) != d ||
-            d < static_cast<double>(std::numeric_limits<int>::min()) ||
-            d > static_cast<double>(std::numeric_limits<int>::max())) return false;
-        *out = static_cast<int>(std::llround(d));
-        return true;
-    };
     const QJsonObject detObj = geomObj.value(QStringLiteral("detector")).toObject();
-    h.detector.model = detObj.value(QStringLiteral("model")).toString();
-    h.detector.modeId = detObj.value(QStringLiteral("modeId")).toString();
-    h.detector.binX = std::max(1, detObj.value(QStringLiteral("binX")).toInt(1));
-    h.detector.binY = std::max(1, detObj.value(QStringLiteral("binY")).toInt(1));
-    if (!parseStrictInt(detObj.value(QStringLiteral("rawWidth")), &h.detector.rawWidth) ||
-        !parseStrictInt(detObj.value(QStringLiteral("rawHeight")), &h.detector.rawHeight)) {
-        if (error) *error = QStringLiteral("detector.rawWidth and detector.rawHeight must be 32-bit integers");
-        return false;
-    }
-    h.detector.basePixelWidthMm = detObj.value(QStringLiteral("basePixelWidthMm")).toDouble(0.0);
-    h.detector.basePixelHeightMm = detObj.value(QStringLiteral("basePixelHeightMm")).toDouble(0.0);
-    h.detector.pixelWidthMm = detObj.value(QStringLiteral("pixelWidthMm")).toDouble(0.0);
-    h.detector.pixelHeightMm = detObj.value(QStringLiteral("pixelHeightMm")).toDouble(0.0);
-    h.detector.configuredFrameRateHz = detObj.value(QStringLiteral("configuredFrameRateHz")).toDouble(0.0);
-    if (detObj.contains(QStringLiteral("clockwiseDegrees"))) {
-        const QJsonValue cwVal = detObj.value(QStringLiteral("clockwiseDegrees"));
-        const double cwD = cwVal.toDouble(std::numeric_limits<double>::quiet_NaN());
-        if (!cwVal.isDouble() || !std::isfinite(cwD) || (cwD != 0.0 && cwD != 90.0 && cwD != 180.0 && cwD != 270.0)) {
-            if (error) *error = QStringLiteral("detector.clockwiseDegrees must be 0, 90, 180, or 270");
-            return false;
-        }
-        h.detector.clockwiseDegrees = static_cast<int>(cwD);
-    } else { h.detector.clockwiseDegrees = 0; }
-    h.detector.flipX = detObj.value(QStringLiteral("flipX")).toBool(false);
-    h.detector.flipY = detObj.value(QStringLiteral("flipY")).toBool(false);
-    const QJsonArray roiArr = detObj.value(QStringLiteral("roi")).toArray();
-    if (roiArr.size() != 4 ||
-        !parseStrictInt(roiArr[0], &h.detector.roiX) || !parseStrictInt(roiArr[1], &h.detector.roiY) ||
-        !parseStrictInt(roiArr[2], &h.detector.roiW) || !parseStrictInt(roiArr[3], &h.detector.roiH)) {
-        if (error) *error = QStringLiteral("detector.roi must be a 4-element [x, y, w, h] integer array within 32-bit range");
-        return false;
-    }
-    const QJsonArray ppRaw = detObj.value(QStringLiteral("opticalPrincipalPointRawPx")).toArray();
-    if (ppRaw.size() == 2) {
-        h.detector.opticalPrincipalPointRawX = ppRaw[0].toDouble(0.0);
-        h.detector.opticalPrincipalPointRawY = ppRaw[1].toDouble(0.0);
-    }
-    const QJsonArray ppOut = detObj.value(QStringLiteral("principalPointOutputPx")).toArray();
-    if (ppOut.size() == 2) {
-        h.detector.principalPointOutputX = ppOut[0].toDouble(0.0);
-        h.detector.principalPointOutputY = ppOut[1].toDouble(0.0);
-    }
-    h.detector.corInitMode = corInitModeFromString(detObj.value(QStringLiteral("corInitMode")).toString());
-    h.detector.corResidualPx = detObj.value(QStringLiteral("corResidualPx")).toDouble(0.0);
-    h.detector.detectorTiltDeg = detObj.value(QStringLiteral("detectorTiltDeg")).toDouble(0.0);
-
-    if (h.detector.pixelWidthMm <= 0.0 || h.detector.pixelHeightMm <= 0.0 ||
-        !h.detector.validatePrincipalPointMapping(error)) {
+    if (!parseDetectorModeFromJson(detObj, &h.detector, ppMode_, error)) {
         if (error && error->isEmpty()) *error = QStringLiteral("Invalid detector mode/principal point in scan_session.json");
         return false;
     }

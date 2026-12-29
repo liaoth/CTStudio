@@ -42,7 +42,8 @@ struct BatchQueueItem {
     bool hasMetadataFile = false;   // False for headerless TIFF/RAW until user supplies geometry
     bool useCustomGeometry = false; // Use `customGeometry` (including modality & RAW settings) instead of auto-scan
     ReconGeometry customGeometry;
-    bool autoCor = true;            // False -> use `manualCorPx` directly without auto COR calibration
+    ReconCenterPolicy centerPolicy = ReconCenterPolicy::AutoCalibrate; // AutoCalibrate / AcquisitionGeometryDirect / ManualFixed
+    bool autoCor = true;            // When centerPolicy==AutoCalibrate: false -> use `manualCorPx` directly without auto COR calibration
     double manualCorPx = 0.0;
     bool autoRoi = true;            // False -> use `manualRoi` directly without 4-angle auto ROI
     ReconRoiBox manualRoi;
@@ -52,8 +53,13 @@ struct BatchQueueItem {
     QString volumeDimsText;
     double initialCorPx = 0.0;
     double calibratedCorPx = 0.0;
+    double initialVCenterPx = 0.0;
+    double calibratedVCenterPx = 0.0;
     double corZMm = 0.0;
     bool usedFallbackCor = false;
+    QString centerSourceText;
+    int vCenterSearchCalls = 0;
+    int corSearchCalls = 0;
     ReconRoiBox usedRoi;
 
     int slicesWritten = 0;

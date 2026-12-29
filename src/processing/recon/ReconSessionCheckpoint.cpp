@@ -68,13 +68,6 @@ CorSolveStatus corStatusFromString(const QString &s) {
     return CorSolveStatus::NotRequired;
 }
 
-CorCenterSource corSourceFromString(const QString &s) {
-    if (s == QStringLiteral("HistoricalVerifiedSeed")) return CorCenterSource::HistoricalVerifiedSeed;
-    if (s == QStringLiteral("NominalGeometrySeed")) return CorCenterSource::NominalGeometrySeed;
-    if (s == QStringLiteral("CurrentScanAutoConfirmed")) return CorCenterSource::CurrentScanAutoConfirmed;
-    return CorCenterSource::LockedManual;
-}
-
 bool isSafeSlabFileName(const QString &name, int slabIdx) {
     return name == QStringLiteral("slab_%1.bin").arg(slabIdx);
 }
@@ -651,7 +644,7 @@ CheckpointLoadStatus loadAndVerifySessionCheckpoint(
 
     const QJsonObject corObj = root.value(QStringLiteral("corRecord")).toObject();
     meta.corRecord.status = corStatusFromString(corObj.value(QStringLiteral("status")).toString());
-    meta.corRecord.centerSource = corSourceFromString(corObj.value(QStringLiteral("centerSource")).toString());
+    meta.corRecord.centerSource = corCenterSourceFromString(corObj.value(QStringLiteral("centerSource")).toString());
     meta.corRecord.provisionalCorResidualPx = corObj.value(QStringLiteral("provisionalCorResidualPx")).toDouble(0.0);
     meta.corRecord.solvedCorResidualPx = corObj.value(QStringLiteral("solvedCorResidualPx")).toDouble(0.0);
     meta.corRecord.confidence = corObj.value(QStringLiteral("confidence")).toDouble(0.0);

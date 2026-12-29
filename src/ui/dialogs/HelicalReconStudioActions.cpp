@@ -233,12 +233,21 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
                     dlg->setBusyState(false, ct::i18n::tr("Scout Error"));
                 }
                 dlg->refreshScheduleSummary();
+                dlg->updateCenterPolicyUi();
         });
     });
 }
 
 void HelicalReconStudioDialog::onRunAutoCor() {
     if (busy_ || !scanInfo_.valid) return;
+    if (centerPolicyCombo_ &&
+        static_cast<recon::ReconCenterPolicy>(centerPolicyCombo_->currentData().toInt()) ==
+            recon::ReconCenterPolicy::AcquisitionGeometryDirect) {
+        updateCenterPolicyUi();
+        telemetryLabel_->setText(
+            ct::i18n::tr("Acquisition Geometry Direct mode is active: image-based vCenter/COR search is disabled."));
+        return;
+    }
     cancelFlag_ = std::make_shared<std::atomic<bool>>(false);
     setBusyState(true, ct::i18n::tr("Calibrating COR..."));
     progressBar_->setRange(0, 0);
@@ -386,13 +395,25 @@ void HelicalReconStudioDialog::onRunAutoCor() {
 
 void HelicalReconStudioDialog::onPreviewSingleSlice() {
     if (busy_ || !scanInfo_.valid) return;
+    const auto info = scanInfo_;
+    recon::ReconGeometry geom = readGeometryFromUi();
+    if (geom.centerPolicy == recon::ReconCenterPolicy::AcquisitionGeometryDirect) {
+        double acqU = 0.0, acqV = 0.0;
+        QString acqNote, acqErr;
+        if (!recon::resolveAcquisitionDirectCenter(info.acquisitionGeometry, geom, &acqU, &acqV, nullptr, &acqNote, &acqErr)) {
+            telemetryLabel_->setText(acqErr);
+            if (centerSourceLabel_) centerSourceLabel_->setText(acqErr);
+            return;
+        }
+        geom.uCorPx = acqU;
+        geom.vCenterPx = acqV;
+        if (centerSourceLabel_) centerSourceLabel_->setText(acqNote);
+    }
     cancelFlag_ = std::make_shared<std::atomic<bool>>(false);
     setBusyState(true, ct::i18n::tr("Reconstructing Slice..."));
     progressBar_->setRange(0, 100);
     progressBar_->setValue(0);
 
-    const auto info = scanInfo_;
-    recon::ReconGeometry geom = readGeometryFromUi();
     recon::ReconRoiBox roi = readRoiFromUi();
     const auto dfSnap = darkFlatCache_;
     const double zMm = previewZSpin_->value();
@@ -503,6 +524,23 @@ void HelicalReconStudioDialog::onStartBatchExport() {
 
     const auto info = scanInfo_;
     recon::ReconGeometry geom = readGeometryFromUi();
+    if (geom.centerPolicy == recon::ReconCenterPolicy::AcquisitionGeometryDirect) {
+        double acqU = 0.0, acqV = 0.0;
+        QString acqNote, acqErr;
+        if (!recon::resolveAcquisitionDirectCenter(info.acquisitionGeometry, geom, &acqU, &acqV, nullptr, &acqNote, &acqErr)) {
+            telemetryLabel_->setText(acqErr);
+            if (centerSourceLabel_) centerSourceLabel_->setText(acqErr);
+            if (hooks_.finishTask && activeShellTaskId_ > 0) {
+                hooks_.finishTask(activeShellTaskId_);
+                activeShellTaskId_ = 0;
+            }
+            setBusyState(false, ct::i18n::tr("Invalid Geometry"));
+            return;
+        }
+        geom.uCorPx = acqU;
+        geom.vCenterPx = acqV;
+        if (centerSourceLabel_) centerSourceLabel_->setText(acqNote);
+    }
     recon::ReconRoiBox roi = readRoiFromUi();
     const auto dfSnap = darkFlatCache_;
     const auto profile = readHardwareProfile();

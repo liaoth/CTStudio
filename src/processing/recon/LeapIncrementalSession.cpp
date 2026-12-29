@@ -125,28 +125,10 @@ bool LeapIncrementalReconSession::open(std::shared_ptr<IProjectionSource> source
     }
 
     progress_.totalSlabs = static_cast<int>(slabs_.size());
-    if (header_.detector.corInitMode == CorInitMode::PendingAuto) {
-        double seedResPx = 0.0;
-        VerifiedHistoricalCorRecord matchedRec;
-        QString seedReason;
-        if (matchVerifiedHistoricalCor(header_, options_.historicalCorRecords, &seedResPx, &matchedRec, &seedReason)) {
-            progress_.corRecord.centerSource = CorCenterSource::HistoricalVerifiedSeed;
-            progress_.corRecord.provisionalCorResidualPx = seedResPx;
-            progress_.corRecord.matchedHistoryRunId = matchedRec.sourceRunId;
-            progress_.corRecord.note = seedReason;
-        } else {
-            progress_.corRecord.centerSource = CorCenterSource::NominalGeometrySeed;
-            progress_.corRecord.provisionalCorResidualPx = 0.0;
-            progress_.corRecord.note = seedReason;
-        }
-        // Recompute cropped detector coordinates from current principalPointOutputX + physical residual
-        // (NEVER reuse old ROI local pixel center; preserve actual TX tau!).
-        geom_.uCorPx = header_.detector.principalPointOutputX + progress_.corRecord.provisionalCorResidualPx;
-        progress_.corRecord.status = CorSolveStatus::WaitingForCoverage;
-    } else {
-        progress_.corRecord.status = CorSolveStatus::NotRequired;
-        progress_.corRecord.centerSource = CorCenterSource::LockedManual;
-        progress_.corRecord.solvedCorResidualPx = header_.detector.corResidualPx;
+    geom_.centerPolicy = options_.centerPolicy;
+    if (!configureSessionInitialCorState(header_, options_, &progress_.corRecord, &geom_.uCorPx, &geom_.vCenterPx, error)) {
+        storeState(SessionRunState::Failed);
+        return false;
     }
     evaluatePendingWork();
 
@@ -764,10 +746,12 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
         meta.insert(QStringLiteral("txOverlapPx"), out.coverage.txOverlapPx);
         meta.insert(QStringLiteral("reusedIncrementalViews"), progress_.reusableOfficialViewsCommitted);
         meta.insert(QStringLiteral("stage2Completed"), out.stage2Completed);
+        meta.insert(QStringLiteral("centerPolicy"), reconCenterPolicyToString(options_.centerPolicy));
         meta.insert(QStringLiteral("corStatus"), corSolveStatusToString(progress_.corRecord.status));
         meta.insert(QStringLiteral("corCenterSource"), corCenterSourceToString(progress_.corRecord.centerSource));
         meta.insert(QStringLiteral("solvedCorResidualPx"), progress_.corRecord.solvedCorResidualPx);
         meta.insert(QStringLiteral("effectiveUCorPx"), geom_.uCorPx);
+        meta.insert(QStringLiteral("effectiveVCenterPx"), geom_.vCenterPx);
         meta.insert(QStringLiteral("reusedProvisionalAccumulation"), progress_.corRecord.reusedProvisionalAccumulation);
         meta.insert(QStringLiteral("replayTriggered"), progress_.corRecord.replayTriggered);
         meta.insert(QStringLiteral("bitDepth"), options_.exportOpts.bitDepth == OutputBitDepth::Float32 ? 32 : 16);

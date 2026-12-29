@@ -394,8 +394,11 @@ void HelicalReconStudioDialog::setCorStripExpanded(bool expanded) {
 void HelicalReconStudioDialog::setBusyState(bool busy, const QString &badgeText) {
     busy_ = busy;
     const bool hasData = scanInfo_.valid;
+    const bool directAcq = centerPolicyCombo_ &&
+                           static_cast<recon::ReconCenterPolicy>(centerPolicyCombo_->currentData().toInt()) ==
+                               recon::ReconCenterPolicy::AcquisitionGeometryDirect;
     loadBtn_->setEnabled(!busy);
-    autoCorBtn_->setEnabled(!busy && hasData);
+    autoCorBtn_->setEnabled(!busy && hasData && !directAcq);
     previewBtn_->setEnabled(!busy && hasData);
     exportBtn_->setEnabled(!busy && hasData);
     openMainBtn_->setEnabled(!busy && lastSlice_.ok && hooks_.openInMainWindow);

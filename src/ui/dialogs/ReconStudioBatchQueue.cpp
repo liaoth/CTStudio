@@ -276,6 +276,8 @@ void HelicalReconStudioDialog::buildBatchQueueTab() {
             entry.enabled = checked;
         } else if (c == 3) {
             entry.autoCor = checked;
+            entry.centerPolicy = checked ? recon::ReconCenterPolicy::AutoCalibrate
+                                         : recon::ReconCenterPolicy::ManualFixed;
             if (!checked && entry.manualCorPx <= 0.01) {
                 entry.manualCorPx = (entry.calibratedCorPx > 0.01) ? entry.calibratedCorPx
                                                                    : ((entry.initialCorPx > 0.01) ? entry.initialCorPx : corSpin_->value());
@@ -386,9 +388,14 @@ void HelicalReconStudioDialog::updateBatchQueueRow(int row) {
                                   : (it.hasMetadataFile ? ct::i18n::tr("Auto") : ct::i18n::tr("Needs Params"));
     batchQueueTable_->setItem(row, 2, ui::makeReadOnlyItem(paramText));
 
-    auto *autoCorItem = new QTableWidgetItem(it.autoCor ? ct::i18n::tr("Auto") : ct::i18n::tr("Manual"));
+    const QString corModeText =
+        (it.centerPolicy == recon::ReconCenterPolicy::AcquisitionGeometryDirect)
+            ? ct::i18n::tr("AcqGeom")
+            : (it.autoCor ? ct::i18n::tr("Auto") : ct::i18n::tr("Manual"));
+    auto *autoCorItem = new QTableWidgetItem(corModeText);
     autoCorItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
-    autoCorItem->setCheckState(it.autoCor ? Qt::Checked : Qt::Unchecked);
+    autoCorItem->setCheckState(it.autoCor && it.centerPolicy != recon::ReconCenterPolicy::AcquisitionGeometryDirect
+                                   ? Qt::Checked : Qt::Unchecked);
     batchQueueTable_->setItem(row, 3, autoCorItem);
 
     QString roiCellText = it.autoRoi ? ct::i18n::tr("Auto") : ct::i18n::tr("Manual");
@@ -604,6 +611,11 @@ void HelicalReconStudioDialog::onBatchSaveConfigToRow() {
 
     it.useCustomGeometry = true;
     it.customGeometry = g;
+    it.centerPolicy = g.centerPolicy;
+    if (g.centerPolicy == recon::ReconCenterPolicy::AcquisitionGeometryDirect ||
+        g.centerPolicy == recon::ReconCenterPolicy::ManualFixed) {
+        it.autoCor = false;
+    }
     it.inferredModality = g.modality;
     it.manualCorPx = curCor;
     it.manualRoi = curRoi;

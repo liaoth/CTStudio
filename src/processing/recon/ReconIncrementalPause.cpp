@@ -758,8 +758,10 @@ bool HelicalIncrementalReconSession::writeStateFile(const QString &note) const {
     obj.insert(QStringLiteral("completedSlabs"), progress_.completedSlabs);
     obj.insert(QStringLiteral("totalSlabs"), progress_.totalSlabs);
     obj.insert(QStringLiteral("corInitMode"), corInitModeToString(header_.detector.corInitMode));
+    obj.insert(QStringLiteral("centerPolicy"), reconCenterPolicyToString(options_.centerPolicy));
     obj.insert(QStringLiteral("corStatus"), corSolveStatusToString(progress_.corRecord.status));
     obj.insert(QStringLiteral("corCenterSource"), corCenterSourceToString(progress_.corRecord.centerSource));
+    obj.insert(QStringLiteral("vCenterPx"), hParams_.vCenterPx);
     obj.insert(QStringLiteral("solvedCorResidualPx"), progress_.corRecord.solvedCorResidualPx);
     obj.insert(QStringLiteral("corConfidence"), progress_.corRecord.confidence);
     obj.insert(QStringLiteral("uCorPx"), hParams_.uCorPx);

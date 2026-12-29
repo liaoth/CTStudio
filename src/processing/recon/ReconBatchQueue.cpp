@@ -126,6 +126,7 @@ bool writeBatchQueueSummaryJson(const QString &jsonPath,
         o.insert(QStringLiteral("enabled"), it.enabled);
         o.insert(QStringLiteral("hasMetadataFile"), it.hasMetadataFile);
         o.insert(QStringLiteral("useCustomGeometry"), it.useCustomGeometry);
+        o.insert(QStringLiteral("centerPolicy"), reconCenterPolicyToString(it.centerPolicy));
         o.insert(QStringLiteral("autoCor"), it.autoCor);
         o.insert(QStringLiteral("autoRoi"), it.autoRoi);
         o.insert(QStringLiteral("state"), batchQueueItemStateCode(it.state));
@@ -134,8 +135,13 @@ bool writeBatchQueueSummaryJson(const QString &jsonPath,
         o.insert(QStringLiteral("volumeDims"), it.volumeDimsText);
         o.insert(QStringLiteral("initialCorPx"), it.initialCorPx);
         o.insert(QStringLiteral("calibratedCorPx"), it.calibratedCorPx);
+        o.insert(QStringLiteral("initialVCenterPx"), it.initialVCenterPx);
+        o.insert(QStringLiteral("calibratedVCenterPx"), it.calibratedVCenterPx);
         o.insert(QStringLiteral("corZMm"), it.corZMm);
         o.insert(QStringLiteral("usedFallbackCor"), it.usedFallbackCor);
+        o.insert(QStringLiteral("centerSourceText"), it.centerSourceText);
+        o.insert(QStringLiteral("vCenterSearchCalls"), it.vCenterSearchCalls);
+        o.insert(QStringLiteral("corSearchCalls"), it.corSearchCalls);
         o.insert(QStringLiteral("slicesWritten"), it.slicesWritten);
         o.insert(QStringLiteral("slicesSkipped"), it.slicesSkipped);
         o.insert(QStringLiteral("totalSlices"), it.totalSlices);
@@ -240,7 +246,13 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
         const auto tItem0 = std::chrono::steady_clock::now();
         item.errorText.clear();
         item.summaryText.clear();
+        item.centerSourceText.clear();
         item.usedFallbackCor = false;
+        item.vCenterSearchCalls = 0;
+        item.corSearchCalls = 0;
+        item.calibratedCorPx = 0.0;
+        item.calibratedVCenterPx = 0.0;
+        item.usedRoi = {};
         item.state = BatchQueueItemState::Scanning;
         if (itemUpdatedCb) itemUpdatedCb(idx, item);
 
@@ -340,6 +352,32 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
         item.inferredModality = geom.modality;
         item.frameCount = actualFrames;
         item.initialCorPx = geom.uCorPx;
+        item.initialVCenterPx = geom.vCenterPx;
+        const bool useAcqDirect = (item.centerPolicy == ReconCenterPolicy::AcquisitionGeometryDirect);
+        const bool runAutoSearch = (item.centerPolicy == ReconCenterPolicy::AutoCalibrate) && item.autoCor;
+        geom.centerPolicy = useAcqDirect ? ReconCenterPolicy::AcquisitionGeometryDirect
+                                         : (runAutoSearch ? ReconCenterPolicy::AutoCalibrate : ReconCenterPolicy::ManualFixed);
+        if (useAcqDirect) {
+            double acqU = 0.0, acqV = 0.0;
+            CorCenterSource acqSrc = CorCenterSource::LockedManual;
+            QString acqNote, acqErr;
+            if (!resolveAcquisitionDirectCenter(info.acquisitionGeometry, geom, &acqU, &acqV, &acqSrc, &acqNote, &acqErr)) {
+                item.state = BatchQueueItemState::Failed;
+                item.errorText = acqErr;
+                item.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tItem0).count();
+                ++summary.failedItems;
+                ++processedEnabled;
+                if (itemUpdatedCb) itemUpdatedCb(idx, item);
+                continue;
+            }
+            geom.uCorPx = acqU;
+            geom.vCenterPx = acqV;
+            item.initialCorPx = acqU;
+            item.initialVCenterPx = acqV;
+            item.calibratedCorPx = acqU;
+            item.calibratedVCenterPx = acqV;
+            item.centerSourceText = acqNote;
+        }
 
         if ((info.format == ProjectionFormat::RawBinary || geom.forceRawBinary) && !info.framePaths.isEmpty()) {
             QString rawSizeErr;
@@ -417,12 +455,16 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
         fullFovRoi.yMinMm = std::min(fullFovRoi.yMinMm, geomFullRoi.yMinMm);
         fullFovRoi.yMaxMm = std::max(fullFovRoi.yMaxMm, geomFullRoi.yMaxMm);
 
+        // Keep input recipe `item.manualRoi` strictly immutable across repeated runs / cancel / retry!
+        // Only translate local `workingManualRoi` and persist the effective box to `item.usedRoi`.
+        ReconRoiBox workingManualRoi = item.manualRoi;
+
         // 3) Build 4-angle orthogonal scouts when needed for auto ROI, auto COR, or live preview
         OrthogonalScoutResult scouts;
         ReconRoiBox corSearchRoi = fullFovRoi;
-        double corZMm = (!item.autoRoi && item.manualRoi.depthMm() > 1e-3) ? item.manualRoi.centerZMm()
-                                                                           : fullFovRoi.centerZMm();
-        if (item.autoRoi || item.autoCor || static_cast<bool>(previewCb)) {
+        double corZMm = (!item.autoRoi && workingManualRoi.depthMm() > 1e-3) ? workingManualRoi.centerZMm()
+                                                                             : fullFovRoi.centerZMm();
+        if (item.autoRoi || runAutoSearch || static_cast<bool>(previewCb)) {
             emitProgress(BatchQueueItemState::Scanning, QStringLiteral("Building 4-angle orthogonal scouts..."));
             scouts = backend->buildOrthogonalScouts(info, geom, dfCache.darkPixels, dfCache.airPixels, cancelFlag);
             if (cancelFlag && cancelFlag->load()) {
@@ -442,13 +484,14 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
                 corSearchRoi.yMinMm = std::min(corSearchRoi.yMinMm, estObjRoi.yMinMm);
                 corSearchRoi.yMaxMm = std::max(corSearchRoi.yMaxMm, estObjRoi.yMaxMm);
             } else if (scouts.ok && scouts.validZMaxMm > scouts.validZMinMm + 1e-3) {
-                corZMm = std::clamp(item.manualRoi.centerZMm(), scouts.validZMinMm, scouts.validZMaxMm);
+                corZMm = std::clamp(workingManualRoi.centerZMm(), scouts.validZMinMm, scouts.validZMaxMm);
             }
         }
 
         // 4) Joint calibration stage: high-accuracy multi-Z vertical center (vCenterPx) -> horizontal COR
+        //    Completely bypassed in AcquisitionGeometryDirect and ManualFixed modes (zero image search!).
         item.corZMm = corZMm;
-        if (item.autoCor) {
+        if (runAutoSearch) {
             item.state = BatchQueueItemState::CalibratingCor;
             if (itemUpdatedCb) itemUpdatedCb(idx, item);
             emitProgress(BatchQueueItemState::CalibratingCor,
@@ -457,6 +500,7 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             VCenterSearchOptions vOpts;
             vOpts.allowProjectionSeed = true;
             vOpts.fullResolutionFinePass = options.useHighestAccuracyCor;
+            ++item.vCenterSearchCalls;
             const VCenterSearchResult vRes = calibrateVerticalCenter(
                 *backend, info, geom, corSearchRoi, dfCache.darkPixels, dfCache.airPixels, vOpts,
                 itemHwProfile, cancelFlag,
@@ -481,13 +525,14 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
                 corSearchRoi.zMaxMm += dz;
                 fullFovRoi = computeGeometryFullFovRoi(geom);
                 if (!item.autoRoi) {
-                    item.manualRoi.zMinMm += dz;
-                    item.manualRoi.zMaxMm += dz;
+                    workingManualRoi.zMinMm += dz;
+                    workingManualRoi.zMaxMm += dz;
                 }
                 if (std::abs(vRes.bestVCenterPx - oldV) >= 0.5 && (item.autoRoi || static_cast<bool>(previewCb))) {
                     scouts = backend->buildOrthogonalScouts(info, geom, dfCache.darkPixels, dfCache.airPixels, cancelFlag);
                 }
             }
+            item.calibratedVCenterPx = geom.vCenterPx;
 
             emitProgress(BatchQueueItemState::CalibratingCor, QStringLiteral("High-accuracy two-stage COR calibration..."));
             CorSearchOptions corOpts = options.corTemplate;
@@ -510,6 +555,7 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
 
             // Always calibrate COR on the full-FOV ROI unioned with scout-detected XY bounds
             // so asymmetric/off-center parts are never clipped during COR optimization.
+            ++item.corSearchCalls;
             const CorSearchResult corRes = backend->calibrateCor(
                 info, geom, corSearchRoi, dfCache.darkPixels, dfCache.airPixels, corOpts,
                 itemHwProfile, cancelFlag,
@@ -528,9 +574,15 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             if (corRes.ok && std::isfinite(corRes.bestCorPx)) {
                 geom.uCorPx = corRes.bestCorPx;
                 item.calibratedCorPx = corRes.bestCorPx;
+                item.centerSourceText = QStringLiteral("Auto image-calibrated -> u=%1 px, v=%2 px")
+                                            .arg(geom.uCorPx, 0, 'f', 2)
+                                            .arg(geom.vCenterPx, 0, 'f', 2);
             } else if (options.fallbackToHeaderCorOnFailure) {
                 item.calibratedCorPx = geom.uCorPx;
                 item.usedFallbackCor = true;
+                item.centerSourceText = QStringLiteral("Fallback header center -> u=%1 px, v=%2 px")
+                                            .arg(geom.uCorPx, 0, 'f', 2)
+                                            .arg(geom.vCenterPx, 0, 'f', 2);
             } else {
                 item.state = BatchQueueItemState::Failed;
                 item.errorText = corRes.errorText.isEmpty() ? QStringLiteral("COR calibration failed") : corRes.errorText;
@@ -541,20 +593,24 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
                 helical::clearHelicalProjectionCache();
                 continue;
             }
-        } else {
+        } else if (!useAcqDirect) {
             if (item.manualCorPx > 0.01 && std::isfinite(item.manualCorPx)) {
                 geom.uCorPx = item.manualCorPx;
             }
             item.calibratedCorPx = geom.uCorPx;
+            item.calibratedVCenterPx = geom.vCenterPx;
+            item.centerSourceText = QStringLiteral("Manual fixed -> u=%1 px, v=%2 px")
+                                        .arg(geom.uCorPx, 0, 'f', 2)
+                                        .arg(geom.vCenterPx, 0, 'f', 2);
         }
 
-        // 5) Final ROI: either COR-aligned 4-angle expanded auto ROI or user-boxed manual ROI
+        // 5) Final ROI: either COR-aligned 4-angle expanded auto ROI or local working manual ROI
         ReconRoiBox finalRoi;
         if (item.autoRoi) {
             finalRoi = computeExpandedFourAngleRoi(
                 scouts, fullFovRoi, geom.uCorPx, options.expandXYFrac, options.expandZFrac, nullptr, &geom);
         } else {
-            finalRoi = item.manualRoi;
+            finalRoi = workingManualRoi;
             if (finalRoi.widthMm() <= 1e-4 || finalRoi.heightMm() <= 1e-4 || finalRoi.depthMm() <= 1e-4) {
                 item.state = BatchQueueItemState::Failed;
                 item.errorText = QStringLiteral("Invalid manual ROI dimensions");
@@ -620,8 +676,9 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             summary.canceled = true;
         } else if (batchRes.ok) {
             item.state = BatchQueueItemState::Completed;
-            const QString corTag = !item.autoCor ? QStringLiteral(" (manual)")
-                                                 : (item.usedFallbackCor ? QStringLiteral(" (hdr)") : QString());
+            const QString corTag = useAcqDirect ? QStringLiteral(" (acq-geom)")
+                                                : (!item.autoCor ? QStringLiteral(" (manual)")
+                                                                 : (item.usedFallbackCor ? QStringLiteral(" (hdr)") : QString()));
             item.summaryText = QStringLiteral("COR=%1 px%2 · %3/%4 slices · %5s")
                                    .arg(item.calibratedCorPx, 0, 'f', 2)
                                    .arg(corTag)

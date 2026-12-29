@@ -4,6 +4,7 @@
 // Strictly Qt6::Core / Qt6::Gui only (NO QWidget / QtWidgets, NO LEAP headers).
 
 #include "processing/helical/HelicalTypes.h"
+#include "processing/recon/ReconAcquisitionGeometry.h"
 
 #include <QString>
 #include <QStringList>
@@ -220,6 +221,7 @@ struct ReconGeometry {
     int totalFrames = 360;
 
     // Principal point / COR & alignment
+    ReconCenterPolicy centerPolicy = ReconCenterPolicy::AutoCalibrate;
     double uCorPx = 511.5;        // Horizontal center column = optical principal u + corResidualPx (NEVER includes TX shift)
     double vCenterPx = 511.5;     // Vertical principal row (px)
     double detectorTiltDeg = 0.0; // In-plane detector rotation (deg)
@@ -461,6 +463,7 @@ struct ReconDatasetInfo {
     QStringList framePaths;
     std::vector<FrameLinearMapping> frameMappings;
     ReconGeometry detectedGeometry;
+    AcquisitionGeometrySummary acquisitionGeometry;
     ReconRoiBox suggestedRoi;
     QString metadataSourceSummary;
     QString warningText;

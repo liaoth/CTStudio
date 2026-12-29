@@ -87,16 +87,6 @@ QString corSolveStatusToString(CorSolveStatus s) {
     }
 }
 
-QString corCenterSourceToString(CorCenterSource s) {
-    switch (s) {
-    case CorCenterSource::HistoricalVerifiedSeed: return QStringLiteral("HistoricalVerifiedSeed");
-    case CorCenterSource::NominalGeometrySeed: return QStringLiteral("NominalGeometrySeed");
-    case CorCenterSource::CurrentScanAutoConfirmed: return QStringLiteral("CurrentScanAutoConfirmed");
-    case CorCenterSource::LockedManual:
-    default: return QStringLiteral("LockedManual");
-    }
-}
-
 QString sessionExecutionPhaseToString(SessionExecutionPhase p) {
     switch (p) {
     case SessionExecutionPhase::AutoCorProbe: return QStringLiteral("AutoCorProbe");

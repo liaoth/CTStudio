@@ -100,6 +100,7 @@ private:
     void refreshScheduleSummary();
     void updateRawSizeValidation();
     void updateAirModeControlStates();
+    void updateCenterPolicyUi();
     void syncRoiToCanvases();
     void syncPreviewZUi(double zMm);
 
@@ -222,6 +223,8 @@ private:
     QSpinBox *airBorderSpin_ = nullptr;
     QLabel *airSummaryLabel_ = nullptr;
 
+    QComboBox *centerPolicyCombo_ = nullptr;
+    QLabel *centerSourceLabel_ = nullptr;
     QDoubleSpinBox *corSpin_ = nullptr;
     QCheckBox *corUseProjInitCheck_ = nullptr;
     QDoubleSpinBox *corCoarseHalfSpin_ = nullptr;

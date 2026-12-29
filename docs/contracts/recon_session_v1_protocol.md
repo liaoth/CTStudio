@@ -113,7 +113,7 @@
   - `szToObjectZSign`：`int`（`+1` 或 `-1`），SZ 机械增量为正时对应物方 Z 的符号：
     $$z_{\text{source}}(k) = z_{\text{refOffset}} + \text{szToObjectZSign} \cdot (\text{szMm}(k) - \text{szOriginMm})$$
   - 逐帧校验双轴同步偏差 $|(\text{dzMm}(k) - \text{szMm}(k)) - \Delta_{\text{init}}| \le \text{validationPolicy.szDzSyncToleranceMm}$（可配置，为 `0` 表示关闭该项硬校验仅告警），超差标记不可信并禁止发布正式结果。
-  - 终审前按时序核验实测轨迹（`HelicalTrajectoryValidation`）：拒绝首帧偏离计划 `szOriginMm` 基准、非均匀采样（保护固定步长/权重 Katsevich 精度）、中途反向/停滞/大跳变、角跨度与计划圈数不符，以及请求 ROI 与实测 PI 完整区间无正长度交集的情况；可复用断点摘要（`computeReconOptionsDigestSha256` `v6`，强绑定 `recon-coord-mapping/v2-helical-ccw-grid-anchored`、`cbct-weighting/v3-view1-seam-provenance` 与 `helical-vcenter/v1-principal-point-y` 等算法、坐标映射、首帧接缝权重溯源及螺旋纵向光学中心版本）对跨版本旧检查点直接返回 `Conflict` 拒绝复用。**现场升级注意**：`v5` 及更早版本生成的暂停断点不可直接原位续算，须保留原始投影归档并在新的干净输出目录重新计算。
+  - 终审前按时序核验实测轨迹（`HelicalTrajectoryValidation`）：拒绝首帧偏离计划 `szOriginMm` 基准、非均匀采样（保护固定步长/权重 Katsevich 精度）、中途反向/停滞/大跳变、角跨度与计划圈数不符，以及请求 ROI 与实测 PI 完整区间无正长度交集的情况；可复用断点摘要（`computeReconOptionsDigestSha256` `v7`，强绑定 `recon-coord-mapping/v2-helical-ccw-grid-anchored`、`cbct-weighting/v3-view1-seam-provenance`、`helical-vcenter/v1-principal-point-y` 与 `center-policy/v1-acq-geometry-direct` 等算法、坐标映射、中心策略及主点版本）对跨版本或跨中心策略旧检查点直接返回 `Conflict` 拒绝复用。**现场升级注意**：`v6` 及更早版本生成的暂停断点不可直接原位续算，须保留原始投影归档并在新的干净输出目录重新计算。
 
 ---
 
@@ -194,8 +194,15 @@
 - `geometry.detector` 区分 `basePixelWidthMm`/`basePixelHeightMm`（未合并基础像元）与 `pixelWidthMm`/`pixelHeightMm`（有效像元，自动核验 `base * bin`），`geometry.declaredMagnification` 自动核验与 `sddMm / sodMm` 一致性。
 - `computeRoiValidReconCoverage()` 计算并上报有效重建半径、TX 重叠宽度（`sMin < 0 < sMax` 与可配置 `minTxOverlapPx`）、螺旋首尾 Katsevich 余量与 Tam-Danielsson ROI 高度截断告警。
 
-### 6.3 B 端自动 COR 就绪条件、立即试算预览与复核重算状态机
+### 6.3 B 端自动 COR 就绪条件、采集几何直用（免标定）与复核重算状态机
 - `geometry.detector.corInitMode` 支持 `"PendingAuto"`（A 端无需预求 COR）与 `"LockedManual"`；求解结果持久化于本次任务 `recon_session_state.json`，永不改写 `scan_session.json`。
+- **采集几何主点严格解析与「使用采集几何（原图尺寸 + ROI，免图像标定）」模式（`ReconCenterPolicy::AcquisitionGeometryDirect`）**：
+  - **原协议严格校验（`PrincipalPointResolutionMode::RequireExplicit`，默认）**：`CommittedStreamProjectionSource::open` 要求 `opticalPrincipalPointRawPx` 与 `principalPointOutputPx` 均显式提供且为 2 元有限数值数组，并通过 `DetectorModeDescriptor::mapRawToOutput` 交叉核验；缺失主点数组、非数字/非法格式或主点冲突一律明确报错，严禁将缺字段静默当作 `(0, 0)`（合法显式 `[0, 0]` 正常接受）。
+  - **采集几何直用模式（`IncrementalSessionOptions::centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect` / `BatchQueueItem::centerPolicy` / UI「使用采集几何（原图尺寸 + ROI，免图像标定）」）**：
+    1. 无需手工修改 `scan_session.json`，也不跳过任何 SHA-256 / 清单 / 位姿 / 覆盖校验；同时兼容写入 `corInitMode: "PendingAuto"` 的新采集归档与缺失主点数组但含 `rawWidth`/`rawHeight`/`roi`/`clockwiseDegrees`/`flipX`/`flipY` 的老归档（使用 `PrincipalPointResolutionMode::AllowRawSizeMidpointFallback` 打开）。
+    2. 优先使用采集端已标定 `opticalPrincipalPointRawPx` 经 `mapRawToOutput` 映射到输出坐标（`CorCenterSource::AcquisitionGeometryCalibrated`）；仅当原图主点缺失时，按当前读出模式实际 `rawWidth x rawHeight`（绝不重复 bin、重复裁剪或重复翻转）取零基中点 `((rawWidth - 1) / 2, (rawHeight - 1) / 2)` 依次经旋转、翻转、减 ROI 起点推导输出主点（`CorCenterSource::AcquisitionGeometryRawMidpoint`）；若同时提供了 `principalPointOutputPx` 则强制交叉核验，冲突或非法 ROI 立即报错且绝不静默回退裁剪图中点。
+    3. 全程**零图像搜索**（不执行 `calibrateVerticalCenter`、对向匹配、锐度搜索或二阶段自动重标定，`autoCorSearchInvocationCount == 0`），首帧即锁定 `uCor = principalPointOutputX + corResidualPx`（残差为 `0` 时显式标注为几何假设）、`vCenter = principalPointOutputY`，TX 机械偏置继续走独立 `tau` 并保留完整覆盖校验。
+    4. **新采集任务对接约定**：若采集侧新任务在 `scan_session.json` 中已具备可信主点与 `corResidualPx` 且希望默认免搜索，可直接写 `corInitMode: "LockedManual"` + `corResidualPx`（沿用既有直锁通路）；若采集侧继续写 `corInitMode: "PendingAuto"`，重建侧可通过 `centerPolicy = AcquisitionGeometryDirect` 在配方/任务层覆写并绑定至 `v7` 续算摘要与检查点。
 - **立即增量试算预览 → 本次自动复核 → 按需重算**（覆盖圆周 CBCT / 单圈 TX 偏置 CBCT / 螺旋三类轨迹）：
   1. **初始中心来源**：B 端优先按 `geomCalibVersion`、探测器模式/binning/方向与采集几何匹配已验证历史残差（`HistoricalVerifiedSeed`，以物理 mm 存储并按本次 ROI 裁剪后的 `principalPointOutputX` 重新换算，绝不沿用旧 ROI 局部像素中心）；无匹配历史时使用本次名义几何（`NominalGeometrySeed`，残差为 `0`，保留实际 TX `tau` 与主点）。
   2. **立即临时预览**：满足最低视图/层段条件即开始增量累加预览，`IncrementalPreviewSlice` 明确暴露 `isProvisional`、`corCenterSource`、`activeUCorPx`、`accumulatedViews`/`plannedViews`、`recomputeInProgress`、`recomputeProgress01`；复核确认前严格保持 `WaitingForCor`，禁止正式发布（`publishable=false`）且禁止更新历史 COR 库。

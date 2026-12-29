@@ -119,7 +119,8 @@ bool parseRvctHeaderModality(const QString &rvctPath, ReconGeometry *g, bool *ha
     return true;
 }
 
-bool parseCtStudioGeometryJson(const QString &jsonPath, ReconGeometry *g, bool *hasHelicalPitch, QString *summary) {
+bool parseCtStudioGeometryJson(const QString &jsonPath, ReconGeometry *g, bool *hasHelicalPitch,
+                               QString *summary, AcquisitionGeometrySummary *acqOut = nullptr) {
     QFile f(jsonPath);
     if (!f.open(QIODevice::ReadOnly)) return false;
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
@@ -218,34 +219,41 @@ bool parseCtStudioGeometryJson(const QString &jsonPath, ReconGeometry *g, bool *
             gotAny = true;
         }
     }
+    const double maxU = static_cast<double>(std::max(1, g->detCols) - 1);
+    const double maxV = static_cast<double>(std::max(1, g->detRows) - 1);
+    auto applyStrictPrincipalPoint = [&](const QJsonArray &pp) {
+        if (pp.size() != 2) return;
+        if (pp[0].isDouble()) {
+            const double cx = pp[0].toDouble(std::numeric_limits<double>::quiet_NaN());
+            if (std::isfinite(cx) && cx >= 0.0 && cx <= maxU) {
+                g->uCorPx = cx;
+                gotAny = true;
+            }
+        }
+        if (pp[1].isDouble()) {
+            const double rawCy = pp[1].toDouble(std::numeric_limits<double>::quiet_NaN());
+            if (std::isfinite(rawCy) && rawCy >= 0.0 && rawCy <= maxV) {
+                g->vCenterPx = g->verticalFlip ? (maxV - rawCy) : rawCy;
+                gotAny = true;
+            }
+        }
+    };
     if (o.contains(QStringLiteral("detectorImage")) && o.value(QStringLiteral("detectorImage")).isObject()) {
         const QJsonObject dm = o.value(QStringLiteral("detectorImage")).toObject();
-        const QJsonArray pp = dm.value(QStringLiteral("principalPointPx")).toArray();
-        if (pp.size() >= 2) {
-            g->uCorPx = pp[0].toDouble(g->uCorPx);
-            const double rawCy = pp[1].toDouble(-1.0);
-            if (rawCy >= 0.0) {
-                g->vCenterPx = g->verticalFlip ? (static_cast<double>(std::max(1, g->detRows) - 1) - rawCy) : rawCy;
-            }
-            gotAny = true;
+        if (dm.value(QStringLiteral("principalPointPx")).isArray()) {
+            applyStrictPrincipalPoint(dm.value(QStringLiteral("principalPointPx")).toArray());
         }
     }
     if (o.contains(QStringLiteral("principalPointPx")) && o.value(QStringLiteral("principalPointPx")).isArray()) {
-        const QJsonArray pp = o.value(QStringLiteral("principalPointPx")).toArray();
-        if (pp.size() >= 2) {
-            g->uCorPx = pp[0].toDouble(g->uCorPx);
-            const double rawCy = pp[1].toDouble(-1.0);
-            if (rawCy >= 0.0 && rawCy < static_cast<double>(std::max(1, g->detRows))) {
-                g->vCenterPx = g->verticalFlip ? (static_cast<double>(std::max(1, g->detRows) - 1) - rawCy) : rawCy;
-            }
-            gotAny = true;
-        }
+        applyStrictPrincipalPoint(o.value(QStringLiteral("principalPointPx")).toArray());
     }
     {
         double directVc = -1.0;
-        if (readPos({QStringLiteral("vCenterPx"), QStringLiteral("centerRow"), QStringLiteral("detectorCenterV")},
-                    &directVc, 0.0, static_cast<double>(std::max(1, g->detRows)))) {
+        if (readStrictJsonCoordinate(
+                o, {QStringLiteral("vCenterPx"), QStringLiteral("centerRow"), QStringLiteral("detectorCenterV")},
+                0.0, maxV, &directVc)) {
             g->vCenterPx = directVc;
+            gotAny = true;
         } else if (o.contains(QStringLiteral("cropTop")) && o.contains(QStringLiteral("cropBottom")) &&
                    o.contains(QStringLiteral("fullHeight"))) {
             const double cT = o.value(QStringLiteral("cropTop")).toDouble(-1.0);
@@ -256,6 +264,42 @@ bool parseCtStudioGeometryJson(const QString &jsonPath, ReconGeometry *g, bool *
             if (helical::resolveVerticalCenterFromCrop(g->detRows, g->verticalFlip, cT, cB, fH, fCy, 0.0, 0.0, 0.0, &parsedVc)) {
                 g->vCenterPx = parsedVc;
                 gotAny = true;
+            }
+        }
+    }
+
+    // Optional acquisition detector descriptor (rawWidth/rawHeight/roi/rot/flip/opticalPrincipalPointRawPx)
+    if (acqOut) {
+        QJsonObject detObj;
+        bool hasDetObj = false;
+        if (o.value(QStringLiteral("detector")).isObject()) {
+            detObj = o.value(QStringLiteral("detector")).toObject();
+            hasDetObj = detObj.contains(QStringLiteral("rawWidth")) || detObj.contains(QStringLiteral("roi"));
+        } else if (o.contains(QStringLiteral("rawWidth")) && o.contains(QStringLiteral("rawHeight")) &&
+                   o.contains(QStringLiteral("roi"))) {
+            detObj = o;
+            hasDetObj = true;
+        }
+        if (hasDetObj) {
+            if (!detObj.contains(QStringLiteral("pixelWidthMm"))) detObj.insert(QStringLiteral("pixelWidthMm"), g->pixelWidthMm);
+            if (!detObj.contains(QStringLiteral("pixelHeightMm"))) detObj.insert(QStringLiteral("pixelHeightMm"), g->pixelHeightMm);
+            acqOut->present = true;
+            DetectorModeDescriptor det;
+            QString detErr;
+            if (parseDetectorModeFromJson(detObj, &det, PrincipalPointResolutionMode::AllowRawSizeMidpointFallback, &detErr)) {
+                acqOut->valid = true;
+                acqOut->detector = det;
+                acqOut->centerSource = det.principalPointDerivedFromRawSize
+                                           ? CorCenterSource::AcquisitionGeometryRawMidpoint
+                                           : CorCenterSource::AcquisitionGeometryCalibrated;
+                acqOut->resolvedUCorPx = det.effectiveCenterColPx();
+                acqOut->resolvedVCenterPx = g->verticalFlip
+                                                ? (static_cast<double>(std::max(1, det.roiH) - 1) - det.principalPointOutputY)
+                                                : det.principalPointOutputY;
+                acqOut->sourceSummary = formatAcquisitionDirectCenterNote(det, acqOut->resolvedUCorPx, acqOut->resolvedVCenterPx);
+            } else {
+                acqOut->valid = false;
+                acqOut->errorText = detErr;
             }
         }
     }
@@ -360,8 +404,15 @@ ReconDatasetInfo scanReconDataset(const QString &directory, bool forceRawBinary)
         return scanSingleSinogram2DFile(inputFi.absoluteFilePath(), forceRawBinary);
     }
 
+    if (tryScanSessionV1ToDatasetInfo(inputFi.absoluteFilePath(), &out)) {
+        return out;
+    }
+
     QString metaDir;
     const QString projDir = resolveProjectionDir(directory, forceRawBinary, &metaDir);
+    if (!metaDir.isEmpty() && tryScanSessionV1ToDatasetInfo(metaDir, &out)) {
+        return out;
+    }
 
     // Delegate base file discovery (.rvct / .tif / .tiff / raw binary / header.ini / report.json)
     helical::DatasetScanInfo base = helical::scanProjectionDataset(projDir, forceRawBinary);
@@ -404,7 +455,8 @@ ReconDatasetInfo scanReconDataset(const QString &directory, bool forceRawBinary)
         for (const QString &jf : {QStringLiteral("output-geometry.json"), QStringLiteral("geometry.json")}) {
             if (QFileInfo::exists(d.filePath(jf))) {
                 out.hasMetadataFile |=
-                    parseCtStudioGeometryJson(d.filePath(jf), &geom, &hasHelicalPitch, &out.metadataSourceSummary);
+                    parseCtStudioGeometryJson(d.filePath(jf), &geom, &hasHelicalPitch,
+                                              &out.metadataSourceSummary, &out.acquisitionGeometry);
             }
         }
         if (!hasPcaLaminography) {

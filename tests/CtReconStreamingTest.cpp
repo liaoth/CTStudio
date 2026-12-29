@@ -7926,4 +7926,460 @@ TEST(CtReconStreaming, CbctV4CheckpointZeroSpanAndRobustSeamClassification) {
     }
 }
 
+TEST(CtReconStreaming, StrictPrincipalPointPresenceAndAcquisitionGeometryDirectAllModes) {
+    // -------------------------------------------------------------------------
+    // Part A: Review Item 3 — missing principal point arrays MUST NOT silently become (0, 0).
+    //         Strict RequireExplicit rejects missing/malformed PP, accepts explicit [0, 0].
+    //         AllowRawSizeMidpointFallback derives exact ((W-1)/2, (H-1)/2) through mapRawToOutput.
+    // -------------------------------------------------------------------------
+    auto makeMinimalSession = [](const QString &dir, int rawW, int rawH, QJsonArray roiArr,
+                                 const QString &corInitMode, bool includeRawPp, bool includeOutPp,
+                                 QJsonValue rawPpVal = QJsonValue(), QJsonValue outPpVal = QJsonValue(),
+                                 bool txEnabled = false, double corResPx = 0.0,
+                                 int cwDeg = 0, bool flipX = false, bool flipY = false,
+                                 int binX = 1, int binY = 1, double basePix = 1.0) {
+        QJsonObject det;
+        det.insert(QStringLiteral("model"), QStringLiteral("Varex-4343HE"));
+        det.insert(QStringLiteral("modeId"), QStringLiteral("M_TEST"));
+        det.insert(QStringLiteral("binX"), binX);
+        det.insert(QStringLiteral("binY"), binY);
+        det.insert(QStringLiteral("rawWidth"), rawW);
+        det.insert(QStringLiteral("rawHeight"), rawH);
+        det.insert(QStringLiteral("basePixelWidthMm"), basePix);
+        det.insert(QStringLiteral("basePixelHeightMm"), basePix);
+        det.insert(QStringLiteral("pixelWidthMm"), basePix * binX);
+        det.insert(QStringLiteral("pixelHeightMm"), basePix * binY);
+        det.insert(QStringLiteral("clockwiseDegrees"), cwDeg);
+        det.insert(QStringLiteral("flipX"), flipX);
+        det.insert(QStringLiteral("flipY"), flipY);
+        det.insert(QStringLiteral("roi"), roiArr);
+        if (includeRawPp) det.insert(QStringLiteral("opticalPrincipalPointRawPx"), rawPpVal);
+        if (includeOutPp) det.insert(QStringLiteral("principalPointOutputPx"), outPpVal);
+        det.insert(QStringLiteral("corInitMode"), corInitMode);
+        det.insert(QStringLiteral("corResidualPx"), corResPx);
+
+        QJsonObject geomObj{
+            {QStringLiteral("geomCalibVersion"), QStringLiteral("cal-direct-v1")},
+            {QStringLiteral("sodMm"), 200.0},
+            {QStringLiteral("sddMm"), 400.0},
+            {QStringLiteral("detector"), det}};
+        if (txEnabled) {
+            geomObj.insert(QStringLiteral("tx"),
+                           QJsonObject{{QStringLiteral("txCenterMm"), 120.0},
+                                       {QStringLiteral("txActualMm"), 130.0},
+                                       {QStringLiteral("txSignToDetectorU"), 1},
+                                       {QStringLiteral("txSignAppliedInOutputCoords"), false},
+                                       {QStringLiteral("txPoseSource"), QStringLiteral("Measured")},
+                                       {QStringLiteral("txPoseTrusted"), true}});
+        }
+
+        QJsonObject root{
+            {QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session/v1")},
+            {QStringLiteral("schemaVersion"), 1},
+            {QStringLiteral("runId"), QStringLiteral("pp_check")},
+            {QStringLiteral("scanKind"), txEnabled ? QStringLiteral("TxOffsetCBCT") : QStringLiteral("CircularCBCT")},
+            {QStringLiteral("plannedTrajectory"),
+             QJsonObject{{QStringLiteral("plannedProjectionCount"), 36},
+                         {QStringLiteral("projsPerTurn"), 36},
+                         {QStringLiteral("plannedStartAngleDeg"), 0.0},
+                         {QStringLiteral("plannedAngularSpanDeg"), 360.0},
+                         {QStringLiteral("rotationDir"), QStringLiteral("CW")}}},
+            {QStringLiteral("geometry"), geomObj},
+            {QStringLiteral("intensity"),
+             QJsonObject{{QStringLiteral("domain"), QStringLiteral("LineIntegral")},
+                         {QStringLiteral("pixelType"), QStringLiteral("Float32")},
+                         {QStringLiteral("storageContainer"), QStringLiteral("raw")},
+                         {QStringLiteral("appliedCorrections"),
+                          QJsonObject{{QStringLiteral("offsetApplied"), true},
+                                      {QStringLiteral("gainApplied"), true},
+                                      {QStringLiteral("defectMapApplied"), true}}}}}};
+        SessionWriterHelper w{dir};
+        w.writeSessionJson(root);
+        return w;
+    };
+
+    // A1: 80x48 ROI=[0,0,80,48] & 80x64 ROI=[0,16,80,48] with both PP arrays deleted
+    for (const bool tx : {false, true}) {
+        for (const QString &modeStr : {QStringLiteral("LockedManual"), QStringLiteral("PendingAuto")}) {
+            QTemporaryDir d1, d2;
+            ASSERT_TRUE(d1.isValid() && d2.isValid());
+            makeMinimalSession(d1.path(), 80, 48, QJsonArray{0, 0, 80, 48}, modeStr, false, false, {}, {}, tx);
+            makeMinimalSession(d2.path(), 80, 64, QJsonArray{0, 16, 80, 48}, modeStr, false, false, {}, {}, tx);
+
+            CommittedStreamProjectionSource strictSrc;
+            QString err;
+            EXPECT_FALSE(strictSrc.open(d1.path(), &err));
+            EXPECT_FALSE(err.isEmpty());
+            err.clear();
+            EXPECT_FALSE(strictSrc.open(d2.path(), &err));
+            EXPECT_FALSE(err.isEmpty());
+
+            CommittedStreamProjectionSource directSrc(PrincipalPointResolutionMode::AllowRawSizeMidpointFallback);
+            ASSERT_TRUE(directSrc.open(d1.path(), &err)) << err.toStdString();
+            EXPECT_TRUE(directSrc.header().detector.principalPointDerivedFromRawSize);
+            EXPECT_NEAR(directSrc.header().detector.principalPointOutputX, 39.5, 1e-6);
+            EXPECT_NEAR(directSrc.header().detector.principalPointOutputY, 23.5, 1e-6);
+
+            ASSERT_TRUE(directSrc.open(d2.path(), &err)) << err.toStdString();
+            EXPECT_TRUE(directSrc.header().detector.principalPointDerivedFromRawSize);
+            EXPECT_NEAR(directSrc.header().detector.principalPointOutputX, 39.5, 1e-6);
+            EXPECT_NEAR(directSrc.header().detector.principalPointOutputY, 15.5, 1e-6);
+        }
+    }
+
+    // A2: Explicit legitimate [0, 0] principal point is accepted; malformed/conflicting PP rejected in BOTH modes
+    {
+        QTemporaryDir dZero, dBadFmt, dConflict;
+        ASSERT_TRUE(dZero.isValid() && dBadFmt.isValid() && dConflict.isValid());
+        makeMinimalSession(dZero.path(), 80, 48, QJsonArray{0, 0, 80, 48}, QStringLiteral("LockedManual"),
+                           true, true, QJsonArray{0.0, 0.0}, QJsonArray{0.0, 0.0});
+        makeMinimalSession(dBadFmt.path(), 80, 48, QJsonArray{0, 0, 80, 48}, QStringLiteral("LockedManual"),
+                           true, true, QJsonArray{QStringLiteral("0"), 0.0}, QJsonArray{0.0, 0.0});
+        makeMinimalSession(dConflict.path(), 80, 64, QJsonArray{0, 16, 80, 48}, QStringLiteral("LockedManual"),
+                           false, true, {}, QJsonArray{39.5, 20.0}); // disagrees with derived (39.5, 15.5)
+
+        CommittedStreamProjectionSource strictSrc;
+        QString err;
+        ASSERT_TRUE(strictSrc.open(dZero.path(), &err)) << err.toStdString();
+        EXPECT_NEAR(strictSrc.header().detector.principalPointOutputX, 0.0, 1e-6);
+        EXPECT_NEAR(strictSrc.header().detector.principalPointOutputY, 0.0, 1e-6);
+        EXPECT_FALSE(strictSrc.header().detector.principalPointDerivedFromRawSize);
+
+        EXPECT_FALSE(strictSrc.open(dBadFmt.path(), &err));
+        CommittedStreamProjectionSource directSrc(PrincipalPointResolutionMode::AllowRawSizeMidpointFallback);
+        EXPECT_FALSE(directSrc.open(dBadFmt.path(), &err));
+        EXPECT_FALSE(directSrc.open(dConflict.path(), &err));
+    }
+
+    // -------------------------------------------------------------------------
+    // Part B: Acquisition geometry coordinate matrix — 3032x3032 ROI=[100,299,2700,2120],
+    //         odd/even sizes, rot 0/90/180/270, flipX/flipY, bin 2x2 (no double-bin!), calibrated raw PP priority
+    // -------------------------------------------------------------------------
+    {
+        // Exact field example: 3032x3032, ROI=[100, 299, 2700, 2120], rot=0, no flip -> (1415.5, 1216.5)
+        DetectorModeDescriptor d;
+        d.rawWidth = 3032; d.rawHeight = 3032;
+        d.roiX = 100; d.roiY = 299; d.roiW = 2700; d.roiH = 2120;
+        d.pixelWidthMm = 0.139; d.pixelHeightMm = 0.139;
+        QString err;
+        ASSERT_TRUE(d.resolveAndValidatePrincipalPoint(PrincipalPointResolutionMode::AllowRawSizeMidpointFallback, &err))
+            << err.toStdString();
+        EXPECT_TRUE(d.principalPointDerivedFromRawSize);
+        EXPECT_NEAR(d.principalPointOutputX, 1415.5, 1e-6);
+        EXPECT_NEAR(d.principalPointOutputY, 1216.5, 1e-6);
+
+        // Bin 2x2: rawWidth/rawHeight already reflect current binned readout (1516x1516), NO double-bin!
+        DetectorModeDescriptor dBin;
+        dBin.rawWidth = 1516; dBin.rawHeight = 1516;
+        dBin.binX = 2; dBin.binY = 2;
+        dBin.basePixelWidthMm = 0.139; dBin.basePixelHeightMm = 0.139;
+        dBin.pixelWidthMm = 0.278; dBin.pixelHeightMm = 0.278;
+        dBin.roiX = 50; dBin.roiY = 150; dBin.roiW = 1350; dBin.roiH = 1060;
+        ASSERT_TRUE(dBin.resolveAndValidatePrincipalPoint(PrincipalPointResolutionMode::AllowRawSizeMidpointFallback, &err))
+            << err.toStdString();
+        EXPECT_NEAR(dBin.principalPointOutputX, 707.5, 1e-6);
+        EXPECT_NEAR(dBin.principalPointOutputY, 607.5, 1e-6);
+
+        // Odd size + rot 90 + flipX + flipY: raw 101x81 -> mid=(50.0, 40.0)
+        // rot90: u=80-40=40, v=50, rotW=80, rotH=100; flipX: u=80-40=40; flipY: v=100-50=50; minus ROI[5,12] -> (35.0, 38.0)
+        DetectorModeDescriptor dOdd;
+        dOdd.rawWidth = 101; dOdd.rawHeight = 81;
+        dOdd.clockwiseDegrees = 90; dOdd.flipX = true; dOdd.flipY = true;
+        dOdd.roiX = 5; dOdd.roiY = 12; dOdd.roiW = 70; dOdd.roiH = 80;
+        dOdd.pixelWidthMm = 0.2; dOdd.pixelHeightMm = 0.2;
+        ASSERT_TRUE(dOdd.resolveAndValidatePrincipalPoint(PrincipalPointResolutionMode::AllowRawSizeMidpointFallback, &err))
+            << err.toStdString();
+        EXPECT_NEAR(dOdd.principalPointOutputX, 35.0, 1e-6);
+        EXPECT_NEAR(dOdd.principalPointOutputY, 38.0, 1e-6);
+
+        // Calibrated raw PP takes priority over raw midpoint!
+        DetectorModeDescriptor dCal = dOdd;
+        dCal.hasOpticalPrincipalPointRaw = true;
+        dCal.hasPrincipalPointOutput = false;
+        dCal.opticalPrincipalPointRawX = 52.0;
+        dCal.opticalPrincipalPointRawY = 39.0;
+        // rot90: u=80-39=41, v=52; flipX: u=80-41=39; flipY: v=100-52=48; minus ROI[5,12] -> (34.0, 36.0)
+        ASSERT_TRUE(dCal.resolveAndValidatePrincipalPoint(PrincipalPointResolutionMode::AllowRawSizeMidpointFallback, &err))
+            << err.toStdString();
+        EXPECT_FALSE(dCal.principalPointDerivedFromRawSize);
+        EXPECT_NEAR(dCal.principalPointOutputX, 34.0, 1e-6);
+        EXPECT_NEAR(dCal.principalPointOutputY, 36.0, 1e-6);
+    }
+
+    // -------------------------------------------------------------------------
+    // Part C: End-to-End Online vs Offline + Pause/Resume + Zero Search Count
+    //         for Circular CBCT (with asymmetric ROI, flipY, non-zero residual),
+    //         TX-offset CBCT (tau=+10 mm, residual=0 geometric assumption),
+    //         and Helical CBCT (PendingAuto in scan_session.json overridden by Direct mode)
+    // -------------------------------------------------------------------------
+    auto runCbctDirectCase = [&](bool txEnabled, double corResidualPx) {
+        const int rawW = 88, rawH = 64;
+        const int roiX = 4, roiY = 12, roiW = 80, roiH = 48;
+        // flipY=true: raw mid=(43.5, 31.5) -> flipY: (43.5, 31.5) -> -ROI[4,12] = (39.5, 19.5)
+        const double expectedOutU = 39.5;
+        const double expectedOutV = 19.5;
+
+        ReconGeometry g;
+        g.modality = ReconModality::ConeBeam;
+        g.sodMm = 200.0; g.sddMm = 400.0;
+        g.detCols = roiW; g.detRows = roiH;
+        g.pixelWidthMm = 1.0; g.pixelHeightMm = 1.0;
+        g.voxelWidthMm = 0.5; g.voxelHeightMm = 0.5;
+        g.uCorPx = expectedOutU + corResidualPx;
+        g.vCenterPx = expectedOutV;
+        g.totalFrames = 48; g.projsPerTurn = 48; g.angularSpanDeg = 360.0;
+        if (txEnabled) {
+            g.txOffset.enabled = true;
+            g.txOffset.txCenterMm = 120.0;
+            g.txOffset.txActualMm = 130.0;
+            g.txOffset.txSignToDetectorU = 1;
+            g.offsetScan = true;
+        }
+
+        const ReconRoiBox roi{-16.0, 16.0, -16.0, 16.0, -2.0, 2.0};
+        const int nx = roi.nx(g.voxelWidthMm), ny = roi.ny(g.voxelWidthMm), nz = roi.nz(g.voxelHeightMm);
+        const auto phantom = makeCylinderPinPhantom(nx, ny, nz, roi.xMinMm, roi.yMinMm, roi.zMinMm,
+                                                    g.voxelWidthMm, g.voxelHeightMm, 13.0, 5.0, -3.5);
+        LeapReconBackend cpuLeap(/*forceCpu=*/true);
+        const ForwardProjectResult fp = cpuLeap.forwardProjectVolume(g, roi, phantom, HardwareProfile::CpuOnly);
+        ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+
+        QTemporaryDir runDir, outOnline, outOffline, outPause;
+        ASSERT_TRUE(runDir.isValid() && outOnline.isValid() && outOffline.isValid() && outPause.isValid());
+        // Write scan_session.json with PendingAuto and NO PP arrays (old archive!), untouched on disk!
+        auto w = makeMinimalSession(runDir.path(), rawW, rawH, QJsonArray{roiX, roiY, roiW, roiH},
+                                    QStringLiteral("PendingAuto"), false, false, {}, {},
+                                    txEnabled, corResidualPx, 0, false, true, 1, 1, 1.0);
+        // Patch plannedProjectionCount to 48 in scan_session.json
+        {
+            QFile sf(QDir(runDir.path()).filePath(QStringLiteral("scan_session.json")));
+            ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+            QJsonObject obj = QJsonDocument::fromJson(sf.readAll()).object();
+            sf.close();
+            QJsonObject pt = obj.value(QStringLiteral("plannedTrajectory")).toObject();
+            pt.insert(QStringLiteral("plannedProjectionCount"), 48);
+            pt.insert(QStringLiteral("projsPerTurn"), 48);
+            obj.insert(QStringLiteral("plannedTrajectory"), pt);
+            w.writeSessionJson(obj);
+        }
+        const QString origSessionSha = w.sessionSha256;
+
+        const std::size_t frameN = static_cast<std::size_t>(roiH) * roiW;
+        const auto angles = g.effectiveAnglesDeg();
+        for (int i = 0; i < 48; ++i) {
+            std::vector<float> f(fp.projections.begin() + static_cast<std::size_t>(i) * frameN,
+                                 fp.projections.begin() + static_cast<std::size_t>(i + 1) * frameN);
+            w.appendProjectionFloat32Raw(i + 1, f, roiW, roiH, angles[static_cast<std::size_t>(i)],
+                                         0.0, 0.0, txEnabled ? 130.0 : 120.0);
+        }
+        w.writeFinalJson(QStringLiteral("Completed"), 48, true);
+
+        // 1) Online session with AcquisitionGeometryDirect: locked immediately on frame 1, ZERO searches!
+        auto srcOn = std::make_shared<CommittedStreamProjectionSource>(
+            PrincipalPointResolutionMode::AllowRawSizeMidpointFallback);
+        QString err;
+        ASSERT_TRUE(srcOn->open(runDir.path(), &err)) << err.toStdString();
+        IncrementalSessionOptions optsOn;
+        optsOn.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+        optsOn.hardwareProfile = HardwareProfile::CpuOnly;
+        optsOn.exportOpts.outputDir = outOnline.path();
+        optsOn.maxViewsPerIncrementalUnit = 16;
+
+        LeapIncrementalReconSession sOn;
+        ASSERT_TRUE(sOn.open(srcOn, roi, optsOn, &err)) << err.toStdString();
+        EXPECT_EQ(sOn.state(), SessionRunState::Active); // Locked immediately, NOT WaitingForCor!
+        EXPECT_EQ(sOn.progress().corRecord.centerSource, CorCenterSource::AcquisitionGeometryRawMidpoint);
+        EXPECT_EQ(sOn.progress().corRecord.autoCorSearchInvocationCount, 0);
+        if (std::abs(corResidualPx) <= 1e-6) {
+            EXPECT_TRUE(sOn.progress().corRecord.note.contains(QStringLiteral("geometric assumption")));
+        }
+
+        const auto stOn = sOn.stepIncremental();
+        ASSERT_TRUE(stOn.ok);
+        EXPECT_EQ(stOn.progress.corRecord.autoCorSearchInvocationCount, 0);
+        const auto finOn = sOn.finalizeAndVerify();
+        ASSERT_TRUE(finOn.ok && finOn.publishable) << finOn.errorText.toStdString();
+        EXPECT_EQ(finOn.progress.corRecord.autoCorSearchInvocationCount, 0);
+        EXPECT_FALSE(finOn.confirmedHistoricalCor.valid); // Direct mode does not pollute verified auto-COR history
+        EXPECT_EQ(finOn.progress.corRecord.centerSource, CorCenterSource::AcquisitionGeometryRawMidpoint);
+
+        // Verify scan_session.json was NEVER mutated on disk!
+        {
+            QFile sf(QDir(runDir.path()).filePath(QStringLiteral("scan_session.json")));
+            ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+            EXPECT_EQ(sha256Hex(sf.readAll()), origSessionSha);
+        }
+
+        // 2) Offline source with AcquisitionGeometryDirect -> exact parity with Online!
+        auto srcOff = std::make_shared<OfflineDatasetProjectionSource>(
+            false, PrincipalPointResolutionMode::AllowRawSizeMidpointFallback);
+        ASSERT_TRUE(srcOff->open(runDir.path(), &err)) << err.toStdString();
+        IncrementalSessionOptions optsOff = optsOn;
+        optsOff.exportOpts.outputDir = outOffline.path();
+        LeapIncrementalReconSession sOff;
+        ASSERT_TRUE(sOff.open(srcOff, roi, optsOff, &err)) << err.toStdString();
+        const auto finOff = sOff.finalizeAndVerify();
+        ASSERT_TRUE(finOff.ok && finOff.publishable) << finOff.errorText.toStdString();
+        EXPECT_EQ(finOff.progress.corRecord.autoCorSearchInvocationCount, 0);
+
+        std::vector<float> midOn, midOff;
+        ASSERT_TRUE(sOn.copySliceFloat32(nz / 2, &midOn));
+        ASSERT_TRUE(sOff.copySliceFloat32(nz / 2, &midOff));
+        const CompareMetrics cmOnOff = compareVolumes(midOn, midOff);
+        EXPECT_LT(cmOnOff.maxAbs, 1e-6);
+
+        // 3) Pause/Resume checkpoint binding + policy-switch Conflict rejection!
+        auto srcP = std::make_shared<CommittedStreamProjectionSource>(
+            PrincipalPointResolutionMode::AllowRawSizeMidpointFallback);
+        ASSERT_TRUE(srcP->open(runDir.path(), &err)) << err.toStdString();
+        IncrementalSessionOptions optsP = optsOn;
+        optsP.exportOpts.outputDir = outPause.path();
+        optsP.taskId = QStringLiteral("direct_pause_task");
+        optsP.maxViewsPerIncrementalUnit = 16;
+        {
+            LeapIncrementalReconSession sP1;
+            ASSERT_TRUE(sP1.open(srcP, roi, optsP, &err)) << err.toStdString();
+            sP1.requestPause(QStringLiteral("test_yield"));
+            const auto stP = sP1.stepIncremental();
+            ASSERT_TRUE(stP.ok);
+            EXPECT_EQ(stP.state, SessionRunState::Paused);
+            EXPECT_EQ(stP.progress.corRecord.autoCorSearchInvocationCount, 0);
+        }
+        // Switching centerPolicy to AutoCalibrate across resume MUST fail with Conflict!
+        {
+            IncrementalSessionOptions optsWrong = optsP;
+            optsWrong.centerPolicy = ReconCenterPolicy::AutoCalibrate;
+            LeapIncrementalReconSession sBad;
+            QString conflictErr;
+            EXPECT_FALSE(sBad.open(srcP, roi, optsWrong, &conflictErr));
+            EXPECT_FALSE(conflictErr.isEmpty());
+        }
+        // Resuming with identical AcquisitionGeometryDirect succeeds with zero searches and identical slice!
+        {
+            LeapIncrementalReconSession sP2;
+            ASSERT_TRUE(sP2.open(srcP, roi, optsP, &err)) << err.toStdString();
+            ASSERT_TRUE(sP2.resumeFromPause(&err)) << err.toStdString();
+            ASSERT_TRUE(sP2.stepIncremental().ok);
+            const auto finP = sP2.finalizeAndVerify();
+            ASSERT_TRUE(finP.ok && finP.publishable) << finP.errorText.toStdString();
+            EXPECT_EQ(finP.progress.corRecord.autoCorSearchInvocationCount, 0);
+            std::vector<float> midPause;
+            ASSERT_TRUE(sP2.copySliceFloat32(nz / 2, &midPause));
+            EXPECT_LT(compareVolumes(midOn, midPause).maxAbs, 1e-6);
+        }
+    };
+
+    runCbctDirectCase(/*txEnabled=*/false, /*corResidualPx=*/+1.25);
+    runCbctDirectCase(/*txEnabled=*/true, /*corResidualPx=*/0.0);
+
+    // 4) Helical CBCT with PendingAuto overridden by AcquisitionGeometryDirect:
+    //    calibrated raw PP priority + asymmetric vertical crop + zero search count + matches LockedManual!
+    {
+        QTemporaryDir hDir, hOutDirect, hOutLocked;
+        ASSERT_TRUE(hDir.isValid() && hOutDirect.isValid() && hOutLocked.isValid());
+        const int nHel = 72, detCols = 48, detRows = 32;
+        const std::vector<float> dummyProj(static_cast<std::size_t>(detCols) * detRows, 0.05f);
+        // Raw 56x48, ROI=[4, 10, 48, 32], calibrated raw PP=(28.5, 22.0) -> out=(24.5, 12.0), residual=+0.75
+        QJsonObject hSess{
+            {QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session/v1")},
+            {QStringLiteral("schemaVersion"), 1},
+            {QStringLiteral("runId"), QStringLiteral("hel_direct_mode")},
+            {QStringLiteral("scanKind"), QStringLiteral("HelicalCBCT")},
+            {QStringLiteral("plannedTrajectory"),
+             QJsonObject{{QStringLiteral("plannedProjectionCount"), nHel},
+                         {QStringLiteral("projsPerTurn"), 36},
+                         {QStringLiteral("plannedStartAngleDeg"), 0.0},
+                         {QStringLiteral("plannedAngularSpanDeg"), 720.0},
+                         {QStringLiteral("rotationDir"), QStringLiteral("CW")},
+                         {QStringLiteral("helical"),
+                          QJsonObject{{QStringLiteral("enabled"), true},
+                                      {QStringLiteral("plannedPitchMmPerTurn"), 12.0},
+                                      {QStringLiteral("plannedTurns"), 2.0},
+                                      {QStringLiteral("helicalDir"), QStringLiteral("Upward")},
+                                      {QStringLiteral("zReferenceConvention"), QStringLiteral("FirstFrame")},
+                                      {QStringLiteral("szOriginMm"), 100.0},
+                                      {QStringLiteral("dzOriginMm"), 102.0},
+                                      {QStringLiteral("szToObjectZSign"), 1}}}}},
+            {QStringLiteral("geometry"),
+             QJsonObject{{QStringLiteral("geomCalibVersion"), QStringLiteral("cal-h-direct")},
+                         {QStringLiteral("sodMm"), 200.0},
+                         {QStringLiteral("sddMm"), 400.0},
+                         {QStringLiteral("detector"),
+                          QJsonObject{{QStringLiteral("model"), QStringLiteral("Varex-4343HE")},
+                                      {QStringLiteral("modeId"), QStringLiteral("M0")},
+                                      {QStringLiteral("binX"), 1},
+                                      {QStringLiteral("binY"), 1},
+                                      {QStringLiteral("rawWidth"), 56},
+                                      {QStringLiteral("rawHeight"), 48},
+                                      {QStringLiteral("pixelWidthMm"), 1.0},
+                                      {QStringLiteral("pixelHeightMm"), 1.0},
+                                      {QStringLiteral("clockwiseDegrees"), 0},
+                                      {QStringLiteral("flipX"), false},
+                                      {QStringLiteral("flipY"), false},
+                                      {QStringLiteral("roi"), QJsonArray{4, 10, detCols, detRows}},
+                                      {QStringLiteral("opticalPrincipalPointRawPx"), QJsonArray{28.5, 22.0}},
+                                      {QStringLiteral("principalPointOutputPx"), QJsonArray{24.5, 12.0}},
+                                      {QStringLiteral("corInitMode"), QStringLiteral("PendingAuto")},
+                                      {QStringLiteral("corResidualPx"), 0.75}}}}},
+            {QStringLiteral("intensity"),
+             QJsonObject{{QStringLiteral("domain"), QStringLiteral("LineIntegral")},
+                         {QStringLiteral("pixelType"), QStringLiteral("Float32")},
+                         {QStringLiteral("storageContainer"), QStringLiteral("raw")},
+                         {QStringLiteral("appliedCorrections"),
+                          QJsonObject{{QStringLiteral("offsetApplied"), true},
+                                      {QStringLiteral("gainApplied"), true},
+                                      {QStringLiteral("defectMapApplied"), true}}}}}};
+        SessionWriterHelper wH{hDir.path()};
+        wH.writeSessionJson(hSess);
+        for (int i = 0; i < nHel; ++i) {
+            const double sz = 100.0 + static_cast<double>(i) * (12.0 / 36.0);
+            wH.appendProjectionFloat32Raw(i + 1, dummyProj, detCols, detRows,
+                                          static_cast<double>(i) * 10.0, sz, sz + 2.0, 120.0,
+                                          PoseSource::Measured, true, QStringLiteral("single-f32-v1"), false,
+                                          QStringLiteral("HardwareExposureSync"));
+        }
+        wH.writeFinalJson(QStringLiteral("Completed"), nHel, true);
+
+        auto srcH = std::make_shared<CommittedStreamProjectionSource>(); // Full PP present -> works even with strict open!
+        QString err;
+        ASSERT_TRUE(srcH->open(hDir.path(), &err)) << err.toStdString();
+        const ReconRoiBox hRoi{-8.0, 8.0, -8.0, 8.0, 8.0, 14.0};
+
+        IncrementalSessionOptions optsDirect;
+        optsDirect.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+        optsDirect.hardwareProfile = HardwareProfile::CpuOnly;
+        optsDirect.exportOpts.outputDir = hOutDirect.path();
+        HelicalIncrementalReconSession sDirect;
+        ASSERT_TRUE(sDirect.open(srcH, hRoi, optsDirect, &err)) << err.toStdString();
+        EXPECT_EQ(sDirect.state(), SessionRunState::Active); // Immediately locked, NOT WaitingForCor!
+        EXPECT_EQ(sDirect.progress().corRecord.centerSource, CorCenterSource::AcquisitionGeometryCalibrated);
+        EXPECT_EQ(sDirect.progress().corRecord.autoCorSearchInvocationCount, 0);
+        ASSERT_TRUE(sDirect.stepIncremental().ok);
+        const auto finD = sDirect.finalizeAndVerify();
+        ASSERT_TRUE(finD.ok && finD.publishable) << finD.errorText.toStdString();
+        EXPECT_EQ(finD.progress.corRecord.autoCorSearchInvocationCount, 0);
+        EXPECT_NEAR(finD.progress.corRecord.solvedCorResidualPx, 0.75, 1e-6);
+
+        // 5) Legacy headerless offline directory MUST fail closed in AcquisitionGeometryDirect mode!
+        QTemporaryDir legDir, legOut;
+        ASSERT_TRUE(legDir.isValid() && legOut.isValid());
+        std::vector<float> legPix(static_cast<std::size_t>(24) * 20, 0.1f);
+        for (int i = 0; i < 4; ++i) {
+            ASSERT_TRUE(helical::saveSliceTiffUInt16(
+                QDir(legDir.path()).filePath(QStringLiteral("f_%1.tiff").arg(i, 4, 10, QLatin1Char('0'))),
+                legPix.data(), 24, 20, 0.5, 0.0f, 1.0f));
+        }
+        auto legSrc = std::make_shared<OfflineDatasetProjectionSource>(
+            false, PrincipalPointResolutionMode::AllowRawSizeMidpointFallback);
+        ASSERT_TRUE(legSrc->open(legDir.path(), &err)) << err.toStdString();
+        IncrementalSessionOptions legOpts;
+        legOpts.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+        legOpts.exportOpts.outputDir = legOut.path();
+        LeapIncrementalReconSession sLeg;
+        QString legErr;
+        EXPECT_FALSE(sLeg.open(legSrc, ReconRoiBox{-4, 4, -4, 4, -1, 1}, legOpts, &legErr));
+        EXPECT_FALSE(legErr.isEmpty());
+    }
+}
+
 } // namespace ct::recon

@@ -17,7 +17,12 @@ namespace ct::recon {
 // Strictly read-only, zero network/hardware dependencies, decoupled from session Processed progress.
 class CommittedStreamProjectionSource final : public IProjectionSource {
 public:
+    explicit CommittedStreamProjectionSource(
+        PrincipalPointResolutionMode ppMode = PrincipalPointResolutionMode::RequireExplicit) noexcept
+        : ppMode_(ppMode) {}
+
     bool open(const QString &runDir, QString *error) override;
+    bool open(const QString &runDir, PrincipalPointResolutionMode ppMode, QString *error);
     bool refresh(ProjectionSourceWatermark *outWatermark, QString *error) override;
 
     ReconSessionHeader header() const override { return header_; }
@@ -51,6 +56,7 @@ private:
     void checkFinalManifest();
 
     QString runDir_;
+    PrincipalPointResolutionMode ppMode_ = PrincipalPointResolutionMode::RequireExplicit;
     ReconSessionHeader header_;
     ProjectionSourceWatermark watermark_;
     qint64 lastParsedJsonlOffset_ = 0;
@@ -65,7 +71,9 @@ private:
 // and all legacy directories (.rvct / header.ini / output-geometry.json + Angles.csv / TIFF / RAW).
 class OfflineDatasetProjectionSource final : public IProjectionSource {
 public:
-    explicit OfflineDatasetProjectionSource(bool forceRawBinary = false);
+    explicit OfflineDatasetProjectionSource(
+        bool forceRawBinary = false,
+        PrincipalPointResolutionMode ppMode = PrincipalPointResolutionMode::RequireExplicit);
 
     bool open(const QString &runDir, QString *error) override;
     bool refresh(ProjectionSourceWatermark *outWatermark, QString *error) override;
@@ -88,6 +96,7 @@ public:
 
 private:
     bool forceRawBinary_ = false;
+    PrincipalPointResolutionMode ppMode_ = PrincipalPointResolutionMode::RequireExplicit;
     std::unique_ptr<CommittedStreamProjectionSource> v1Delegate_;
     ReconDatasetInfo legacyInfo_;
     ReconSessionHeader legacyHeader_;

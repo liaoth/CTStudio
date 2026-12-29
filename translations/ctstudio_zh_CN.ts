@@ -5614,6 +5614,19 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Dark / Air / COR</source><translation>校正/COR</translation></message>
     <message><source>Dark Field Mode</source><translation>暗场模式</translation></message>
     <message><source>Detector Center (v)</source><translation>探测器纵向中心 (v)</translation></message>
+    <message><source>Auto Image Calibration (vCenter + COR)</source><translation>自动图像标定（纵向主点 + COR）</translation></message>
+    <message><source>Use Acquisition Geometry (Raw Size + ROI, No Search)</source><translation>使用采集几何（原图尺寸 + ROI，免图像标定）</translation></message>
+    <message><source>Manual Fixed (u / v)</source><translation>手动固定（u / v）</translation></message>
+    <message><source>Source: Auto / Manual</source><translation>来源：自动 / 手动</translation></message>
+    <message><source>Center Mode</source><translation>中心标定模式</translation></message>
+    <message><source>Center Source</source><translation>中心来源与数值</translation></message>
+    <message><source>Acquisition Geometry Direct (load scan with raw size + ROI)</source><translation>采集几何直用（请加载含原图尺寸与 ROI 的扫描目录）</translation></message>
+    <message><source>%1 · u=%2 px, v=%3 px</source><translation>%1 · u=%2 px，v=%3 px</translation></message>
+    <message><source>Auto Image Calibration</source><translation>自动图像标定</translation></message>
+    <message><source>Manual Fixed</source><translation>手动固定</translation></message>
+    <message><source>Acquisition Geometry Direct mode is active: image-based vCenter/COR search is disabled.</source><translation>当前为「使用采集几何（免图像标定）」模式：已禁跑图像纵向主点与 COR 搜索。</translation></message>
+    <message><source>Invalid Geometry</source><translation>几何参数无效</translation></message>
+    <message><source>AcqGeom</source><translation>采集几何</translation></message>
     <message><source>Detector Tilt</source><translation>探测器平面倾角</translation></message>
     <message><source>Dual-Material Iterative (Unavailable)</source><translation>双材料迭代 iBHC（未启用）</translation></message>
     <message><source>Enable Beam Hardening Correction (BHC)</source><translation>启用射束硬化修正（BHC）</translation></message>

@@ -164,6 +164,11 @@ bool HelicalIncrementalReconSession::open(std::shared_ptr<IProjectionSource> sou
         pendingWork_.reasons.push_back(QStringLiteral("Full-scan Helical RAR deferred to Stage-2 finalize"));
     }
 
+    if (!configureSessionInitialCorState(header_, options_, &progress_.corRecord, &hParams_.uCorPx, &hParams_.vCenterPx, error)) {
+        storeState(SessionRunState::Failed);
+        return false;
+    }
+
     if (!checkOrPersistRestartState(error) || !tryRestoreCheckpointOnOpen(error)) {
         return false;
     }
@@ -177,32 +182,13 @@ bool HelicalIncrementalReconSession::open(std::shared_ptr<IProjectionSource> sou
         return true;
     }
 
-    if (header_.detector.corInitMode == CorInitMode::PendingAuto) {
-        double seedResPx = 0.0;
-        VerifiedHistoricalCorRecord matchedRec;
-        QString seedReason;
-        if (matchVerifiedHistoricalCor(header_, options_.historicalCorRecords, &seedResPx, &matchedRec, &seedReason)) {
-            progress_.corRecord.centerSource = CorCenterSource::HistoricalVerifiedSeed;
-            progress_.corRecord.provisionalCorResidualPx = seedResPx;
-            progress_.corRecord.matchedHistoryRunId = matchedRec.sourceRunId;
-            progress_.corRecord.note = seedReason;
-        } else {
-            progress_.corRecord.centerSource = CorCenterSource::NominalGeometrySeed;
-            progress_.corRecord.provisionalCorResidualPx = 0.0;
-            progress_.corRecord.note = seedReason;
-        }
-        hParams_.uCorPx = header_.detector.principalPointOutputX + progress_.corRecord.provisionalCorResidualPx;
-        progress_.corRecord.status = CorSolveStatus::WaitingForCoverage;
-        progress_.corRecord.solvedCorResidualPx = 0.0;
+    if (progress_.corRecord.status == CorSolveStatus::WaitingForCoverage) {
         pendingWork_.waitingForAutoCor = true;
         pendingWork_.reasons.push_back(progress_.corRecord.note);
         storeState(SessionRunState::WaitingForCor);
         writeStateFile(progress_.corRecord.note);
         return true;
     }
-    progress_.corRecord.status = CorSolveStatus::NotRequired;
-    progress_.corRecord.centerSource = CorCenterSource::LockedManual;
-    progress_.corRecord.solvedCorResidualPx = header_.detector.corResidualPx;
 
     storeState(SessionRunState::Active);
     writeStateFile(QStringLiteral("Helical incremental session opened"));
@@ -765,8 +751,10 @@ IncrementalFinalizeResult HelicalIncrementalReconSession::finalizeAndVerify(cons
         meta.insert(QStringLiteral("reusedIncrementalSlabs"), alreadyCompleted);
         meta.insert(QStringLiteral("stage2Completed"), out.stage2Completed);
         meta.insert(QStringLiteral("corInitMode"), corInitModeToString(header_.detector.corInitMode));
+        meta.insert(QStringLiteral("centerPolicy"), reconCenterPolicyToString(options_.centerPolicy));
         meta.insert(QStringLiteral("corStatus"), corSolveStatusToString(progress_.corRecord.status));
         meta.insert(QStringLiteral("corCenterSource"), corCenterSourceToString(progress_.corRecord.centerSource));
+        meta.insert(QStringLiteral("vCenterPx"), hParams_.vCenterPx);
         meta.insert(QStringLiteral("solvedCorResidualPx"), progress_.corRecord.solvedCorResidualPx);
         meta.insert(QStringLiteral("reusedProvisionalAccumulation"), progress_.corRecord.reusedProvisionalAccumulation);
         meta.insert(QStringLiteral("replayTriggered"), progress_.corRecord.replayTriggered);

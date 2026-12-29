@@ -3221,6 +3221,376 @@ TEST(CtReconTest, RealCbctDatasetEndToEndOptionalEnv) {
     EXPECT_GT(sl.maxVal, sl.minVal);
 }
 
+TEST(CtReconTest, BatchQueueManualRoiImmutableAcrossRepeatedRunsCancelAndFailureRetry) {
+    // Reproduces PR #21 review item 1: 48-frame 50x44 tilted-ring RAW, customGeometry vCenterPx=21.5,
+    // autoCor=true, autoRoi=false, manualRoi Z=[-5,-2]. Repeated runs feeding summary.items back
+    // (plus cancel-after-calibration retry & failure retry) MUST keep manualRoi immutable and
+    // produce identical usedRoi, calibratedVCenterPx, calibratedCorPx, and output slices.
+    QTemporaryDir dataDir;
+    ASSERT_TRUE(dataDir.isValid());
+    const int nViews = 48;
+    const int detCols = 50;
+    const int detRows = 44;
+
+    ReconGeometry trueGeom;
+    trueGeom.modality = ReconModality::ConeBeam;
+    trueGeom.sodMm = 60.0;
+    trueGeom.sddMm = 180.0;
+    trueGeom.pixelWidthMm = 1.0;
+    trueGeom.pixelHeightMm = 1.0;
+    trueGeom.voxelWidthMm = 1.0 / 3.0;
+    trueGeom.voxelHeightMm = 1.0 / 3.0;
+    trueGeom.detCols = detCols;
+    trueGeom.detRows = detRows;
+    trueGeom.totalFrames = nViews;
+    trueGeom.projsPerTurn = nViews;
+    trueGeom.uCorPx = 24.5;
+    trueGeom.vCenterPx = 12.0; // Deliberately shifted from naive 21.5 so vCenter calibration applies non-zero dz!
+    trueGeom.angularSpanDeg = 360.0;
+    trueGeom.verticalFlip = true;
+
+    const ReconRoiBox phantomRoi{-9.0, 9.0, -9.0, 9.0, -4.0, 10.5};
+    const int pnx = phantomRoi.nx(trueGeom.voxelWidthMm);
+    const int pny = phantomRoi.ny(trueGeom.voxelWidthMm);
+    const int pnz = phantomRoi.nz(trueGeom.voxelHeightMm);
+    std::vector<float> phantom(static_cast<std::size_t>(pnz) * pny * pnx, 0.0f);
+    for (int iz = 0; iz < pnz; ++iz) {
+        const double z = phantomRoi.zMinMm + (static_cast<double>(iz) + 0.5) * trueGeom.voxelHeightMm;
+        const double ringR = 5.2 + 0.16 * z;
+        for (int iy = 0; iy < pny; ++iy) {
+            const double y = phantomRoi.yMinMm + (static_cast<double>(iy) + 0.5) * trueGeom.voxelWidthMm;
+            for (int ix = 0; ix < pnx; ++ix) {
+                const double x = phantomRoi.xMinMm + (static_cast<double>(ix) + 0.5) * trueGeom.voxelWidthMm;
+                const double r = std::hypot(x - 0.8, y + 0.5);
+                if (std::abs(r - ringR) <= 1.2 && z >= -3.5 && z <= 9.5) {
+                    phantom[(static_cast<std::size_t>(iz) * pny + iy) * pnx + ix] = 0.045f;
+                }
+            }
+        }
+    }
+
+    LeapReconBackend leap(/*forceCpu=*/true);
+    const ForwardProjectResult fp = leap.forwardProjectVolume(trueGeom, phantomRoi, phantom, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+
+    const std::size_t frameN = static_cast<std::size_t>(detRows) * detCols;
+    for (int v = 0; v < nViews; ++v) {
+        std::vector<std::uint16_t> rawU16(frameN, 0);
+        for (int r = 0; r < detRows; ++r) {
+            const int srcR = detRows - 1 - r; // verticalFlip = true
+            for (int c = 0; c < detCols; ++c) {
+                const float att = fp.projections[static_cast<std::size_t>(v) * frameN + static_cast<std::size_t>(srcR) * detCols + c];
+                const double val = std::clamp(40000.0 * std::exp(-static_cast<double>(att)), 1.0, 65535.0);
+                rawU16[static_cast<std::size_t>(r) * detCols + c] = static_cast<std::uint16_t>(std::lround(val));
+            }
+        }
+        QFile f(QDir(dataDir.path()).filePath(QStringLiteral("proj_%1.raw").arg(v, 4, 10, QLatin1Char('0'))));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        ASSERT_EQ(f.write(reinterpret_cast<const char *>(rawU16.data()),
+                          static_cast<qint64>(rawU16.size() * sizeof(std::uint16_t))),
+                  static_cast<qint64>(rawU16.size() * sizeof(std::uint16_t)));
+    }
+
+    ReconGeometry customGeom = trueGeom;
+    customGeom.uCorPx = 24.5;
+    customGeom.vCenterPx = 21.5; // Naive midpoint prior
+    customGeom.forceRawBinary = true;
+    customGeom.rawHeaderBytes = 0;
+    customGeom.rawPixelType = RawProjectionPixelType::UInt16;
+    customGeom.rawBigEndian = false;
+    customGeom.darkFlat.airMode = AirFieldMode::FixedScalar;
+    customGeom.darkFlat.airFixedValue = 40000.0;
+    customGeom.darkFlat.perViewAirDriftNorm = false;
+
+    const ReconRoiBox origManualRoi{-9.0, 9.0, -9.0, 9.0, -5.0, -2.0};
+    BatchQueueItem baseItem;
+    baseItem.inputDir = dataDir.path();
+    baseItem.displayName = QStringLiteral("tilted_ring_raw");
+    baseItem.enabled = true;
+    baseItem.useCustomGeometry = true;
+    baseItem.customGeometry = customGeom;
+    baseItem.autoCor = true;
+    baseItem.autoRoi = false;
+    baseItem.manualRoi = origManualRoi;
+
+    BatchQueueOptions bOpts;
+    bOpts.hardwareProfile = HardwareProfile::CpuOnly;
+    bOpts.preferredBackend = ReconBackendKind::LeapCpu;
+    bOpts.exportTemplate.bitDepth = OutputBitDepth::Float32;
+    bOpts.exportTemplate.skipExistingSlabs = false;
+    bOpts.useHighestAccuracyCor = false;
+
+    std::vector<BatchQueueItem> curItems = {baseItem};
+    ReconRoiBox refUsedRoi;
+    double refCorPx = 0.0;
+    double refVCenterPx = 0.0;
+    QByteArray refSlice0Bytes;
+
+    for (int run = 0; run < 3; ++run) {
+        QTemporaryDir outDir;
+        ASSERT_TRUE(outDir.isValid());
+        curItems[0].state = BatchQueueItemState::Pending;
+        curItems[0].outputDir = outDir.path();
+        bOpts.unifiedOutputRoot = outDir.path();
+
+        const BatchQueueSummary sum = runReconBatchQueue(curItems, bOpts);
+        ASSERT_EQ(sum.completedItems, 1) << sum.items[0].errorText.toStdString();
+        const BatchQueueItem &res = sum.items[0];
+        EXPECT_NEAR(res.manualRoi.zMinMm, origManualRoi.zMinMm, 1e-9);
+        EXPECT_NEAR(res.manualRoi.zMaxMm, origManualRoi.zMaxMm, 1e-9);
+        EXPECT_NEAR(res.customGeometry.vCenterPx, 21.5, 1e-9);
+        EXPECT_GT(res.vCenterSearchCalls, 0);
+        EXPECT_GT(res.corSearchCalls, 0);
+        // vCenter calibration must have actually shifted working Z away from origManualRoi!
+        EXPECT_GT(std::abs(res.usedRoi.zMinMm - origManualRoi.zMinMm), 0.5);
+
+        QFile s0(QDir(outDir.path()).filePath(QStringLiteral("slice_00000.tiff")));
+        ASSERT_TRUE(s0.open(QIODevice::ReadOnly));
+        const QByteArray bytes = s0.readAll();
+        ASSERT_FALSE(bytes.isEmpty());
+
+        if (run == 0) {
+            refUsedRoi = res.usedRoi;
+            refCorPx = res.calibratedCorPx;
+            refVCenterPx = res.calibratedVCenterPx;
+            refSlice0Bytes = bytes;
+        } else {
+            EXPECT_NEAR(res.usedRoi.zMinMm, refUsedRoi.zMinMm, 1e-6);
+            EXPECT_NEAR(res.usedRoi.zMaxMm, refUsedRoi.zMaxMm, 1e-6);
+            EXPECT_NEAR(res.calibratedCorPx, refCorPx, 1e-6);
+            EXPECT_NEAR(res.calibratedVCenterPx, refVCenterPx, 1e-6);
+            EXPECT_EQ(bytes, refSlice0Bytes);
+        }
+        // Feed summary.items directly into the next run (exact UI writeback pattern!)
+        curItems = sum.items;
+    }
+
+    // Cancel immediately after calibration (entering Reconstructing) then retry -> still identical!
+    {
+        QTemporaryDir cancelOut, retryOut;
+        ASSERT_TRUE(cancelOut.isValid() && retryOut.isValid());
+        curItems[0].state = BatchQueueItemState::Pending;
+        curItems[0].outputDir = cancelOut.path();
+        std::atomic<bool> cancelFlag{false};
+        const BatchQueueSummary canceledSum = runReconBatchQueue(
+            curItems, bOpts, &cancelFlag,
+            [&](int, const BatchQueueItem &it) {
+                if (it.state == BatchQueueItemState::Reconstructing) cancelFlag.store(true);
+            });
+        ASSERT_TRUE(canceledSum.canceled);
+        EXPECT_NEAR(canceledSum.items[0].manualRoi.zMinMm, origManualRoi.zMinMm, 1e-9);
+        EXPECT_NEAR(canceledSum.items[0].manualRoi.zMaxMm, origManualRoi.zMaxMm, 1e-9);
+
+        auto retryItems = canceledSum.items;
+        retryItems[0].outputDir = retryOut.path();
+        bOpts.retryFailedOnly = true;
+        const BatchQueueSummary retrySum = runReconBatchQueue(retryItems, bOpts);
+        ASSERT_EQ(retrySum.completedItems, 1) << retrySum.items[0].errorText.toStdString();
+        EXPECT_NEAR(retrySum.items[0].manualRoi.zMinMm, origManualRoi.zMinMm, 1e-9);
+        EXPECT_NEAR(retrySum.items[0].usedRoi.zMinMm, refUsedRoi.zMinMm, 1e-6);
+        EXPECT_NEAR(retrySum.items[0].calibratedCorPx, refCorPx, 1e-6);
+    }
+
+    // Failure retry (invalid manual ROI -> fail -> restore -> retry) -> identical!
+    {
+        QTemporaryDir failOut, retryOut;
+        ASSERT_TRUE(failOut.isValid() && retryOut.isValid());
+        auto failItems = curItems;
+        failItems[0].state = BatchQueueItemState::Pending;
+        failItems[0].outputDir = failOut.path();
+        failItems[0].manualRoi.xMinMm = 1.0;
+        failItems[0].manualRoi.xMaxMm = 1.0; // invalid zero width
+        bOpts.retryFailedOnly = false;
+        const BatchQueueSummary failSum = runReconBatchQueue(failItems, bOpts);
+        ASSERT_EQ(failSum.failedItems, 1);
+
+        auto fixItems = failSum.items;
+        fixItems[0].manualRoi = origManualRoi;
+        fixItems[0].outputDir = retryOut.path();
+        bOpts.retryFailedOnly = true;
+        const BatchQueueSummary retrySum = runReconBatchQueue(fixItems, bOpts);
+        ASSERT_EQ(retrySum.completedItems, 1);
+        EXPECT_NEAR(retrySum.items[0].manualRoi.zMinMm, origManualRoi.zMinMm, 1e-9);
+        EXPECT_NEAR(retrySum.items[0].usedRoi.zMinMm, refUsedRoi.zMinMm, 1e-6);
+        EXPECT_NEAR(retrySum.items[0].calibratedCorPx, refCorPx, 1e-6);
+    }
+}
+
+TEST(CtReconTest, ZeroBasedVerticalCenterParsingStrictAndFlipAware) {
+    // Reproduces PR #21 review item 2: 4 x 24x20 UInt16 TIFF frames (detCols=24, detRows=20).
+    // Verifies 0 (first row), 0.125 (sub-pixel), 19 (last row), non-numeric, out-of-bounds, and flip.
+    auto makeTiffDir = [](QTemporaryDir &dir) {
+        ASSERT_TRUE(dir.isValid());
+        const int w = 24, h = 20;
+        std::vector<float> pix(static_cast<std::size_t>(w) * h, 0.25f);
+        for (int i = 0; i < 4; ++i) {
+            const QString p = QDir(dir.path()).filePath(QStringLiteral("proj_%1.tiff").arg(i, 4, 10, QLatin1Char('0')));
+            ASSERT_TRUE(ct::helical::saveSliceTiffUInt16(p, pix.data(), w, h, 0.1, 0.0f, 1.0f));
+        }
+    };
+
+    // 1) geometry.json: vCenterPx = 0, 0.125, 19, principalPointPx=[11.5, 19], invalid types, out-of-bounds
+    {
+        QTemporaryDir d;
+        makeTiffDir(d);
+        auto writeGeomAndScan = [&](const QByteArray &json) {
+            QFile f(QDir(d.path()).filePath(QStringLiteral("geometry.json")));
+            EXPECT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(json);
+            f.close();
+            return scanReconDataset(d.path());
+        };
+
+        auto info = writeGeomAndScan(R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":0})");
+        ASSERT_TRUE(info.valid);
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 0.0, 1e-6);
+
+        // Also check ct::helical::scanProjectionDataset directly for vCenterPx = 0!
+        const auto hInfo0 = ct::helical::scanProjectionDataset(d.path());
+        ASSERT_TRUE(hInfo0.valid);
+        EXPECT_NEAR(hInfo0.detectedParams.vCenterPx, 0.0, 1e-6);
+
+        info = writeGeomAndScan(R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":0.125})");
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 0.125, 1e-6);
+
+        info = writeGeomAndScan(R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":19})");
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 19.0, 1e-6);
+
+        // principalPointPx=[11.5, 19] with default verticalFlip=true -> flipped vCenterPx = 19 - 19 = 0.0
+        info = writeGeomAndScan(R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"principalPointPx":[11.5, 19]})");
+        EXPECT_NEAR(info.detectedGeometry.uCorPx, 11.5, 1e-6);
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 0.0, 1e-6);
+
+        // principalPointPx=[0, 0] with default verticalFlip=true -> u=0.0, flipped vCenterPx = 19.0
+        info = writeGeomAndScan(R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"principalPointPx":[0, 0]})");
+        EXPECT_NEAR(info.detectedGeometry.uCorPx, 0.0, 1e-6);
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 19.0, 1e-6);
+
+        // Non-numeric strings/booleans/null MUST NOT coerce to 0.0; must keep midpoint 9.5
+        for (const char *bad : {
+                 R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":"abc"})",
+                 R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":"0"})",
+                 R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":true})",
+                 R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":null})",
+                 R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":-0.1})",
+                 R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":20})"}) {
+            info = writeGeomAndScan(bad);
+            EXPECT_NEAR(info.detectedGeometry.vCenterPx, 9.5, 1e-6) << "Failed for: " << bad;
+            const auto hBad = ct::helical::scanProjectionDataset(d.path());
+            EXPECT_NEAR(hBad.detectedParams.effectiveVCenterPx(), 9.5, 1e-6) << "Helical failed for: " << bad;
+        }
+    }
+
+    // 2) header.ini: fCenterY = 0, 6, 0.125, 19, invalid, out-of-bounds
+    {
+        QTemporaryDir d;
+        makeTiffDir(d);
+        auto writeIniAndScan = [&](const QByteArray &ini) {
+            QFile f(QDir(d.path()).filePath(QStringLiteral("header.ini")));
+            EXPECT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(ini);
+            f.close();
+            return scanReconDataset(d.path());
+        };
+
+        auto info = writeIniAndScan("[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=0\n");
+        ASSERT_TRUE(info.valid);
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 19.0, 1e-6); // 20-1 - 0 = 19
+
+        info = writeIniAndScan("[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=6\n");
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 13.0, 1e-6); // 20-1 - 6 = 13
+
+        info = writeIniAndScan("[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=0.125\n");
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 18.875, 1e-6);
+
+        info = writeIniAndScan("[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=19\n");
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 0.0, 1e-6);
+
+        for (const char *bad : {
+                 "[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=abc\n",
+                 "[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=\n",
+                 "[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=-1\n",
+                 "[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=20\n"}) {
+            info = writeIniAndScan(bad);
+            EXPECT_NEAR(info.detectedGeometry.vCenterPx, 9.5, 1e-6) << "Failed for INI: " << bad;
+        }
+    }
+}
+
+TEST(CtReconTest, BatchQueueAcquisitionGeometryDirectZeroSearchAndFailClosed) {
+    // Verifies batch queue AcquisitionGeometryDirect on geometry.json with raw size + asymmetric ROI:
+    // zero vCenter/COR search calls, exact mapped (u,v), and fail-closed on headerless or conflicting ROI.
+    QTemporaryDir goodDir, badDir, outGood, outBad;
+    ASSERT_TRUE(goodDir.isValid() && badDir.isValid() && outGood.isValid() && outBad.isValid());
+
+    const int detCols = 40, detRows = 32, nViews = 24;
+    std::vector<float> pix(static_cast<std::size_t>(detCols) * detRows, 0.2f);
+    for (int i = 0; i < nViews; ++i) {
+        const QString p1 = QDir(goodDir.path()).filePath(QStringLiteral("p_%1.tiff").arg(i, 4, 10, QLatin1Char('0')));
+        const QString p2 = QDir(badDir.path()).filePath(QStringLiteral("p_%1.tiff").arg(i, 4, 10, QLatin1Char('0')));
+        ASSERT_TRUE(ct::helical::saveSliceTiffUInt16(p1, pix.data(), detCols, detRows, 0.5, 0.0f, 1.0f));
+        ASSERT_TRUE(ct::helical::saveSliceTiffUInt16(p2, pix.data(), detCols, detRows, 0.5, 0.0f, 1.0f));
+    }
+
+    // Raw 64x64, ROI=[10, 8, 40, 32], no PP -> raw mid=(31.5, 31.5), out=(21.5, 23.5), residual=+1.25 -> u=22.75
+    // Because TIFF loader has verticalFlip=true, flipped v = (32 - 1) - 23.5 = 7.5
+    {
+        QFile f(QDir(goodDir.path()).filePath(QStringLiteral("geometry.json")));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(R"({
+            "sodMm": 150.0,
+            "sddMm": 300.0,
+            "pixelWidthMm": 0.5,
+            "pixelHeightMm": 0.5,
+            "detector": {
+                "rawWidth": 64,
+                "rawHeight": 64,
+                "binX": 1,
+                "binY": 1,
+                "clockwiseDegrees": 0,
+                "flipX": false,
+                "flipY": false,
+                "roi": [10, 8, 40, 32],
+                "corResidualPx": 1.25
+            }
+        })");
+    }
+
+    BatchQueueItem goodItem;
+    goodItem.inputDir = goodDir.path();
+    goodItem.outputDir = outGood.path();
+    goodItem.enabled = true;
+    goodItem.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+    goodItem.autoCor = true; // Must be bypassed by AcquisitionGeometryDirect!
+    goodItem.autoRoi = false;
+    goodItem.manualRoi = {-4.0, 4.0, -4.0, 4.0, -1.0, 1.0};
+
+    BatchQueueItem badItem = goodItem;
+    badItem.inputDir = badDir.path(); // Headerless TIFF without acquisition geometry!
+    badItem.outputDir = outBad.path();
+
+    BatchQueueOptions opts;
+    opts.hardwareProfile = HardwareProfile::CpuOnly;
+    opts.preferredBackend = ReconBackendKind::LeapCpu;
+    opts.exportTemplate.bitDepth = OutputBitDepth::UInt16;
+    opts.exportTemplate.skipExistingSlabs = false;
+
+    const BatchQueueSummary sum = runReconBatchQueue({goodItem, badItem}, opts);
+    ASSERT_EQ(sum.items.size(), 2u);
+    EXPECT_EQ(sum.items[0].state, BatchQueueItemState::Completed) << sum.items[0].errorText.toStdString();
+    EXPECT_EQ(sum.items[0].vCenterSearchCalls, 0);
+    EXPECT_EQ(sum.items[0].corSearchCalls, 0);
+    EXPECT_NEAR(sum.items[0].calibratedCorPx, 22.75, 1e-6);
+    EXPECT_NEAR(sum.items[0].calibratedVCenterPx, 7.5, 1e-6);
+    EXPECT_FALSE(sum.items[0].centerSourceText.isEmpty());
+
+    // Headerless item MUST fail closed (never silently fall back to cropped midpoint)
+    EXPECT_EQ(sum.items[1].state, BatchQueueItemState::Failed);
+    EXPECT_EQ(sum.items[1].vCenterSearchCalls, 0);
+    EXPECT_EQ(sum.items[1].corSearchCalls, 0);
+    EXPECT_FALSE(sum.items[1].errorText.isEmpty());
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

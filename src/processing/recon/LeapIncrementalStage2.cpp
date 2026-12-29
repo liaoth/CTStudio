@@ -181,6 +181,7 @@ bool LeapIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
     }
 
     const std::size_t subFrameN = static_cast<std::size_t>(subRows) * detCols;
+    ++progress_.corRecord.autoCorSearchInvocationCount;
     std::vector<float> projSlab;
     try {
         projSlab.assign(static_cast<std::size_t>(nViews) * subFrameN, 0.0f);

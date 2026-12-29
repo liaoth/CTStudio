@@ -200,6 +200,19 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     // -------------------------------------------------------------------------
     QFormLayout *fCor = addScrollFormTab(paramTabs_, ct::i18n::tr("Dark / Air / COR"));
 
+    centerPolicyCombo_ = makeSafeCombo();
+    centerPolicyCombo_->addItem(ct::i18n::tr("Auto Image Calibration (vCenter + COR)"),
+                                static_cast<int>(recon::ReconCenterPolicy::AutoCalibrate));
+    centerPolicyCombo_->addItem(ct::i18n::tr("Use Acquisition Geometry (Raw Size + ROI, No Search)"),
+                                static_cast<int>(recon::ReconCenterPolicy::AcquisitionGeometryDirect));
+    centerPolicyCombo_->addItem(ct::i18n::tr("Manual Fixed (u / v)"),
+                                static_cast<int>(recon::ReconCenterPolicy::ManualFixed));
+    connect(centerPolicyCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            &HelicalReconStudioDialog::updateCenterPolicyUi);
+    centerSourceLabel_ = makeNoteLabel(ct::i18n::tr("Source: Auto / Manual"));
+    fCor->addRow(ct::i18n::tr("Center Mode"), centerPolicyCombo_);
+    fCor->addRow(ct::i18n::tr("Center Source"), centerSourceLabel_);
+
     corSpin_ = makeDblSpin(0.0, 16384.0, 1011.0, 2, 0.5, QStringLiteral(" px"));
     auto *corBox = new QVBoxLayout;
     corBox->setContentsMargins(0, 0, 0, 0);
@@ -484,6 +497,7 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     connect(cpuThreadsSpin_, QOverload<int>::of(&QSpinBox::valueChanged), this, schedChanged);
 
     updateAirModeControlStates();
+    updateCenterPolicyUi();
 }
 
 recon::ReconGeometry HelicalReconStudioDialog::readGeometryFromUi() const {
@@ -500,6 +514,9 @@ recon::ReconGeometry HelicalReconStudioDialog::readGeometryFromUi() const {
     g.totalFrames = totalFramesSpin_->value();
     g.detRows = detRowsSpin_->value();
     g.detCols = detColsSpin_->value();
+    if (centerPolicyCombo_) {
+        g.centerPolicy = static_cast<recon::ReconCenterPolicy>(centerPolicyCombo_->currentData().toInt());
+    }
     g.uCorPx = corSpin_->value();
     g.vCenterPx = vCenterSpin_ ? vCenterSpin_->value() : (0.5 * std::max(1, g.detRows - 1));
     g.detectorTiltDeg = detTiltSpin_ ? detTiltSpin_->value() : 0.0;
@@ -562,6 +579,10 @@ void HelicalReconStudioDialog::applyGeometryToUi(const recon::ReconGeometry &g) 
     totalFramesSpin_->setValue(g.totalFrames);
     detRowsSpin_->setValue(g.detRows);
     detColsSpin_->setValue(g.detCols);
+    if (centerPolicyCombo_) {
+        const int idx = centerPolicyCombo_->findData(static_cast<int>(g.centerPolicy));
+        if (idx >= 0) centerPolicyCombo_->setCurrentIndex(idx);
+    }
     corSpin_->setValue(g.uCorPx);
     if (vCenterSpin_) vCenterSpin_->setValue(g.vCenterPx);
     if (detTiltSpin_) detTiltSpin_->setValue(g.detectorTiltDeg);

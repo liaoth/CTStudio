@@ -34,23 +34,11 @@ enum class ZReferenceConvention {
     Midpoint
 };
 
-enum class CorInitMode {
-    LockedManual = 0,
-    PendingAuto
-};
-
 enum class CorSolveStatus {
     NotRequired = 0,
     WaitingForCoverage,
     SolvedLocked,
     FailedLowConfidence
-};
-
-enum class CorCenterSource {
-    LockedManual = 0,          // Explicitly locked from scan_session.json
-    HistoricalVerifiedSeed,    // Matched verified historical residual (provisional until confirmed)
-    NominalGeometrySeed,       // Zero residual with actual TX & current principal point (provisional until confirmed)
-    CurrentScanAutoConfirmed   // Independently solved & confirmed on current scan
 };
 
 // Verified historical COR record persisted on B-side per calibration/mode/geometry.
@@ -157,132 +145,6 @@ struct RecipeBindingInfo {
     QString scanRecipeId;
     QString reconRecipeId;
     int baseReconRecipeVersion = 0;
-};
-
-struct DetectorModeDescriptor {
-    QString model;
-    QString modeId;
-    int binX = 1;
-    int binY = 1;
-    int rawWidth = 0;
-    int rawHeight = 0;
-    double basePixelWidthMm = 0.0;  // Unbinned physical detector pitch (optional; checked vs pixelWidthMm if > 0)
-    double basePixelHeightMm = 0.0;
-    double pixelWidthMm = 0.139;    // Effective binned pitch = basePixelWidthMm * binX
-    double pixelHeightMm = 0.139;
-    double configuredFrameRateHz = 0.0;
-
-    // Post-readout DetectorImageMap (applied before writing committed cropped projections)
-    int clockwiseDegrees = 0; // 0, 90, 180, 270
-    bool flipX = false;
-    bool flipY = false;
-    int roiX = 0;
-    int roiY = 0;
-    int roiW = 0;
-    int roiH = 0;
-
-    // Optical principal point strictly separated from crop & COR residual
-    double opticalPrincipalPointRawX = 0.0;
-    double opticalPrincipalPointRawY = 0.0;
-    double principalPointOutputX = 0.0;
-    double principalPointOutputY = 0.0;
-    CorInitMode corInitMode = CorInitMode::LockedManual;
-    double corResidualPx = 0.0;
-    double detectorTiltDeg = 0.0;
-
-    void mapRawToOutput(double uRaw, double vRaw, double *outU, double *outV) const noexcept {
-        const int turns = ((clockwiseDegrees / 90) % 4 + 4) % 4;
-        const double rw = static_cast<double>(std::max(1, rawWidth) - 1);
-        const double rh = static_cast<double>(std::max(1, rawHeight) - 1);
-        double u = uRaw;
-        double v = vRaw;
-        double rotW = rw;
-        double rotH = rh;
-        if (turns == 1) {
-            u = rh - vRaw;
-            v = uRaw;
-            rotW = rh;
-            rotH = rw;
-        } else if (turns == 2) {
-            u = rw - uRaw;
-            v = rh - vRaw;
-        } else if (turns == 3) {
-            u = vRaw;
-            v = rw - uRaw;
-            rotW = rh;
-            rotH = rw;
-        }
-        if (flipX) u = rotW - u;
-        if (flipY) v = rotH - v;
-        if (outU) *outU = u - static_cast<double>(roiX);
-        if (outV) *outV = v - static_cast<double>(roiY);
-    }
-
-    bool validatePrincipalPointMapping(QString *error, double tolPx = 1e-3) const {
-        if (clockwiseDegrees != 0 && clockwiseDegrees != 90 &&
-            clockwiseDegrees != 180 && clockwiseDegrees != 270) {
-            if (error) {
-                *error = QStringLiteral("Invalid detector clockwiseDegrees (%1); allowed values are 0, 90, 180, 270")
-                             .arg(clockwiseDegrees);
-            }
-            return false;
-        }
-        if (rawWidth <= 0 || rawHeight <= 0 || roiW <= 0 || roiH <= 0) {
-            if (error) *error = QStringLiteral("Invalid detector raw/ROI dimensions in scan_session.json");
-            return false;
-        }
-        const std::int64_t rotW = (clockwiseDegrees == 90 || clockwiseDegrees == 270)
-                                      ? static_cast<std::int64_t>(rawHeight)
-                                      : static_cast<std::int64_t>(rawWidth);
-        const std::int64_t rotH = (clockwiseDegrees == 90 || clockwiseDegrees == 270)
-                                      ? static_cast<std::int64_t>(rawWidth)
-                                      : static_cast<std::int64_t>(rawHeight);
-        if (roiX < 0 || roiY < 0 ||
-            static_cast<std::int64_t>(roiX) + static_cast<std::int64_t>(roiW) > rotW ||
-            static_cast<std::int64_t>(roiY) + static_cast<std::int64_t>(roiH) > rotH) {
-            if (error) {
-                *error = QStringLiteral("Detector ROI [%1, %2, %3x%4] exceeds rotated detector bounds %5x%6")
-                             .arg(roiX).arg(roiY).arg(roiW).arg(roiH).arg(rotW).arg(rotH);
-            }
-            return false;
-        }
-        if (basePixelWidthMm > 0.0 &&
-            std::abs(pixelWidthMm - basePixelWidthMm * static_cast<double>(binX)) > 1e-4) {
-            if (error) {
-                *error = QStringLiteral("pixelWidthMm (%1) != basePixelWidthMm (%2) * binX (%3)")
-                             .arg(pixelWidthMm, 0, 'f', 6)
-                             .arg(basePixelWidthMm, 0, 'f', 6)
-                             .arg(binX);
-            }
-            return false;
-        }
-        if (basePixelHeightMm > 0.0 &&
-            std::abs(pixelHeightMm - basePixelHeightMm * static_cast<double>(binY)) > 1e-4) {
-            if (error) {
-                *error = QStringLiteral("pixelHeightMm (%1) != basePixelHeightMm (%2) * binY (%3)")
-                             .arg(pixelHeightMm, 0, 'f', 6)
-                             .arg(basePixelHeightMm, 0, 'f', 6)
-                             .arg(binY);
-            }
-            return false;
-        }
-        double expU = 0.0, expV = 0.0;
-        mapRawToOutput(opticalPrincipalPointRawX, opticalPrincipalPointRawY, &expU, &expV);
-        if (std::abs(expU - principalPointOutputX) > tolPx ||
-            std::abs(expV - principalPointOutputY) > tolPx) {
-            if (error) {
-                *error = QStringLiteral("principalPointOutputPx (%1, %2) disagrees with DetectorImageMap(opticalPrincipalPointRawPx) = (%3, %4)")
-                             .arg(principalPointOutputX, 0, 'f', 4)
-                             .arg(principalPointOutputY, 0, 'f', 4)
-                             .arg(expU, 0, 'f', 4)
-                             .arg(expV, 0, 'f', 4);
-            }
-            return false;
-        }
-        return true;
-    }
-
-    double effectiveCenterColPx() const noexcept { return principalPointOutputX + corResidualPx; }
 };
 
 struct HelicalDualAxisPlan {
@@ -518,6 +380,8 @@ struct CorTaskRecord {
     bool replayInProgress = false;
     int replayCompletedViews = 0;
     int replayTotalViews = 0;
+    int autoCorSearchInvocationCount = 0;
+    int vCenterSearchInvocationCount = 0;
     QString matchedHistoryRunId;
     QString note;
 };
@@ -613,6 +477,7 @@ struct IncrementalSessionOptions {
     ArtifactPipelineOptions artifacts; // Optional artifacts default ALL OFF
     FdkFilterKernel filterKernel = FdkFilterKernel::RamLak;
     HardwareProfile hardwareProfile = HardwareProfile::Balanced;
+    ReconCenterPolicy centerPolicy = ReconCenterPolicy::AutoCalibrate; // Explicit task-level override (e.g. AcquisitionGeometryDirect)
     QString taskId; // Optional unique task identifier isolating checkpoints across concurrent tasks
     int maxViewsPerIncrementalUnit = 0; // Safe-unit view batch size for cooperative pause/yield (0 = auto default 32)
     std::uint64_t maxResidentVolumeBytesOverride = 0;
@@ -722,7 +587,6 @@ IntensityDomain intensityDomainFromString(const QString &s);
 QString corInitModeToString(CorInitMode m);
 CorInitMode corInitModeFromString(const QString &s);
 QString corSolveStatusToString(CorSolveStatus s);
-QString corCenterSourceToString(CorCenterSource s);
 QString sessionRunStateToString(SessionRunState s);
 QString sessionExecutionPhaseToString(SessionExecutionPhase p);
 QString resumeGranularityToString(ResumeGranularity g);

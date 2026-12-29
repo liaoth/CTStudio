@@ -69,6 +69,7 @@ bool HelicalIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
     }
 
     const auto gridMap = makeHelicalBackprojectGridMapping(hParams_.rotationDir, roi_, ny_, hParams_.voxelSizeMm);
+    ++progress_.corRecord.autoCorSearchInvocationCount;
     std::vector<std::vector<float>> attViews(static_cast<std::size_t>(count));
     std::vector<double> viewAnglesRad(static_cast<std::size_t>(count), 0.0);
     std::vector<double> viewSrcZMm(static_cast<std::size_t>(count), 0.0);

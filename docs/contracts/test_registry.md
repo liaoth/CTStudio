@@ -337,3 +337,8 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
     - `RvctAsymmetricVerticalCropParsesVCenterAndReconstructsAccurately`：验证非对称上下裁剪 `.rvct` 解析真实纵向主点 `vCenterPx`、四角度 Scout/ROI Z 锚定及 CBCT 离轴切片无重影精确重建。
     - `HeaderlessCroppedTiffCalibratesVCenterAndWideCor`：验证无元数据非对称裁剪 TIFF 投影在未知 `vCenterPx` 与大偏移水平 COR 下通过联合高精度标定自动收敛并恢复真实重建锐度。
     - `HelicalKatsevichHonorsAsymmetricVCenterAndAllFormats`：验证螺旋 Katsevich CPU/CUDA、四角度 Scout、`header.ini`/`geometry.json`/Phoenix `.pca`（含 `verticalFlip` 镜像）及续传签名对非对称 `vCenterPx` 的全链路一致性。
+    - `BatchQueueManualRoiImmutableAcrossRepeatedRunsCancelAndFailureRetry`：验证 3 次串联重跑批处理（每次将 `summary.items` 直接回写下一次输入）、标定后取消再试与失败重试下 `manualRoi` 绝不漂移，有效 `usedRoi`/COR/`vCenterPx` 与导出切片完全一致。
+    - `ZeroBasedVerticalCenterParsingStrictAndFlipAware`：验证 `geometry.json`（`vCenterPx=0 / 0.125 / 19`、`principalPointPx=[11.5,19] / [0,0]`）与 `header.ini`（`fCenterY=0 / 6 / 0.125 / 19`）严格支持零基首末行与亚像素，拒绝非数字/布尔/null/越界并正确联动 `verticalFlip`。
+    - `BatchQueueAcquisitionGeometryDirectZeroSearchAndFailClosed`：验证批量队列「使用采集几何（免标定）」零图像搜索计数（`vCenterSearchCalls==0, corSearchCalls==0`）精确锁定映射中心，无采集几何目录显式报错不回退裁剪中点。
+  - **严格主点存在性与「使用采集几何（原图尺寸 + ROI，免图像标定）」全链路回归（`tests/CtReconStreamingTest.cpp`）**：
+    - `StrictPrincipalPointPresenceAndAcquisitionGeometryDirectAllModes`：验证默认 `RequireExplicit` 严格拒绝缺失主点数组（严禁当 `(0,0)`）同时接受合法显式 `[0,0]`；验证 `AllowRawSizeMidpointFallback` 覆盖 `3032×3032 ROI=[100,299,2700,2120] -> (1415.5,1216.5)`、奇偶尺寸、旋转/翻转、`bin=2×2`（零重复 bin）、已标定原图主点优先与冲突拒绝；验证圆周 CBCT / TX 偏置（`tau=+10 mm`）/ 螺旋在线+离线+暂停恢复+策略切换冲突拒绝与零搜索调用计数（`autoCorSearchInvocationCount==0`）。

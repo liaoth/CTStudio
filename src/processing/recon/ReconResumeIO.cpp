@@ -157,6 +157,7 @@ QString computeUnifiedReconJobSignatureFromDigest(const ReconDatasetInfo &info, 
     addDbl(geom.voxelHeightMm);
     addDbl(geom.sodMm);
     addDbl(geom.sddMm);
+    addInt(static_cast<int>(geom.centerPolicy));
     addDbl(geom.uCorPx);
     addDbl(geom.vCenterPx);
     addDbl(geom.detectorTiltDeg);
@@ -395,6 +396,7 @@ QJsonObject buildUnifiedReconMetadataObject(const ReconDatasetInfo &info, const 
     root.insert(QStringLiteral("voxelHeightMm"), geom.voxelHeightMm);
     root.insert(QStringLiteral("sodMm"), geom.sodMm);
     root.insert(QStringLiteral("sddMm"), geom.sddMm);
+    root.insert(QStringLiteral("centerPolicy"), reconCenterPolicyToString(geom.centerPolicy));
     root.insert(QStringLiteral("uCorPx"), geom.uCorPx);
     root.insert(QStringLiteral("vCenterPx"), geom.vCenterPx);
     root.insert(QStringLiteral("detectorTiltDeg"), geom.detectorTiltDeg);
@@ -648,22 +650,27 @@ QString computeReconOptionsDigestSha256(const ReconSessionHeader &header,
                                         const IncrementalSessionOptions &opts) {
     const ReconGeometry g = header.toBaseReconGeometry();
     QCryptographicHash h(QCryptographicHash::Sha256);
-    hashStr(h, QStringLiteral("ctstudio-incremental-options-digest/v6"));
+    hashStr(h, QStringLiteral("ctstudio-incremental-options-digest/v7"));
     hashStr(h, QStringLiteral("recon-coord-mapping/v2-helical-ccw-grid-anchored"));
     hashStr(h, QStringLiteral("cbct-weighting/v3-view1-seam-provenance"));
     hashStr(h, QStringLiteral("helical-vcenter/v1-principal-point-y"));
+    hashStr(h, QStringLiteral("center-policy/v1-acq-geometry-direct"));
     hashStr(h, header.runId);
     hashStr(h, header.rawSessionSha256.trimmed().toLower());
     hashStr(h, header.geomCalibVersion);
     hashI64(h, static_cast<int>(header.modality));
     hashI64(h, static_cast<int>(header.rotationDir));
     hashF64Bits(h, header.plannedAngularSpanDeg);
+    hashI64(h, static_cast<int>(opts.centerPolicy));
+    hashF64Bits(h, header.detector.principalPointOutputX);
+    hashF64Bits(h, header.detector.principalPointOutputY);
+    hashF64Bits(h, header.detector.corResidualPx);
+    hashI64(h, header.detector.principalPointDerivedFromRawSize ? 1 : 0);
     hashI64(h, header.helical.enabled ? 1 : 0);
     if (header.helical.enabled) {
         hashI64(h, static_cast<int>(header.helical.helicalDir));
         hashI64(h, static_cast<int>(header.helical.zReferenceConvention));
         hashI64(h, header.helical.szToObjectZSign);
-        hashF64Bits(h, header.detector.principalPointOutputY);
     }
     hashStr(h, makeReconRoiSignature(roi, g));
     hashF64Bits(h, header.txOffset.effectiveTauMm());

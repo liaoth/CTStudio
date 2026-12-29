@@ -327,8 +327,9 @@ FinalManifestVerification CommittedStreamProjectionSource::verifyFinalManifestIn
     return out;
 }
 
-OfflineDatasetProjectionSource::OfflineDatasetProjectionSource(bool forceRawBinary)
-    : forceRawBinary_(forceRawBinary) {}
+OfflineDatasetProjectionSource::OfflineDatasetProjectionSource(bool forceRawBinary,
+                                                                   PrincipalPointResolutionMode ppMode)
+    : forceRawBinary_(forceRawBinary), ppMode_(ppMode) {}
 
 bool OfflineDatasetProjectionSource::open(const QString &runDir, QString *error) {
     v1Delegate_.reset();
@@ -338,7 +339,7 @@ bool OfflineDatasetProjectionSource::open(const QString &runDir, QString *error)
     legacyRecords_.clear();
 
     if (CommittedStreamProjectionSource::isSessionV1Directory(runDir)) {
-        auto del = std::make_unique<CommittedStreamProjectionSource>();
+        auto del = std::make_unique<CommittedStreamProjectionSource>(ppMode_);
         if (!del->open(runDir, error)) return false;
         v1Delegate_ = std::move(del);
         return true;
@@ -364,17 +365,22 @@ bool OfflineDatasetProjectionSource::open(const QString &runDir, QString *error)
     legacyHeader_.sodMm = g.sodMm;
     legacyHeader_.sddMm = g.sddMm;
     legacyHeader_.txOffset = g.txOffset;
-    legacyHeader_.detector.rawWidth = g.detCols;
-    legacyHeader_.detector.rawHeight = g.detRows;
-    legacyHeader_.detector.roiW = g.detCols;
-    legacyHeader_.detector.roiH = g.detRows;
-    legacyHeader_.detector.pixelWidthMm = g.pixelWidthMm;
-    legacyHeader_.detector.pixelHeightMm = g.pixelHeightMm;
-    legacyHeader_.detector.principalPointOutputX = g.uCorPx;
-    legacyHeader_.detector.principalPointOutputY = g.vCenterPx;
-    legacyHeader_.detector.opticalPrincipalPointRawX = g.uCorPx;
-    legacyHeader_.detector.opticalPrincipalPointRawY = g.vCenterPx;
-    legacyHeader_.detector.detectorTiltDeg = g.detectorTiltDeg;
+    if (legacyInfo_.acquisitionGeometry.present && legacyInfo_.acquisitionGeometry.valid) {
+        legacyHeader_.detector = legacyInfo_.acquisitionGeometry.detector;
+    } else {
+        legacyHeader_.detector.hasAcquisitionGeometry = false;
+        legacyHeader_.detector.rawWidth = g.detCols;
+        legacyHeader_.detector.rawHeight = g.detRows;
+        legacyHeader_.detector.roiW = g.detCols;
+        legacyHeader_.detector.roiH = g.detRows;
+        legacyHeader_.detector.pixelWidthMm = g.pixelWidthMm;
+        legacyHeader_.detector.pixelHeightMm = g.pixelHeightMm;
+        legacyHeader_.detector.principalPointOutputX = g.uCorPx;
+        legacyHeader_.detector.principalPointOutputY = g.vCenterPx;
+        legacyHeader_.detector.opticalPrincipalPointRawX = g.uCorPx;
+        legacyHeader_.detector.opticalPrincipalPointRawY = g.vCenterPx;
+        legacyHeader_.detector.detectorTiltDeg = g.detectorTiltDeg;
+    }
 
     const std::vector<double> angles = g.effectiveAnglesDeg();
     legacyRecords_.reserve(static_cast<std::size_t>(legacyHeader_.plannedProjectionCount));

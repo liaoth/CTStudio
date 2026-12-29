@@ -451,4 +451,39 @@ void HelicalReconStudioDialog::onBrowseModularPosesCsv() {
     }
 }
 
+void HelicalReconStudioDialog::updateCenterPolicyUi() {
+    if (!centerPolicyCombo_) return;
+    const auto policy = static_cast<recon::ReconCenterPolicy>(centerPolicyCombo_->currentData().toInt());
+    const bool direct = (policy == recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+    const bool allowSearch = (policy == recon::ReconCenterPolicy::AutoCalibrate);
+    for (QWidget *w : std::initializer_list<QWidget *>{
+             corUseProjInitCheck_, corCoarseHalfSpin_, corCoarseStepSpin_,
+             corFineHalfSpin_, corFineStepSpin_, corBinCombo_}) {
+        if (w) w->setEnabled(allowSearch);
+    }
+    if (autoCorBtn_) autoCorBtn_->setEnabled(!busy_ && scanInfo_.valid && !direct);
+    if (direct && scanInfo_.valid) {
+        double u = 0.0, v = 0.0;
+        recon::CorCenterSource src = recon::CorCenterSource::LockedManual;
+        QString note, err;
+        if (recon::resolveAcquisitionDirectCenter(scanInfo_.acquisitionGeometry, readGeometryFromUi(), &u, &v, &src, &note, &err)) {
+            syncingUi_ = true;
+            corSpin_->setValue(u);
+            if (vCenterSpin_) vCenterSpin_->setValue(v);
+            syncingUi_ = false;
+            if (centerSourceLabel_) centerSourceLabel_->setText(note);
+        } else if (centerSourceLabel_) {
+            centerSourceLabel_->setText(err);
+        }
+    } else if (centerSourceLabel_) {
+        const double u = corSpin_ ? corSpin_->value() : 0.0;
+        const double v = vCenterSpin_ ? vCenterSpin_->value() : 0.0;
+        centerSourceLabel_->setText(
+            direct ? ct::i18n::tr("Acquisition Geometry Direct (load scan with raw size + ROI)")
+                   : ct::i18n::tr("%1 · u=%2 px, v=%3 px")
+                         .arg(allowSearch ? ct::i18n::tr("Auto Image Calibration") : ct::i18n::tr("Manual Fixed"))
+                         .arg(u, 0, 'f', 2).arg(v, 0, 'f', 2));
+    }
+}
+
 } // namespace ct::detail

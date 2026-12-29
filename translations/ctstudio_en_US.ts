@@ -5571,6 +5571,19 @@ Verification evidence: %5</translation></message>
     <message><source>Dark / Air / COR</source><translation>Dark / Air / COR</translation></message>
     <message><source>Dark Field Mode</source><translation>Dark Field Mode</translation></message>
     <message><source>Detector Center (v)</source><translation>Detector Center (v)</translation></message>
+    <message><source>Auto Image Calibration (vCenter + COR)</source><translation>Auto Image Calibration (vCenter + COR)</translation></message>
+    <message><source>Use Acquisition Geometry (Raw Size + ROI, No Search)</source><translation>Use Acquisition Geometry (Raw Size + ROI, No Search)</translation></message>
+    <message><source>Manual Fixed (u / v)</source><translation>Manual Fixed (u / v)</translation></message>
+    <message><source>Source: Auto / Manual</source><translation>Source: Auto / Manual</translation></message>
+    <message><source>Center Mode</source><translation>Center Mode</translation></message>
+    <message><source>Center Source</source><translation>Center Source</translation></message>
+    <message><source>Acquisition Geometry Direct (load scan with raw size + ROI)</source><translation>Acquisition Geometry Direct (load scan with raw size + ROI)</translation></message>
+    <message><source>%1 · u=%2 px, v=%3 px</source><translation>%1 · u=%2 px, v=%3 px</translation></message>
+    <message><source>Auto Image Calibration</source><translation>Auto Image Calibration</translation></message>
+    <message><source>Manual Fixed</source><translation>Manual Fixed</translation></message>
+    <message><source>Acquisition Geometry Direct mode is active: image-based vCenter/COR search is disabled.</source><translation>Acquisition Geometry Direct mode is active: image-based vCenter/COR search is disabled.</translation></message>
+    <message><source>Invalid Geometry</source><translation>Invalid Geometry</translation></message>
+    <message><source>AcqGeom</source><translation>AcqGeom</translation></message>
     <message><source>Detector Tilt</source><translation>Detector Tilt</translation></message>
     <message><source>Dual-Material Iterative (Unavailable)</source><translation>Dual-Material Iterative (Unavailable)</translation></message>
     <message><source>Enable Beam Hardening Correction (BHC)</source><translation>Enable Beam Hardening Correction (BHC)</translation></message>

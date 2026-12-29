@@ -105,10 +105,14 @@ bool parseHeaderIni(const QString &iniPath, HelicalGeometryParams *p, QString *s
     readDouble(QStringLiteral("Reconstruction/fPlxelSize"), &p->pixelSizeMm, 0.001, 10.0);
     readDouble(QStringLiteral("Reconstruction/fPixelSize"), &p->pixelSizeMm, 0.001, 10.0);
     double iniCy = -1.0;
-    readDouble(QStringLiteral("Reconstruction/fCenterY"), &iniCy, 0.0, 65536.0);
-    readDouble(QStringLiteral("Reconstruction/fVCenter"), &iniCy, 0.0, 65536.0);
-    if (iniCy >= 0.0 && iniCy < static_cast<double>(std::max(1, p->detRows)))
-        p->vCenterPx = p->verticalFlip ? (static_cast<double>(p->detRows - 1) - iniCy) : iniCy;
+    const double maxV = static_cast<double>(std::max(1, p->detRows) - 1);
+    for (const auto &k : {QStringLiteral("Reconstruction/fCenterY"), QStringLiteral("Reconstruction/fVCenter")}) {
+        if (!ini.contains(k)) continue;
+        bool ok = false;
+        const double v = ini.value(k).toString().trimmed().toDouble(&ok);
+        if (ok && std::isfinite(v) && v >= 0.0 && v <= maxV) { iniCy = v; gotAny = true; }
+    }
+    if (iniCy >= 0.0) p->vCenterPx = p->verticalFlip ? (maxV - iniCy) : iniCy;
     if (ini.contains(QStringLiteral("CTScan/nTotalFrames"))) {
         const int n = ini.value(QStringLiteral("CTScan/nTotalFrames")).toInt();
         if (n > 0) { p->totalFrames = n; gotAny = true; }
@@ -140,9 +144,13 @@ bool parseGeometryJson(const QString &jsonPath, HelicalGeometryParams *p, QStrin
     pick({QStringLiteral("voxelSizeMm"), QStringLiteral("voxel_size_mm")}, &p->voxelSizeMm, 0.0001, 10.0);
     pick({QStringLiteral("pitchMmPerTurn"), QStringLiteral("pitch_mm_per_turn")}, &p->pitchMmPerTurn, 0.01, 2000.0);
     pick({QStringLiteral("turns")}, &p->turns, 0.1, 200.0);
-    double jsonVc = -1.0;
-    pick({QStringLiteral("vCenterPx"), QStringLiteral("centerRow"), QStringLiteral("detectorCenterV")}, &jsonVc, 0.0, 65536.0);
-    if (jsonVc >= 0.0) p->vCenterPx = jsonVc;
+    const double maxV = static_cast<double>(std::max(1, p->detRows) - 1);
+    for (const auto &k : {QStringLiteral("vCenterPx"), QStringLiteral("centerRow"), QStringLiteral("detectorCenterV")}) {
+        const QJsonValue val = o.value(k);
+        if (!val.isDouble()) continue;
+        const double v = val.toDouble(-1.0);
+        if (std::isfinite(v) && v >= 0.0 && v <= maxV) { p->vCenterPx = v; gotAny = true; break; }
+    }
     if (o.contains(QStringLiteral("projsPerTurn"))) {
         const int n = o.value(QStringLiteral("projsPerTurn")).toInt();
         if (n >= 16) { p->projsPerTurn = n; gotAny = true; }
