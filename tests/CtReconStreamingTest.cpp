@@ -9756,6 +9756,180 @@ TEST(CtReconStreaming, SessionV1ArchiveIdentitySwapAndBoundaryVZeroRaySliceGate)
                     EXPECT_TRUE(QFileInfo::exists(QDir(outCase1.path()).filePath(QStringLiteral("recon_metadata.json")))) << tag;
                 }
             }
+
+            // 3h) Review 6548232081 Blocker: Isolated staging & exact owned-file resume rollback!
+            //     Verify mid-slab swap to Aborted TX v1 across 4 isolation scenarios:
+            //       (1) Empty output dir + concurrent unrelated-DR.tiff copied mid-run -> DR preserved byte-for-byte, 0 failed slices/meta, 0 leftover stage dirs;
+            //       (2) Pre-existing unrelated-DR.tiff before start -> DR preserved byte-for-byte, 0 failed slices/meta, 0 leftover stage dirs;
+            //       (3) Clean empty output dir without DR -> 0 failed slices/meta, 0 leftover stage dirs;
+            //       (4) Existing valid resumable output (slices 0..1 + recon_metadata.json) + pre-existing & concurrent DR
+            //           -> prior valid slices 0..1 & recon_metadata.json & both DRs preserved byte-for-byte,
+            //              failed new slices 2..5 removed, sibling row completes, AND preserved output later resumes cleanly!
+            auto readBytes = [](const QString &p) -> QByteArray {
+                QFile f(p);
+                return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+            };
+            const QByteArray drMagicBytes("CTSTUDIO-UNRELATED-DR-TIFF-SENTINEL-20261229");
+            const QByteArray drConcurrentBytes("CTSTUDIO-CONCURRENT-DR-TIFF-SENTINEL-20261229");
+
+            for (int isoCase = 0; isoCase < 3; ++isoCase) {
+                const QString caseSlot = workRoot.filePath(QStringLiteral("toctou_iso_%1").arg(isoCase));
+                writePlainTiffCase(caseSlot);
+                QTemporaryDir outIso0, outIso1;
+                ASSERT_TRUE(outIso0.isValid() && outIso1.isValid());
+                const QString drPath = QDir(outIso0.path()).filePath(QStringLiteral("unrelated-DR.tiff"));
+                if (isoCase == 1) {
+                    QFile df(drPath);
+                    ASSERT_TRUE(df.open(QIODevice::WriteOnly));
+                    ASSERT_EQ(df.write(drMagicBytes), drMagicBytes.size());
+                }
+
+                BatchQueueItem it0;
+                it0.inputDir = caseSlot; it0.displayName = QStringLiteral("iso_plain");
+                it0.outputDir = outIso0.path();
+                it0.expectedDatasetKind = ExpectedDatasetKind::ConfirmedNonV1;
+                it0.useCustomGeometry = true; it0.customGeometry = gPlainMan;
+                it0.centerPolicy = ReconCenterPolicy::ManualFixed;
+                it0.autoCor = false; it0.manualCorPx = 40.25;
+                it0.autoRoi = false; it0.manualRoi = manualRoi;
+                BatchQueueItem it1 = qSib;
+                it1.outputDir = outIso1.path();
+
+                BatchQueueOptions isoOpts = qOpts;
+                isoOpts.hardwareOverrides.overrideSlabNz = true;
+                isoOpts.hardwareOverrides.slabNz = 3; // 6 slices -> 2 slabs
+                bool injected = false;
+                auto progCb = [&](const BatchQueueProgress &bp) {
+                    if (!injected && bp.currentIndex == 0 &&
+                        bp.itemState == BatchQueueItemState::Reconstructing && bp.itemProgress.completedSlabs >= 1) {
+                        if (isoCase == 0) {
+                            QFile df(drPath);
+                            ASSERT_TRUE(df.open(QIODevice::WriteOnly));
+                            ASSERT_EQ(df.write(drMagicBytes), drMagicBytes.size());
+                            ASSERT_TRUE(QFileInfo::exists(drPath));
+                        }
+                        injected = true;
+                        injectSwapPayload(caseSlot, /*Aborted TX v1*/ 1);
+                    }
+                };
+                const BatchQueueSummary isoSum = runReconBatchQueue({it0, it1}, isoOpts, nullptr, nullptr, progCb, nullptr);
+                const std::string tag = QStringLiteral("isoCase=%1").arg(isoCase).toStdString();
+                EXPECT_TRUE(injected) << tag;
+                EXPECT_EQ(isoSum.failedItems, 1) << tag;
+                EXPECT_EQ(isoSum.completedItems, 1) << tag;
+                EXPECT_EQ(isoSum.items[0].state, BatchQueueItemState::Failed) << tag;
+                EXPECT_EQ(isoSum.items[0].slicesWritten, 0) << tag;
+                EXPECT_EQ(isoSum.items[0].totalSlices, 0) << tag;
+                EXPECT_TRUE(QDir(outIso0.path()).entryList({QStringLiteral("slice_*.tif*")}, QDir::Files).isEmpty()) << tag;
+                EXPECT_FALSE(QFileInfo::exists(QDir(outIso0.path()).filePath(QStringLiteral("recon_metadata.json")))) << tag;
+                EXPECT_TRUE(QDir(outIso0.path()).entryList({QStringLiteral(".ctstudio_stage_*")}, QDir::Dirs | QDir::Hidden).isEmpty()) << tag;
+                if (isoCase == 0 || isoCase == 1) {
+                    EXPECT_TRUE(QFileInfo::exists(drPath)) << tag;
+                    EXPECT_EQ(readBytes(drPath), drMagicBytes) << tag;
+                } else {
+                    EXPECT_TRUE(QDir(outIso0.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty()) << tag;
+                }
+                EXPECT_EQ(isoSum.items[1].state, BatchQueueItemState::Completed) << tag;
+                EXPECT_EQ(isoSum.items[1].slicesWritten, 12) << tag;
+            }
+
+            // (4) Existing valid resumable output (slices 0..1 + recon_metadata.json) + pre-existing & concurrent DRs
+            {
+                const QString resSlot = workRoot.filePath(QStringLiteral("toctou_resume_slot"));
+                writePlainTiffCase(resSlot);
+                QTemporaryDir outRes0, outRes1;
+                ASSERT_TRUE(outRes0.isValid() && outRes1.isValid());
+
+                BatchQueueItem itRes;
+                itRes.inputDir = resSlot; itRes.displayName = QStringLiteral("res_plain");
+                itRes.outputDir = outRes0.path();
+                itRes.expectedDatasetKind = ExpectedDatasetKind::ConfirmedNonV1;
+                itRes.useCustomGeometry = true; itRes.customGeometry = gPlainMan;
+                itRes.centerPolicy = ReconCenterPolicy::ManualFixed;
+                itRes.autoCor = false; itRes.manualCorPx = 40.25;
+                itRes.autoRoi = false; itRes.manualRoi = manualRoi;
+
+                // Step 4a: Produce genuine resumable partial output [0..1] (slab 1/3) by canceling cleanly after slab 1
+                BatchQueueOptions resOpts = qOpts;
+                resOpts.exportTemplate.skipExistingSlabs = true;
+                resOpts.exportTemplate.writeMetadataJson = true;
+                resOpts.hardwareOverrides.overrideSlabNz = true;
+                resOpts.hardwareOverrides.slabNz = 2; // 6 slices -> 3 slabs of 2 slices each
+                std::atomic<bool> cancelAfterSlab1{false};
+                auto cancelProg = [&](const BatchQueueProgress &bp) {
+                    if (bp.itemState == BatchQueueItemState::Reconstructing && bp.itemProgress.completedSlabs >= 1) {
+                        cancelAfterSlab1.store(true);
+                    }
+                };
+                const BatchQueueSummary partialSum = runReconBatchQueue({itRes}, resOpts, &cancelAfterSlab1, nullptr, cancelProg, nullptr);
+                ASSERT_TRUE(partialSum.canceled);
+                const QString sl0Path = QDir(outRes0.path()).filePath(QStringLiteral("slice_00000.tiff"));
+                const QString sl1Path = QDir(outRes0.path()).filePath(QStringLiteral("slice_00001.tiff"));
+                const QString metaPath = QDir(outRes0.path()).filePath(QStringLiteral("recon_metadata.json"));
+                ASSERT_TRUE(QFileInfo::exists(sl0Path));
+                ASSERT_TRUE(QFileInfo::exists(sl1Path));
+                ASSERT_TRUE(QFileInfo::exists(metaPath));
+                const QByteArray origSl0 = readBytes(sl0Path);
+                const QByteArray origSl1 = readBytes(sl1Path);
+                const QByteArray origMeta = readBytes(metaPath);
+                ASSERT_FALSE(origSl0.isEmpty() || origSl1.isEmpty() || origMeta.isEmpty());
+
+                // Add pre-existing unrelated DR before resume
+                const QString drPrePath = QDir(outRes0.path()).filePath(QStringLiteral("unrelated-DR.tiff"));
+                const QString drConcPath = QDir(outRes0.path()).filePath(QStringLiteral("concurrent-DR.tiff"));
+                {
+                    QFile df(drPrePath);
+                    ASSERT_TRUE(df.open(QIODevice::WriteOnly));
+                    ASSERT_EQ(df.write(drMagicBytes), drMagicBytes.size());
+                }
+
+                // Step 4b: Resume in 2-row queue; after slab 2/3 completes (slices 2..3 written!), add concurrent DR & swap input to Aborted TX v1
+                BatchQueueItem itSibRes = qSib;
+                itSibRes.outputDir = outRes1.path();
+                bool swappedOnSlab2 = false;
+                auto resumeSwapProg = [&](const BatchQueueProgress &bp) {
+                    if (!swappedOnSlab2 && bp.currentIndex == 0 &&
+                        bp.itemState == BatchQueueItemState::Reconstructing && bp.itemProgress.completedSlabs >= 2) {
+                        QFile cf(drConcPath);
+                        ASSERT_TRUE(cf.open(QIODevice::WriteOnly));
+                        ASSERT_EQ(cf.write(drConcurrentBytes), drConcurrentBytes.size());
+                        swappedOnSlab2 = true;
+                        injectSwapPayload(resSlot, /*Aborted TX v1*/ 1);
+                    }
+                };
+                const BatchQueueSummary resFailSum = runReconBatchQueue({itRes, itSibRes}, resOpts, nullptr, nullptr, resumeSwapProg, nullptr);
+                EXPECT_TRUE(swappedOnSlab2);
+                EXPECT_EQ(resFailSum.failedItems, 1);
+                EXPECT_EQ(resFailSum.completedItems, 1);
+                EXPECT_EQ(resFailSum.items[0].state, BatchQueueItemState::Failed);
+                EXPECT_EQ(resFailSum.items[0].slicesWritten, 0);
+                EXPECT_EQ(resFailSum.items[0].totalSlices, 0);
+                // Prior valid resumable slices 0..1, recon_metadata.json, AND both unrelated DRs MUST be byte-for-byte intact!
+                EXPECT_EQ(readBytes(sl0Path), origSl0);
+                EXPECT_EQ(readBytes(sl1Path), origSl1);
+                EXPECT_EQ(readBytes(metaPath), origMeta);
+                EXPECT_EQ(readBytes(drPrePath), drMagicBytes);
+                EXPECT_EQ(readBytes(drConcPath), drConcurrentBytes);
+                // Failed newly written slices 2..5 MUST NOT remain in official output!
+                for (int k = 2; k < 6; ++k) {
+                    EXPECT_FALSE(QFileInfo::exists(
+                        QDir(outRes0.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))))
+                        << "slice " << k;
+                }
+                // Sibling row completed cleanly!
+                EXPECT_EQ(resFailSum.items[1].state, BatchQueueItemState::Completed);
+                EXPECT_EQ(resFailSum.items[1].slicesWritten, 12);
+
+                // Step 4c: Restore original plain TIFF input and verify preserved partial output [0..1] STILL resumes cleanly!
+                writePlainTiffCase(resSlot);
+                const BatchQueueSummary resOkSum = runReconBatchQueue({itRes}, resOpts);
+                EXPECT_EQ(resOkSum.completedItems, 1) << resOkSum.items[0].errorText.toStdString();
+                EXPECT_EQ(resOkSum.items[0].slicesSkipped, 2);
+                EXPECT_EQ(resOkSum.items[0].slicesWritten, 4);
+                EXPECT_EQ(resOkSum.items[0].totalSlices, 6);
+                EXPECT_EQ(readBytes(drPrePath), drMagicBytes);
+                EXPECT_EQ(readBytes(drConcPath), drConcurrentBytes);
+            }
         }
     }
 }

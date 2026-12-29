@@ -1,5 +1,6 @@
 #include "processing/recon/ReconSessionExportBridge.h"
 
+#include "processing/helical/OfflineSlabLedger.h"
 #include "processing/recon/HelicalIncrementalSession.h"
 #include "processing/recon/LeapIncrementalSession.h"
 #include "processing/recon/ReconDatasetIO.h"
@@ -9,11 +10,21 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
+#include <QUuid>
 
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <unordered_set>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace ct::recon {
 
@@ -57,20 +68,90 @@ QString detectSessionV1RootDir(const QString &inputDir, const QString &scanDir) 
     return probeDirWithSharedResolver(scanDir);
 }
 
-bool dirHasExistingReconArtifacts(const QString &outputDir) {
+QString sliceTiffPath(const QString &dir, const QString &prefix, int index) {
+    return QDir(dir).filePath(QStringLiteral("%1%2.tiff").arg(prefix).arg(index, 5, 10, QLatin1Char('0')));
+}
+
+bool moveReplaceFile(const QString &srcPath, const QString &dstPath, QString *outError) {
+#ifdef Q_OS_WIN
+    const std::wstring wSrc = QDir::toNativeSeparators(srcPath).toStdWString();
+    const std::wstring wDst = QDir::toNativeSeparators(dstPath).toStdWString();
+    if (::MoveFileExW(wSrc.c_str(), wDst.c_str(), MOVEFILE_REPLACE_EXISTING) != 0) {
+        return true;
+    }
+    if (outError) {
+        *outError = QStringLiteral("MoveFileExW failed (%1 -> %2, err=%3)")
+                        .arg(srcPath, dstPath)
+                        .arg(static_cast<unsigned long>(::GetLastError()));
+    }
+    return false;
+#else
+    if (QFileInfo::exists(dstPath) && !QFile::remove(dstPath)) {
+        if (outError) *outError = QStringLiteral("Failed to replace existing file: %1").arg(dstPath);
+        return false;
+    }
+    if (!QFile::rename(srcPath, dstPath)) {
+        if (outError) *outError = QStringLiteral("Failed to rename %1 -> %2").arg(srcPath, dstPath);
+        return false;
+    }
+    return true;
+#endif
+}
+
+bool writeBytesAtomic(const QString &dstPath, const QByteArray &bytes, QString *outError) {
+    const QString tmpPath =
+        QStringLiteral("%1.tmp.%2").arg(dstPath, QUuid::createUuid().toString(QUuid::Id128).left(12));
+    QFile f(tmpPath);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        if (outError) *outError = QStringLiteral("Failed to open temp file for atomic write: %1").arg(tmpPath);
+        return false;
+    }
+    if (f.write(bytes) != bytes.size() || !f.flush()) {
+        f.close();
+        QFile::remove(tmpPath);
+        if (outError) *outError = QStringLiteral("Failed to write temp file: %1").arg(tmpPath);
+        return false;
+    }
+    f.close();
+    if (!moveReplaceFile(tmpPath, dstPath, outError)) {
+        QFile::remove(tmpPath);
+        return false;
+    }
+    return true;
+}
+
+bool publishStagedMetadataJson(const QString &stageMetaPath,
+                               const QString &officialOutDir,
+                               const QString &officialMetaPath,
+                               QString *outError) {
+    QFile f(stageMetaPath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (outError) *outError = QStringLiteral("Failed to read staged metadata: %1").arg(stageMetaPath);
+        return false;
+    }
+    const QByteArray raw = f.readAll();
+    f.close();
+    QJsonParseError pe{};
+    const QJsonDocument doc = QJsonDocument::fromJson(raw, &pe);
+    if (pe.error == QJsonParseError::NoError && doc.isObject()) {
+        QJsonObject obj = doc.object();
+        if (obj.contains(QStringLiteral("outputDir"))) {
+            // Rewrite Helical schema v4 outputDir from stage dir to official output dir.
+            obj.insert(QStringLiteral("outputDir"), officialOutDir);
+            if (!helical::writeMetadataJsonAtomic(officialMetaPath, obj, outError)) return false;
+            QFile::remove(stageMetaPath);
+            return true;
+        }
+    }
+    return moveReplaceFile(stageMetaPath, officialMetaPath, outError);
+}
+
+bool hasPriorOwnedArtifacts(const QString &outputDir, const QString &filePrefix) {
     const QDir d(outputDir);
     if (!d.exists()) return false;
     if (QFileInfo::exists(d.filePath(QStringLiteral("recon_metadata.json")))) return true;
-    return !d.entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty();
-}
-
-void cleanupFreshReconArtifacts(const QString &outputDir) {
-    const QDir d(outputDir);
-    if (!d.exists()) return;
-    QFile::remove(d.filePath(QStringLiteral("recon_metadata.json")));
-    for (const QString &f : d.entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files)) {
-        QFile::remove(d.filePath(f));
-    }
+    const QString pat = QStringLiteral("%1*.tif*").arg(filePrefix);
+    return !d.entryList({pat}, QDir::Files).isEmpty();
 }
 
 } // namespace
@@ -352,7 +433,8 @@ ReconBatchResult reconstructNonV1VolumeWithIdentityGuard(
     const ProgressCallback &progressCb,
     bool *outIdentityMismatch) {
     ReconBatchResult res;
-    res.outputDir = exportOpts.outputDir;
+    const QString officialOutDir = exportOpts.outputDir;
+    res.outputDir = officialOutDir;
     if (outIdentityMismatch) *outIdentityMismatch = false;
 
     const SessionV1ExpectedIdentity effId =
@@ -367,7 +449,18 @@ ReconBatchResult reconstructNonV1VolumeWithIdentityGuard(
         return res;
     }
 
-    const bool hadPriorArtifacts = dirHasExistingReconArtifacts(exportOpts.outputDir);
+    const double effVoxelH = (geom.modality == ReconModality::Laminography) ? geom.voxelWidthMm : geom.voxelHeightMm;
+    const int expectedNz = std::max(0, roi.nz(effVoxelH));
+    const QString officialMetaPath = QDir(officialOutDir).filePath(QStringLiteral("recon_metadata.json"));
+
+    // Use an isolated job-exclusive staging directory for fresh / overwrite runs so unrelated files
+    // in officialOutDir (pre-existing or concurrently added) are NEVER touched and failed runs NEVER
+    // expose partial slices or recon_metadata.json. For genuine resume runs (skipExistingSlabs=true
+    // with existing prior owned output), run in place with exact owned-file tracking + atomic metadata
+    // snapshot so valid prior resumable slices & unrelated files are preserved on rollback.
+    const bool useIsolatedStaging =
+        !exportOpts.skipExistingSlabs || !hasPriorOwnedArtifacts(officialOutDir, exportOpts.filePrefix);
+
     bool midRunTypeSwap = false;
     QString midRunErr;
     auto guardedProgress = [&](const ReconProgress &p) {
@@ -377,21 +470,164 @@ ReconBatchResult reconstructNonV1VolumeWithIdentityGuard(
         if (progressCb) progressCb(p);
     };
 
+    if (useIsolatedStaging) {
+        if (!QDir().mkpath(officialOutDir)) {
+            res.ok = false;
+            res.errorText = QStringLiteral("Failed to create output directory: %1").arg(officialOutDir);
+            return res;
+        }
+        const QString stageDir = QDir(officialOutDir).filePath(
+            QStringLiteral(".ctstudio_stage_%1").arg(QUuid::createUuid().toString(QUuid::Id128).left(16)));
+        if (!QDir().mkpath(stageDir)) {
+            res.ok = false;
+            res.errorText = QStringLiteral("Failed to create staging directory: %1").arg(stageDir);
+            return res;
+        }
+        ReconExportOptions stageOpts = exportOpts;
+        stageOpts.outputDir = stageDir;
+        stageOpts.skipExistingSlabs = false;
+
+        res = backend.reconstructVolumeBatch(info, geom, roi, darkField, airField, stageOpts,
+                                             profile, overrides, cancelFlag, guardedProgress);
+        res.outputDir = officialOutDir;
+
+        QString postErr;
+        const bool typeSwap = midRunTypeSwap || !verifyDatasetIdentityOnDisk(inputDir, info.directory, effId, &postErr);
+        const bool canPublish = !typeSwap && (res.ok || (res.canceled && exportOpts.skipExistingSlabs));
+        if (!canPublish) {
+            QString cleanupErr;
+            if (!QDir(stageDir).removeRecursively() && QDir(stageDir).exists()) {
+                cleanupErr = QStringLiteral(" | Staging cleanup incomplete; residual directory: %1").arg(stageDir);
+            }
+            if (typeSwap) {
+                res.ok = false;
+                res.canceled = false;
+                res.errorText = (midRunTypeSwap ? midRunErr : postErr) + cleanupErr;
+                if (outIdentityMismatch) *outIdentityMismatch = true;
+            } else if (!cleanupErr.isEmpty()) {
+                res.errorText += cleanupErr;
+            }
+            res.slicesWritten = 0;
+            res.slicesSkipped = 0;
+            res.totalSlices = 0;
+            res.metadataJsonPath.clear();
+            return res;
+        }
+
+        // Publish ONLY exact owned slice files and recon_metadata.json from stageDir to officialOutDir.
+        const int publishNz = std::max(expectedNz, res.totalSlices);
+        QStringList publishedFiles;
+        QString pubErr;
+        for (int k = 0; k < publishNz; ++k) {
+            const QString srcSlice = sliceTiffPath(stageDir, exportOpts.filePrefix, k);
+            if (!QFileInfo::exists(srcSlice)) continue;
+            const QString dstSlice = sliceTiffPath(officialOutDir, exportOpts.filePrefix, k);
+            if (!moveReplaceFile(srcSlice, dstSlice, &pubErr)) {
+                QStringList rollbackFails;
+                for (const QString &pf : publishedFiles) {
+                    if (!QFile::remove(pf) && QFileInfo::exists(pf)) rollbackFails.push_back(pf);
+                }
+                if (!QDir(stageDir).removeRecursively() && QDir(stageDir).exists()) rollbackFails.push_back(stageDir);
+                res.ok = false;
+                res.slicesWritten = static_cast<int>(rollbackFails.size());
+                res.slicesSkipped = 0;
+                res.totalSlices = 0;
+                res.metadataJsonPath.clear();
+                res.errorText = QStringLiteral("Failed to publish staged slice: %1").arg(pubErr);
+                if (!rollbackFails.isEmpty()) {
+                    res.errorText += QStringLiteral(" | Residual files: %1").arg(rollbackFails.join(QStringLiteral(", ")));
+                }
+                return res;
+            }
+            publishedFiles.push_back(dstSlice);
+        }
+        const QString stageMetaPath = QDir(stageDir).filePath(QStringLiteral("recon_metadata.json"));
+        if (QFileInfo::exists(stageMetaPath)) {
+            if (!publishStagedMetadataJson(stageMetaPath, officialOutDir, officialMetaPath, &pubErr)) {
+                QStringList rollbackFails;
+                for (const QString &pf : publishedFiles) {
+                    if (!QFile::remove(pf) && QFileInfo::exists(pf)) rollbackFails.push_back(pf);
+                }
+                if (!QDir(stageDir).removeRecursively() && QDir(stageDir).exists()) rollbackFails.push_back(stageDir);
+                res.ok = false;
+                res.slicesWritten = static_cast<int>(rollbackFails.size());
+                res.slicesSkipped = 0;
+                res.totalSlices = 0;
+                res.metadataJsonPath.clear();
+                res.errorText = QStringLiteral("Failed to publish staged metadata: %1").arg(pubErr);
+                if (!rollbackFails.isEmpty()) {
+                    res.errorText += QStringLiteral(" | Residual files: %1").arg(rollbackFails.join(QStringLiteral(", ")));
+                }
+                return res;
+            }
+            res.metadataJsonPath = officialMetaPath;
+        } else {
+            res.metadataJsonPath.clear();
+        }
+        QDir(stageDir).removeRecursively();
+        return res;
+    }
+
+    // Resume path (skipExistingSlabs=true with existing prior owned output in officialOutDir):
+    // Snapshot exact pre-existing owned slices + recon_metadata.json bytes before running so any
+    // mid-run type swap removes ONLY newly created slices and restores prior resumable metadata intact.
+    const bool hadOrigMeta = QFileInfo::exists(officialMetaPath);
+    QByteArray origMetaBytes;
+    bool origMetaReadOk = false;
+    if (hadOrigMeta) {
+        QFile mf(officialMetaPath);
+        if (mf.open(QIODevice::ReadOnly)) {
+            origMetaBytes = mf.readAll();
+            origMetaReadOk = true;
+        }
+    }
+    std::unordered_set<int> preExistingSliceIndices;
+    preExistingSliceIndices.reserve(static_cast<std::size_t>(expectedNz));
+    for (int k = 0; k < expectedNz; ++k) {
+        if (QFileInfo::exists(sliceTiffPath(officialOutDir, exportOpts.filePrefix, k))) {
+            preExistingSliceIndices.insert(k);
+        }
+    }
+
     res = backend.reconstructVolumeBatch(info, geom, roi, darkField, airField, exportOpts,
                                          profile, overrides, cancelFlag, guardedProgress);
 
     QString postErr;
     if (midRunTypeSwap || !verifyDatasetIdentityOnDisk(inputDir, info.directory, effId, &postErr)) {
-        if (!hadPriorArtifacts) {
-            cleanupFreshReconArtifacts(exportOpts.outputDir);
+        const int checkNz = std::max(expectedNz, res.totalSlices);
+        QStringList cleanupErrors;
+        int residualNewSlices = 0;
+        for (int k = 0; k < checkNz; ++k) {
+            if (preExistingSliceIndices.count(k) > 0) continue;
+            const QString p = sliceTiffPath(officialOutDir, exportOpts.filePrefix, k);
+            if (!QFileInfo::exists(p)) continue;
+            if (!QFile::remove(p) && QFileInfo::exists(p)) {
+                ++residualNewSlices;
+                cleanupErrors.push_back(p);
+            }
+        }
+        if (hadOrigMeta) {
+            QString restoreErr;
+            if (!origMetaReadOk || !writeBytesAtomic(officialMetaPath, origMetaBytes, &restoreErr)) {
+                cleanupErrors.push_back(
+                    restoreErr.isEmpty() ? QStringLiteral("failed to restore %1").arg(officialMetaPath) : restoreErr);
+            }
+        } else if (QFileInfo::exists(officialMetaPath)) {
+            if (!QFile::remove(officialMetaPath) && QFileInfo::exists(officialMetaPath)) {
+                cleanupErrors.push_back(officialMetaPath);
+            }
         }
         res.ok = false;
         res.canceled = false;
-        res.slicesWritten = 0;
+        res.slicesWritten = residualNewSlices;
         res.slicesSkipped = 0;
         res.totalSlices = 0;
         res.metadataJsonPath.clear();
         res.errorText = midRunTypeSwap ? midRunErr : postErr;
+        if (!cleanupErrors.isEmpty()) {
+            res.errorText += QStringLiteral(" | Rollback incomplete; residual files: %1")
+                                 .arg(cleanupErrors.join(QStringLiteral(", ")));
+        }
         if (outIdentityMismatch) *outIdentityMismatch = true;
     }
     return res;
