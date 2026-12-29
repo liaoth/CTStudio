@@ -5,6 +5,7 @@
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconProjectionSource.h"
 #include "processing/recon/ReconSessionCheckpoint.h"
+#include "processing/recon/ReconNonV1PublishInternal.h"
 #include "processing/recon/ReconSessionExportBridge.h"
 #include "processing/recon/ReconSessionTypes.h"
 #include "processing/helical/HelicalDatasetIO.h"
@@ -10620,6 +10621,272 @@ TEST(CtReconStreaming, NonV1OverwriteShrinkZEvictsOwnedTailsReversiblyAndRejects
                       cur4[static_cast<std::size_t>(k)]);
         }
         EXPECT_EQ(PlainPublishTestFixture::readFileBytes(metaPath), curMeta);
+    }
+}
+
+TEST(CtReconStreaming, NonV1ShrinkZMidRunTailSwapAndNewTailPreservedAndBackupVerified) {
+    // Review 6550513859 Blocker #1:
+    //   (1) Shrink-Z overwrite (6 -> 4): during slab 1 callback, replace official slice_00005.tiff with
+    //       external 80x48 DR -> publish MUST fail before commit, DR preserved byte-for-byte, 0..4 + meta intact,
+    //       sibling completes 6/6.
+    //   (2) Shrink-Z overwrite (6 -> 4): during slab 1 callback, drop brand-new slice_00006.tiff (80x48 DR) ->
+    //       publish MUST fail, slice_00006.tiff + 0..5 + meta intact, sibling completes 6/6.
+    //   (3) Direct Phase-1 TOCTOU post-evacuation backup check: swap slice_00005.tiff right between Phase 0 and
+    //       Phase 1 -> backup verification detects mismatch inside _prev_backup/, rolls back all backed-up files,
+    //       restores external DR byte-for-byte; and if restore is blocked by a conflicting file at dst, _prev_backup/
+    //       is NEVER recursively deleted!
+    PlainPublishTestFixture fx;
+    ASSERT_TRUE(fx.init());
+    const ReconRoiBox roi4{-20.0, 20.0, -20.0, 20.0, -2.0, 2.0}; // 40x40x4 at 1 mm
+    const auto optsOv = PlainPublishTestFixture::makeOpts(/*skipExisting=*/false, /*writeMeta=*/true, 2);
+
+    for (int mode = 0; mode < 2; ++mode) {
+        QTemporaryDir out0, out1;
+        ASSERT_TRUE(out0.isValid() && out1.isValid());
+        ASSERT_EQ(runReconBatchQueue({fx.makeItem(fx.scanDirA, out0.path(), fx.roi6)}, optsOv).completedItems, 1);
+
+        std::vector<QByteArray> orig6(6);
+        for (int k = 0; k < 6; ++k) {
+            orig6[static_cast<std::size_t>(k)] = PlainPublishTestFixture::readFileBytes(
+                QDir(out0.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0'))));
+            ASSERT_FALSE(orig6[static_cast<std::size_t>(k)].isEmpty());
+        }
+        const QString metaPath = QDir(out0.path()).filePath(QStringLiteral("recon_metadata.json"));
+        const QByteArray origMeta = PlainPublishTestFixture::readFileBytes(metaPath);
+
+        bool injected = false;
+        const QString targetTail = QDir(out0.path()).filePath(
+            mode == 0 ? QStringLiteral("slice_00005.tiff") : QStringLiteral("slice_00006.tiff"));
+        auto progCb = [&](const BatchQueueProgress &bp) {
+            if (!injected && bp.currentIndex == 0 &&
+                bp.itemState == BatchQueueItemState::Reconstructing && bp.itemProgress.completedSlabs >= 1) {
+                if (mode == 0) {
+                    ASSERT_TRUE(QFile::remove(targetTail));
+                }
+                writeBytesChecked(targetTail, fx.externalDr80x48Bytes);
+                injected = true;
+            }
+        };
+        const BatchQueueSummary sum = runReconBatchQueue(
+            {fx.makeItem(fx.scanDirA, out0.path(), roi4), fx.makeItem(fx.scanDirSib, out1.path(), fx.roi6)},
+            optsOv, nullptr, nullptr, progCb, nullptr);
+        EXPECT_TRUE(injected) << "mode=" << mode;
+        EXPECT_EQ(sum.failedItems, 1) << "mode=" << mode;
+        EXPECT_EQ(sum.completedItems, 1) << "mode=" << mode;
+        EXPECT_EQ(PlainPublishTestFixture::readFileBytes(targetTail), fx.externalDr80x48Bytes) << "mode=" << mode;
+        const int intactEnd = (mode == 0) ? 5 : 6;
+        for (int k = 0; k < intactEnd; ++k) {
+            EXPECT_EQ(PlainPublishTestFixture::readFileBytes(
+                          QDir(out0.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))),
+                      orig6[static_cast<std::size_t>(k)])
+                << "mode=" << mode << " k=" << k;
+        }
+        EXPECT_EQ(PlainPublishTestFixture::readFileBytes(metaPath), origMeta) << "mode=" << mode;
+        EXPECT_TRUE(QDir(out0.path()).entryList({QStringLiteral(".ctstudio_stage_*")}, QDir::Dirs | QDir::Hidden).isEmpty());
+        EXPECT_EQ(sum.items[1].state, BatchQueueItemState::Completed) << "mode=" << mode;
+        EXPECT_EQ(sum.items[1].slicesWritten, 6) << "mode=" << mode;
+    }
+
+    // (3) Direct Phase-1 TOCTOU post-evacuation verification rollback test:
+    {
+        QTemporaryDir dir;
+        ASSERT_TRUE(dir.isValid());
+        const QString stageDir = QDir(dir.path()).filePath(QStringLiteral(".ctstudio_stage_toctou"));
+        ASSERT_TRUE(QDir().mkpath(stageDir));
+
+        const QByteArray old0("OLD-SLICE-0-BYTES");
+        const QByteArray new0("NEW-SLICE-0-BYTES");
+        const QByteArray oldTail("OLD-OWNED-TAIL-5-BYTES");
+        const QString dst0 = QDir(dir.path()).filePath(QStringLiteral("slice_00000.tiff"));
+        const QString src0 = QDir(stageDir).filePath(QStringLiteral("slice_00000.tiff"));
+        const QString dst5 = QDir(dir.path()).filePath(QStringLiteral("slice_00005.tiff"));
+        writeBytesChecked(dst0, old0);
+        writeBytesChecked(src0, new0);
+        writeBytesChecked(dst5, oldTail);
+
+        helical::CommittedSliceRecord oldTailRec;
+        ASSERT_TRUE(helical::computeSliceFileRecord(dst5, &oldTailRec));
+
+        std::vector<detail::CommitEntry> commits{
+            {src0, dst0, QStringLiteral("slice_00000.tiff"), /*allowReplace=*/true, false, false, {}}};
+        std::vector<detail::EvictEntry> evictions{
+            {dst5, QStringLiteral("slice_00005.tiff"), /*verifyBackupRecord=*/true, false, oldTailRec}};
+
+        QString pubMeta, pubErr;
+        int residual = 0;
+        const bool ok = detail::publishStagedResultSetTransactionally(
+            stageDir, dir.path(), commits, evictions, /*publishMetadata=*/false,
+            &pubMeta, &pubErr, &residual, [&]() {
+                // Inject race AFTER Phase 0 passed, right BEFORE Phase 1 evacuates dst5 -> _prev_backup!
+                ASSERT_TRUE(QFile::remove(dst5));
+                writeBytesChecked(dst5, fx.externalDr80x48Bytes);
+            });
+        EXPECT_FALSE(ok);
+        EXPECT_EQ(residual, 0);
+        EXPECT_EQ(PlainPublishTestFixture::readFileBytes(dst0), old0);
+        EXPECT_EQ(PlainPublishTestFixture::readFileBytes(dst5), fx.externalDr80x48Bytes);
+        EXPECT_FALSE(QDir(stageDir).exists());
+    }
+}
+
+TEST(CtReconStreaming, NonV1ResumeDistinguishesPreStartDamageFromMidRunExternalSwap) {
+    // Review 6550513859 Blocker #2:
+    //   (0) Main bug: slice 0 intact at resume start -> swapped mid-run (slab 2 callback) to 80x48 DR ->
+    //       MUST fail publish, preserve DR at slice_00000.tiff byte-for-byte, keep slice_00001 + meta intact,
+    //       leak 0 of slices 2..5, sibling completes 6/6.
+    //   (1) Control A: slice 0 deleted BEFORE resume start -> resume repairs 0 and completes 6/6.
+    //   (2) Control B: slice 0 corrupted BEFORE resume start -> resume repairs 0 and completes 6/6.
+    //   (3) Pre-start corrupt slice 0 swapped AGAIN mid-run to external 80x48 DR -> fails & preserves external DR!
+    //   (4) Pre-start missing slice 0 filled mid-run with external 80x48 DR -> fails & preserves external DR!
+    PlainPublishTestFixture fx;
+    ASSERT_TRUE(fx.init());
+    const auto optsRes = PlainPublishTestFixture::makeOpts(/*skipExisting=*/true, /*writeMeta=*/true, 2);
+
+    for (int tc = 0; tc < 5; ++tc) {
+        QTemporaryDir out0, out1;
+        ASSERT_TRUE(out0.isValid() && out1.isValid());
+        const auto item0 = fx.makeItem(fx.scanDirA, out0.path(), fx.roi6);
+        const auto item1 = fx.makeItem(fx.scanDirSib, out1.path(), fx.roi6);
+
+        // Produce valid partial resumable output [0..1]
+        std::atomic<bool> cancelS1{false};
+        auto cancelCb = [&](const BatchQueueProgress &bp) {
+            if (bp.itemState == BatchQueueItemState::Reconstructing && bp.itemProgress.completedSlabs >= 1) {
+                cancelS1.store(true);
+            }
+        };
+        ASSERT_TRUE(runReconBatchQueue({item0}, optsRes, &cancelS1, nullptr, cancelCb, nullptr).canceled);
+
+        const QString s0Path = QDir(out0.path()).filePath(QStringLiteral("slice_00000.tiff"));
+        const QString s1Path = QDir(out0.path()).filePath(QStringLiteral("slice_00001.tiff"));
+        const QString metaPath = QDir(out0.path()).filePath(QStringLiteral("recon_metadata.json"));
+        const QByteArray orig0 = PlainPublishTestFixture::readFileBytes(s0Path);
+        const QByteArray orig1 = PlainPublishTestFixture::readFileBytes(s1Path);
+        const QByteArray origMeta = PlainPublishTestFixture::readFileBytes(metaPath);
+        ASSERT_FALSE(orig0.isEmpty() || orig1.isEmpty() || origMeta.isEmpty());
+
+        if (tc == 1 || tc == 4) {
+            ASSERT_TRUE(QFile::remove(s0Path));
+        } else if (tc == 2 || tc == 3) {
+            QByteArray corrupt = orig0;
+            corrupt[corrupt.size() - 1] = static_cast<char>(corrupt[corrupt.size() - 1] ^ 0x5A);
+            corrupt.chop(16);
+            writeBytesChecked(s0Path, corrupt);
+        }
+
+        const bool expectMidSwap = (tc == 0 || tc == 3 || tc == 4);
+        bool swappedMid = !expectMidSwap;
+        auto progCb = [&](const BatchQueueProgress &bp) {
+            if (expectMidSwap && !swappedMid && bp.currentIndex == 0 &&
+                bp.itemState == BatchQueueItemState::Reconstructing && bp.itemProgress.completedSlabs >= 2) {
+                if (QFileInfo::exists(s0Path)) {
+                    ASSERT_TRUE(QFile::remove(s0Path));
+                }
+                writeBytesChecked(s0Path, fx.externalDr80x48Bytes);
+                swappedMid = true;
+            }
+        };
+
+        const BatchQueueSummary sum = runReconBatchQueue({item0, item1}, optsRes, nullptr, nullptr, progCb, nullptr);
+        EXPECT_TRUE(swappedMid) << "tc=" << tc;
+        EXPECT_EQ(sum.items[1].state, BatchQueueItemState::Completed) << "tc=" << tc;
+        EXPECT_EQ(sum.items[1].slicesWritten, 6) << "tc=" << tc;
+        EXPECT_TRUE(QDir(out0.path()).entryList({QStringLiteral(".ctstudio_stage_*")}, QDir::Dirs | QDir::Hidden).isEmpty())
+            << "tc=" << tc;
+
+        if (expectMidSwap) {
+            EXPECT_EQ(sum.failedItems, 1) << "tc=" << tc;
+            EXPECT_EQ(sum.completedItems, 1) << "tc=" << tc;
+            EXPECT_EQ(PlainPublishTestFixture::readFileBytes(s0Path), fx.externalDr80x48Bytes) << "tc=" << tc;
+            EXPECT_EQ(PlainPublishTestFixture::readFileBytes(s1Path), orig1) << "tc=" << tc;
+            EXPECT_EQ(PlainPublishTestFixture::readFileBytes(metaPath), origMeta) << "tc=" << tc;
+            for (int k = 2; k <= 5; ++k) {
+                EXPECT_FALSE(QFileInfo::exists(QDir(out0.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))))
+                    << "tc=" << tc << " k=" << k;
+            }
+        } else {
+            EXPECT_EQ(sum.completedItems, 2) << "tc=" << tc << " err=" << sum.items[0].errorText.toStdString();
+            EXPECT_EQ(PlainPublishTestFixture::readFileBytes(s0Path), orig0) << "tc=" << tc;
+            for (int k = 0; k < 6; ++k) {
+                const QString p = QDir(out0.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')));
+                EXPECT_TRUE(helical::validateExistingSliceTiff(p, 40, 40, OutputBitDepth::UInt16)) << "tc=" << tc << " k=" << k;
+            }
+        }
+    }
+}
+
+TEST(CtReconStreaming, NonV1SameSpecPixelTamperBlockedRegardlessOfMetadataOption) {
+    // Review 6550513859 High #3:
+    //   Tampering 32 bytes (16 pixels) in the pixel payload of staged slice_00001.tiff (keeping valid
+    //   40x40 U16 same-byte-size TIFF!) MUST be caught and blocked BEFORE touching prior volume under BOTH:
+    //     - writeMetadataJson=false, skipExistingSlabs=false; AND
+    //     - writeMetadataJson=true,  skipExistingSlabs=false.
+    //   And clean runs confirm writeMetadataJson=false does NOT leave recon_metadata.json in officialOutDir
+    //   (and evicts prior stale recon_metadata.json), whereas writeMetadataJson=true retains it.
+    PlainPublishTestFixture fx;
+    ASSERT_TRUE(fx.init());
+    const auto optsSeed = PlainPublishTestFixture::makeOpts(/*skipExisting=*/false, /*writeMeta=*/true, 2);
+
+    for (const bool writeMeta : {false, true}) {
+        QTemporaryDir out0, out1;
+        ASSERT_TRUE(out0.isValid() && out1.isValid());
+        ASSERT_EQ(runReconBatchQueue({fx.makeItem(fx.scanDirA, out0.path(), fx.roi6)}, optsSeed).completedItems, 1);
+
+        std::vector<QByteArray> prior6(6);
+        for (int k = 0; k < 6; ++k) {
+            prior6[static_cast<std::size_t>(k)] = PlainPublishTestFixture::readFileBytes(
+                QDir(out0.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0'))));
+            ASSERT_FALSE(prior6[static_cast<std::size_t>(k)].isEmpty());
+        }
+        const QString metaPath = QDir(out0.path()).filePath(QStringLiteral("recon_metadata.json"));
+        const QByteArray priorMeta = PlainPublishTestFixture::readFileBytes(metaPath);
+
+        const auto optsRun = PlainPublishTestFixture::makeOpts(/*skipExisting=*/false, writeMeta, 2);
+        bool tampered = false;
+        auto progCb = [&](const BatchQueueProgress &bp) {
+            if (!tampered && bp.currentIndex == 0 &&
+                bp.itemState == BatchQueueItemState::Reconstructing && bp.itemProgress.completedSlabs >= 2) {
+                const QString stDir = PlainPublishTestFixture::findSingleStageDir(out0.path());
+                ASSERT_FALSE(stDir.isEmpty());
+                const QString stSl1 = QDir(stDir).filePath(QStringLiteral("slice_00001.tiff"));
+                QByteArray bytes = PlainPublishTestFixture::readFileBytes(stSl1);
+                ASSERT_GT(bytes.size(), 64);
+                // Flip 32 bytes (16 uint16 pixels) in the pixel payload while keeping exact TIFF size & spec!
+                // Baseline saveSliceTiffUInt16 stores pixels before trailing IFD or inside strip; modify middle pixel bytes.
+                const int offset = std::min(256, static_cast<int>(bytes.size()) - 64);
+                for (int i = 0; i < 32; ++i) {
+                    bytes[offset + i] = static_cast<char>(bytes[offset + i] ^ 0xFF);
+                }
+                writeBytesChecked(stSl1, bytes);
+                ASSERT_TRUE(helical::validateExistingSliceTiff(stSl1, 40, 40, OutputBitDepth::UInt16));
+                tampered = true;
+            }
+        };
+
+        const BatchQueueSummary sum = runReconBatchQueue(
+            {fx.makeItem(fx.scanDirA, out0.path(), fx.roi6), fx.makeItem(fx.scanDirSib, out1.path(), fx.roi6)},
+            optsRun, nullptr, nullptr, progCb, nullptr);
+        EXPECT_TRUE(tampered) << "writeMeta=" << writeMeta;
+        EXPECT_EQ(sum.failedItems, 1) << "writeMeta=" << writeMeta;
+        EXPECT_EQ(sum.completedItems, 1) << "writeMeta=" << writeMeta;
+        EXPECT_EQ(sum.items[0].slicesWritten, 0) << "writeMeta=" << writeMeta;
+        for (int k = 0; k < 6; ++k) {
+            EXPECT_EQ(PlainPublishTestFixture::readFileBytes(
+                          QDir(out0.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))),
+                      prior6[static_cast<std::size_t>(k)])
+                << "writeMeta=" << writeMeta << " k=" << k;
+        }
+        EXPECT_EQ(PlainPublishTestFixture::readFileBytes(metaPath), priorMeta) << "writeMeta=" << writeMeta;
+        EXPECT_TRUE(QDir(out0.path()).entryList({QStringLiteral(".ctstudio_stage_*")}, QDir::Dirs | QDir::Hidden).isEmpty());
+        EXPECT_EQ(sum.items[1].state, BatchQueueItemState::Completed) << "writeMeta=" << writeMeta;
+        EXPECT_EQ(sum.items[1].slicesWritten, 6) << "writeMeta=" << writeMeta;
+
+        // Clean run without tamper: writeMeta=false MUST succeed 6/6 AND omit recon_metadata.json (evicting prior);
+        // writeMeta=true MUST succeed 6/6 AND retain recon_metadata.json.
+        const BatchQueueSummary cleanSum = runReconBatchQueue({fx.makeItem(fx.scanDirA, out0.path(), fx.roi6)}, optsRun);
+        EXPECT_EQ(cleanSum.completedItems, 1) << "writeMeta=" << writeMeta << " err=" << cleanSum.items[0].errorText.toStdString();
+        EXPECT_EQ(cleanSum.items[0].slicesWritten, 6) << "writeMeta=" << writeMeta;
+        EXPECT_EQ(QFileInfo::exists(metaPath), writeMeta) << "writeMeta=" << writeMeta;
     }
 }
 
