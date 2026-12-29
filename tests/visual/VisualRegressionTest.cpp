@@ -2738,6 +2738,19 @@ TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
             studioDlg->setVoxelSizeInUi(1.0);
             studioDlg->setUCorInUi(40.25);
             studioDlg->setVCenterInUi(20.25);
+            // Review 6544897851 Low #3: centerSourceLabel_ MUST update live when manual u or v changes!
+            EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("40.25")))
+                << studioDlg->centerSourceTextInUi().toStdString();
+            EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("20.25")))
+                << studioDlg->centerSourceTextInUi().toStdString();
+            studioDlg->setUCorInUi(41.50);
+            studioDlg->setVCenterInUi(19.75);
+            EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("41.50")))
+                << studioDlg->centerSourceTextInUi().toStdString();
+            EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("19.75")))
+                << studioDlg->centerSourceTextInUi().toStdString();
+            studioDlg->setUCorInUi(40.25);
+            studioDlg->setVCenterInUi(20.25);
             const QString manVOutDir = txTmp.filePath(QStringLiteral("v1_ui_man_v20_out"));
             QDir().mkpath(manVOutDir);
             studioDlg->startStudioExportToDir(manVOutDir);
@@ -2751,6 +2764,195 @@ TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
                 EXPECT_NEAR(meta.value(QStringLiteral("effectiveVCenterPx")).toDouble(), 20.25, 1e-6);
                 EXPECT_EQ(meta.value(QStringLiteral("sliceWidth")).toInt(), 40);
                 EXPECT_EQ(meta.value(QStringLiteral("exportedSlices")).toInt(), 6);
+            }
+
+            // Review 6544897851 High #1 & Medium #2:
+            //   (a) Batch row switching A -> B -> A -> Save without editing MUST preserve A's custom
+            //       ManualFixed (u=40.25, v=20.25, voxel=1.0, 40x40x6) AND Direct (voxel=1.0, 40x40x6) recipes!
+            //   (b) Re-running a completed batch row via real Qt startBatchQueueToRootInUi after on-disk swap
+            //       A -> B MUST fail with 0 slicesWritten / 0 totalSlices in 2nd batch_recon_summary.json,
+            //       and loading that swapped row for editing MUST NOT carry old A manual U/V/voxel/ROI onto B!
+            {
+                ct::recon::BatchQueueItem rowA, rowB;
+                rowA.inputDir = txGoodDir; rowA.displayName = QStringLiteral("ui_tx_good_A");
+                rowA.autoRoi = false; rowA.manualRoi = testRoi;
+                rowB.inputDir = circDir; rowB.displayName = QStringLiteral("ui_circ");
+                rowB.autoRoi = false; rowB.manualRoi = testRoi;
+                studioDlg->setBatchQueueItems({rowA, rowB}, 0);
+                studioDlg->saveConfigToBatchRow(); // Saves A with ManualFixed u=40.25, v=20.25, voxel=1.0
+
+                const QString run1Root = txTmp.filePath(QStringLiteral("v1_ui_switch_man_run1"));
+                QDir().mkpath(run1Root);
+                studioDlg->startBatchQueueToRootInUi(run1Root, false);
+                waitStudio();
+                QByteArray run1Slice0Bytes;
+                {
+                    const QString aOut = studioDlg->batchQueueItems()[0].outputDir;
+                    ASSERT_FALSE(aOut.isEmpty());
+                    QFile mf(QDir(aOut).filePath(QStringLiteral("recon_metadata.json")));
+                    ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+                    const QJsonObject meta = QJsonDocument::fromJson(mf.readAll()).object();
+                    EXPECT_NEAR(meta.value(QStringLiteral("effectiveUCorPx")).toDouble(), 40.25, 1e-6);
+                    EXPECT_NEAR(meta.value(QStringLiteral("effectiveVCenterPx")).toDouble(), 20.25, 1e-6);
+                    EXPECT_NEAR(meta.value(QStringLiteral("voxelWidthMm")).toDouble(), 1.0, 1e-6);
+                    EXPECT_EQ(meta.value(QStringLiteral("sliceWidth")).toInt(), 40);
+                    EXPECT_EQ(meta.value(QStringLiteral("exportedSlices")).toInt(), 6);
+                    const QStringList tifs = QDir(aOut).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files, QDir::Name);
+                    ASSERT_EQ(tifs.size(), 6);
+                    QFile tf(QDir(aOut).filePath(tifs.first()));
+                    ASSERT_TRUE(tf.open(QIODevice::ReadOnly));
+                    run1Slice0Bytes = tf.readAll();
+                }
+
+                // Switch A -> B -> A -> Save WITHOUT editing anything!
+                studioDlg->loadBatchRowForEditingInUi(1);
+                waitStudio();
+                EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("ui_circ"));
+                studioDlg->loadBatchRowForEditingInUi(0);
+                waitStudio();
+                EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("ui_tx_good_A"));
+                EXPECT_EQ(studioDlg->centerPolicyInUi(), ct::recon::ReconCenterPolicy::ManualFixed);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().uCorPx, 40.25, 1e-6);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().vCenterPx, 20.25, 1e-6);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().voxelWidthMm, 1.0, 1e-6);
+                EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("40.25")));
+                EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("20.25")));
+                studioDlg->saveConfigToBatchRow();
+                EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.uCorPx, 40.25, 1e-6);
+                EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.vCenterPx, 20.25, 1e-6);
+                EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.voxelWidthMm, 1.0, 1e-6);
+
+                const QString run2Root = txTmp.filePath(QStringLiteral("v1_ui_switch_man_run2"));
+                QDir().mkpath(run2Root);
+                studioDlg->startBatchQueueToRootInUi(run2Root, false);
+                waitStudio();
+                {
+                    const QString aOut2 = studioDlg->batchQueueItems()[0].outputDir;
+                    ASSERT_FALSE(aOut2.isEmpty());
+                    QFile mf(QDir(aOut2).filePath(QStringLiteral("recon_metadata.json")));
+                    ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+                    const QJsonObject meta = QJsonDocument::fromJson(mf.readAll()).object();
+                    EXPECT_NEAR(meta.value(QStringLiteral("effectiveUCorPx")).toDouble(), 40.25, 1e-6);
+                    EXPECT_NEAR(meta.value(QStringLiteral("effectiveVCenterPx")).toDouble(), 20.25, 1e-6);
+                    EXPECT_NEAR(meta.value(QStringLiteral("voxelWidthMm")).toDouble(), 1.0, 1e-6);
+                    EXPECT_EQ(meta.value(QStringLiteral("sliceWidth")).toInt(), 40);
+                    EXPECT_EQ(meta.value(QStringLiteral("exportedSlices")).toInt(), 6);
+                    const QStringList tifs = QDir(aOut2).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files, QDir::Name);
+                    ASSERT_EQ(tifs.size(), 6);
+                    QFile tf(QDir(aOut2).filePath(tifs.first()));
+                    ASSERT_TRUE(tf.open(QIODevice::ReadOnly));
+                    EXPECT_EQ(tf.readAll(), run1Slice0Bytes) << "A->B->A->Save without editing must produce bit-identical formal output";
+                }
+
+                // Direct mode: A (Direct, voxel=1.0) -> B -> A -> Save without editing -> preserves voxel=1.0 & 40x40x6!
+                studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+                studioDlg->setVoxelSizeInUi(1.0);
+                studioDlg->applyRoiToUi(testRoi);
+                studioDlg->saveConfigToBatchRow();
+                studioDlg->loadBatchRowForEditingInUi(1);
+                waitStudio();
+                studioDlg->loadBatchRowForEditingInUi(0);
+                waitStudio();
+                EXPECT_EQ(studioDlg->centerPolicyInUi(), ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().uCorPx, 39.5, 1e-6);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().vCenterPx, 15.5, 1e-6);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().voxelWidthMm, 1.0, 1e-6);
+                studioDlg->saveConfigToBatchRow();
+                const QString runDirRoot = txTmp.filePath(QStringLiteral("v1_ui_switch_direct_run"));
+                QDir().mkpath(runDirRoot);
+                studioDlg->startBatchQueueToRootInUi(runDirRoot, false);
+                waitStudio();
+                {
+                    const QString aOutD = studioDlg->batchQueueItems()[0].outputDir;
+                    ASSERT_FALSE(aOutD.isEmpty());
+                    QFile mf(QDir(aOutD).filePath(QStringLiteral("recon_metadata.json")));
+                    ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+                    const QJsonObject meta = QJsonDocument::fromJson(mf.readAll()).object();
+                    EXPECT_NEAR(meta.value(QStringLiteral("effectiveUCorPx")).toDouble(), 39.5, 1e-6);
+                    EXPECT_NEAR(meta.value(QStringLiteral("effectiveVCenterPx")).toDouble(), 15.5, 1e-6);
+                    EXPECT_NEAR(meta.value(QStringLiteral("voxelWidthMm")).toDouble(), 1.0, 1e-6);
+                    EXPECT_EQ(meta.value(QStringLiteral("sliceWidth")).toInt(), 40);
+                    EXPECT_EQ(meta.value(QStringLiteral("exportedSlices")).toInt(), 6);
+                }
+
+                // Real Qt batch rerun after archive swap (Completed -> Swap A->B -> Rerun into empty root -> Failed with 0 slicesWritten/0 totalSlices)
+                const QString swapSlot = txTmp.filePath(QStringLiteral("v1_ui_batch_rerun_slot"));
+                makeV1Dir(swapSlot, true, false, QStringLiteral("batch_rerun_A"));
+                studioDlg->loadDirectory(swapSlot);
+                waitStudio();
+                studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+                studioDlg->setVoxelSizeInUi(1.0);
+                studioDlg->setUCorInUi(40.25);
+                studioDlg->setVCenterInUi(20.25);
+                studioDlg->applyRoiToUi(testRoi);
+                ct::recon::BatchQueueItem rSlot;
+                rSlot.inputDir = swapSlot; rSlot.displayName = QStringLiteral("batch_rerun_slot");
+                rSlot.autoRoi = false; rSlot.manualRoi = testRoi;
+                studioDlg->setBatchQueueItems({rSlot}, 0);
+                studioDlg->saveConfigToBatchRow();
+
+                const QString bOut1 = txTmp.filePath(QStringLiteral("v1_ui_batch_rerun_out1"));
+                QDir().mkpath(bOut1);
+                studioDlg->startBatchQueueToRootInUi(bOut1, false);
+                waitStudio();
+                {
+                    QFile sf(QDir(bOut1).filePath(QStringLiteral("batch_recon_summary.json")));
+                    ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+                    const QJsonObject itObj = QJsonDocument::fromJson(sf.readAll()).object().value(QStringLiteral("items")).toArray().at(0).toObject();
+                    EXPECT_EQ(itObj.value(QStringLiteral("state")).toString(), QStringLiteral("Completed"));
+                    EXPECT_EQ(itObj.value(QStringLiteral("slicesWritten")).toInt(), 6);
+                    EXPECT_EQ(itObj.value(QStringLiteral("totalSlices")).toInt(), 6);
+                }
+
+                // Swap archive on disk A -> B, then rerun full queue into a fresh empty output root!
+                QDir(swapSlot).removeRecursively();
+                makeV1Dir(swapSlot, false, false, QStringLiteral("batch_rerun_B"));
+                const QString bOut2 = txTmp.filePath(QStringLiteral("v1_ui_batch_rerun_out2"));
+                QDir().mkpath(bOut2);
+                studioDlg->startBatchQueueToRootInUi(bOut2, false);
+                waitStudio();
+                {
+                    QFile sf(QDir(bOut2).filePath(QStringLiteral("batch_recon_summary.json")));
+                    ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+                    const QJsonObject root = QJsonDocument::fromJson(sf.readAll()).object();
+                    EXPECT_EQ(root.value(QStringLiteral("failedItems")).toInt(), 1);
+                    EXPECT_EQ(root.value(QStringLiteral("completedItems")).toInt(), 0);
+                    const QJsonObject itObj = root.value(QStringLiteral("items")).toArray().at(0).toObject();
+                    EXPECT_EQ(itObj.value(QStringLiteral("state")).toString(), QStringLiteral("Failed"));
+                    EXPECT_EQ(itObj.value(QStringLiteral("slicesWritten")).toInt(), 0);
+                    EXPECT_EQ(itObj.value(QStringLiteral("slicesSkipped")).toInt(), 0);
+                    EXPECT_EQ(itObj.value(QStringLiteral("totalSlices")).toInt(), 0);
+                    const QString subOut = studioDlg->batchQueueItems()[0].outputDir;
+                    if (!subOut.isEmpty()) {
+                        EXPECT_TRUE(QDir(subOut).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                        EXPECT_FALSE(QFileInfo::exists(QDir(subOut).filePath(QStringLiteral("recon_metadata.json"))));
+                    }
+                    EXPECT_TRUE(QDir(bOut2).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                }
+
+                // Load swapped row 0 for editing -> MUST NOT carry old A manual U/V/voxel onto B!
+                studioDlg->loadBatchRowForEditingInUi(0);
+                waitStudio();
+                EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("batch_rerun_B"));
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().uCorPx, 39.5, 1e-6);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().vCenterPx, 15.5, 1e-6);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().voxelWidthMm, 0.5, 1e-6);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 0.0, 1e-6);
+                // Re-confirm ROI/voxel for B, save row, and verify 3rd batch run succeeds cleanly on B!
+                studioDlg->applyRoiToUi(testRoi);
+                studioDlg->setVoxelSizeInUi(1.0);
+                studioDlg->saveConfigToBatchRow();
+                const QString bOut3 = txTmp.filePath(QStringLiteral("v1_ui_batch_rerun_out3"));
+                QDir().mkpath(bOut3);
+                studioDlg->startBatchQueueToRootInUi(bOut3, false);
+                waitStudio();
+                {
+                    QFile sf(QDir(bOut3).filePath(QStringLiteral("batch_recon_summary.json")));
+                    ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+                    const QJsonObject itObj = QJsonDocument::fromJson(sf.readAll()).object().value(QStringLiteral("items")).toArray().at(0).toObject();
+                    EXPECT_EQ(itObj.value(QStringLiteral("state")).toString(), QStringLiteral("Completed"));
+                    EXPECT_EQ(itObj.value(QStringLiteral("slicesWritten")).toInt(), 6);
+                }
             }
             studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
 

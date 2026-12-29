@@ -240,15 +240,13 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
         }
 
         const auto tItem0 = std::chrono::steady_clock::now();
-        item.errorText.clear();
-        item.summaryText.clear();
-        item.centerSourceText.clear();
-        item.usedFallbackCor = false;
-        item.vCenterSearchCalls = 0;
-        item.corSearchCalls = 0;
-        item.calibratedCorPx = 0.0;
-        item.calibratedVCenterPx = 0.0;
-        item.usedRoi = {};
+        item.errorText.clear(); item.summaryText.clear(); item.centerSourceText.clear();
+        item.usedFallbackCor = false; item.vCenterSearchCalls = 0; item.corSearchCalls = 0;
+        item.calibratedCorPx = 0.0; item.calibratedVCenterPx = 0.0; item.usedRoi = {};
+        item.slicesWritten = 0; item.slicesSkipped = 0; item.totalSlices = 0;
+        item.elapsedSec = 0.0; item.backendUsed.clear(); item.volumeDimsText.clear();
+        item.axialRayReachMinMm = 0.0; item.axialRayReachMaxMm = 0.0;
+        item.uncoveredSliceCount = 0; item.coverageSummaryText.clear();
         item.state = BatchQueueItemState::Scanning;
         if (itemUpdatedCb) itemUpdatedCb(idx, item);
 

@@ -9485,6 +9485,46 @@ TEST(CtReconStreaming, SessionV1ArchiveIdentitySwapAndBoundaryVZeroRaySliceGate)
         const BatchQueueSummary sumLive = runReconBatchQueue({qLive}, qOpts);
         EXPECT_EQ(sumLive.completedItems, 1) << sumLive.items[0].errorText.toStdString();
         EXPECT_EQ(sumLive.items[0].slicesWritten, 12);
+        EXPECT_EQ(sumLive.items[0].totalSlices, 12);
+
+        // 3d) Review 6544897851 Medium #2: Re-running a previously COMPLETED row after on-disk archive swap
+        //     into a new empty output root MUST clear stale slicesWritten/totalSlices/coverage/backend
+        //     in both BatchQueueSummary and batch_recon_summary.json!
+        writeArchive(livePath, QStringLiteral("live-B-swapped"), false, fpCirc.projections, nViews, true);
+        QTemporaryDir outQLiveRerunRoot; ASSERT_TRUE(outQLiveRerunRoot.isValid());
+        auto rerunItems = sumLive.items;
+        rerunItems[0].outputDir = QDir(outQLiveRerunRoot.path()).filePath(QStringLiteral("live_slot"));
+        BatchQueueOptions rerunOpts = qOpts;
+        rerunOpts.outputMode = BatchQueueOutputMode::UnifiedRoot;
+        rerunOpts.unifiedOutputRoot = outQLiveRerunRoot.path();
+        const BatchQueueSummary sumRerun = runReconBatchQueue(rerunItems, rerunOpts);
+        EXPECT_EQ(sumRerun.failedItems, 1);
+        EXPECT_EQ(sumRerun.completedItems, 0);
+        ASSERT_EQ(sumRerun.items.size(), 1u);
+        EXPECT_EQ(sumRerun.items[0].state, BatchQueueItemState::Failed);
+        EXPECT_EQ(sumRerun.items[0].slicesWritten, 0);
+        EXPECT_EQ(sumRerun.items[0].slicesSkipped, 0);
+        EXPECT_EQ(sumRerun.items[0].totalSlices, 0);
+        EXPECT_TRUE(sumRerun.items[0].backendUsed.isEmpty());
+        EXPECT_TRUE(sumRerun.items[0].volumeDimsText.isEmpty());
+        EXPECT_TRUE(sumRerun.items[0].coverageSummaryText.isEmpty());
+        EXPECT_TRUE(QDir(rerunItems[0].outputDir).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+        EXPECT_FALSE(QFileInfo::exists(QDir(rerunItems[0].outputDir).filePath(QStringLiteral("recon_metadata.json"))));
+        ASSERT_FALSE(sumRerun.summaryJsonPath.isEmpty());
+        {
+            QFile sf(sumRerun.summaryJsonPath);
+            ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+            const QJsonObject root = QJsonDocument::fromJson(sf.readAll()).object();
+            EXPECT_EQ(root.value(QStringLiteral("failedItems")).toInt(), 1);
+            EXPECT_EQ(root.value(QStringLiteral("completedItems")).toInt(), 0);
+            const QJsonObject itObj = root.value(QStringLiteral("items")).toArray().at(0).toObject();
+            EXPECT_EQ(itObj.value(QStringLiteral("state")).toString(), QStringLiteral("Failed"));
+            EXPECT_EQ(itObj.value(QStringLiteral("slicesWritten")).toInt(), 0);
+            EXPECT_EQ(itObj.value(QStringLiteral("slicesSkipped")).toInt(), 0);
+            EXPECT_EQ(itObj.value(QStringLiteral("totalSlices")).toInt(), 0);
+            EXPECT_TRUE(itObj.value(QStringLiteral("backendUsed")).toString().isEmpty());
+            EXPECT_TRUE(itObj.value(QStringLiteral("coverageSummary")).toString().isEmpty());
+        }
     }
 }
 

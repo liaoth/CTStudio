@@ -5825,6 +5825,7 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Reload Required</source><translation>需重新加载</translation></message>
     <message><source>Loading new directory...</source><translation>正在加载新目录...</translation></message>
     <message><source>Input directory is not loaded or failed to load; please reload a valid dataset first.</source><translation>输入目录尚未成功加载或加载失败，请先重新加载有效数据集。</translation></message>
+    <message><source>Queued row archive changed on disk: loaded fresh geometry &amp; default ROI; please re-confirm ROI and save row.</source><translation>队列行对应归档已在磁盘变更：已载入新归档默认几何与 ROI，请重新核对 ROI 并保存该行。</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

@@ -1,7 +1,9 @@
 #include "ui/dialogs/HelicalReconStudio.h"
 #include "ui/dialogs/HelicalReconStudioInternal.h"
 
+#include "AppSettings.h"
 #include "i18n/TranslatorLoader.h"
+#include "processing/helical/HelicalDatasetIO.h"
 #include "processing/helical/HelicalEngine.h"
 #include "processing/recon/ReconScheduler.h"
 #include "ui/components/ImageCanvas.h"
@@ -12,10 +14,13 @@
 #include <QApplication>
 #include <QBoxLayout>
 #include <QCloseEvent>
+#include <QDir>
+#include <QFileDialog>
 #include <QHBoxLayout>
 #include <QMessageBox>
 #include <QResizeEvent>
 #include <QSplitter>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -503,6 +508,86 @@ void HelicalReconStudioDialog::closeEvent(QCloseEvent *event) {
     }
     stopAndCleanup();
     QWidget::closeEvent(event);
+}
+
+void HelicalReconStudioDialog::onBrowseInputDir() {
+    const QString init = inputDirEdit_->text().isEmpty() ? AppSettings::instance().lastImageDirectory() : inputDirEdit_->text();
+    const QString dir = QFileDialog::getExistingDirectory(this, ct::i18n::tr("Select Projection Directory"), init);
+    if (!dir.isEmpty()) loadDirectory(dir);
+}
+
+void HelicalReconStudioDialog::onBrowseOutputDir() {
+    const QString init = outputDirEdit_->text().isEmpty() ? AppSettings::instance().exportDirectory() : outputDirEdit_->text();
+    const QString dir = QFileDialog::getExistingDirectory(this, ct::i18n::tr("Select Output Directory"), init);
+    if (!dir.isEmpty()) outputDirEdit_->setText(dir);
+}
+
+void HelicalReconStudioDialog::onBrowseAirFile() {
+    const QString path = QFileDialog::getOpenFileName(
+        this, ct::i18n::tr("Select External Air / Flat-Field File"),
+        inputDirEdit_->text(), ct::i18n::tr("Images / RVCT (*.tif *.tiff *.rvct *.raw *.*)"));
+    if (!path.isEmpty()) airFileEdit_->setText(path);
+}
+
+bool HelicalReconStudioDialog::isLoadedInputMatchingCurrentDir() const {
+    if (!scanInfo_.valid || !inputDirEdit_) return false;
+    const QString cur = QDir::cleanPath(inputDirEdit_->text().trimmed());
+    if (cur.isEmpty()) return false;
+    return (!scanInputRootDir_.isEmpty() && QDir::cleanPath(scanInputRootDir_) == cur) ||
+           QDir::cleanPath(scanInfo_.directory) == cur ||
+           (scanInfo_.isSessionV1Archive && !scanInfo_.sessionV1RootDir.isEmpty() &&
+            QDir::cleanPath(scanInfo_.sessionV1RootDir) == cur);
+}
+
+bool HelicalReconStudioDialog::hasSliceCanvasImageInUi() const {
+    return sliceCanvas_ && sliceCanvas_->hasImage();
+}
+
+void HelicalReconStudioDialog::clearPreviewAndCorState() {
+    lastCorCandidates_.clear();
+    lastSlice_ = recon::ReconSliceResult{};
+    if (sliceCanvas_) sliceCanvas_->clear();
+    if (corStrip_) corStrip_->clearCandidates();
+    if (sliceInfoLabel_) sliceInfoLabel_->setText(ct::i18n::tr("No slice preview yet"));
+    if (openMainBtn_) openMainBtn_->setEnabled(false);
+}
+
+void HelicalReconStudioDialog::clearLoadedDatasetState(const QString &reasonSummary) {
+    scanInfo_ = recon::ReconDatasetInfo{};
+    scanInputRootDir_.clear();
+    darkFlatCache_.clear();
+    lastScouts_ = recon::OrthogonalScoutResult{};
+    if (front0Canvas_) front0Canvas_->clearScout();
+    if (side90Canvas_) side90Canvas_->clearScout();
+    clearPreviewAndCorState();
+    if (datasetSummaryLabel_) {
+        datasetSummaryLabel_->setText(reasonSummary.isEmpty() ? ct::i18n::tr("No dataset loaded") : reasonSummary);
+    }
+    if (airSummaryLabel_) airSummaryLabel_->setText(ct::i18n::tr("Not estimated yet"));
+    updateV1ArchiveFieldLocks();
+    updateCenterPolicyUi();
+}
+
+void HelicalReconStudioDialog::onOpenSliceInMainWindow() {
+    if (!lastSlice_.ok || !hooks_.openInMainWindow) return;
+    const QString tmpDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    const QString path = QDir(tmpDir).filePath(
+        QStringLiteral("ctstudio_recon_z%1_cor%2.tiff")
+            .arg(lastSlice_.zMm, 0, 'f', 2)
+            .arg(lastSlice_.uCorPx, 0, 'f', 2));
+    QString err;
+    if (helical::saveSliceTiffFloat32(path, lastSlice_.pixels.data(), lastSlice_.width, lastSlice_.height,
+                                      voxelSizeSpin_->value(), &err)) {
+        lastPreviewTempPath_ = path;
+        hooks_.openInMainWindow(path);
+    } else {
+        telemetryLabel_->setText(err);
+    }
+}
+
+void HelicalReconStudioDialog::onCancelActiveWork() {
+    if (cancelFlag_) cancelFlag_->store(true);
+    telemetryLabel_->setText(ct::i18n::tr("Stopping active reconstruction job..."));
 }
 
 } // namespace ct::detail

@@ -5782,6 +5782,7 @@ Verification evidence: %5</translation></message>
     <message><source>Reload Required</source><translation>Reload Required</translation></message>
     <message><source>Loading new directory...</source><translation>Loading new directory...</translation></message>
     <message><source>Input directory is not loaded or failed to load; please reload a valid dataset first.</source><translation>Input directory is not loaded or failed to load; please reload a valid dataset first.</translation></message>
+    <message><source>Queued row archive changed on disk: loaded fresh geometry &amp; default ROI; please re-confirm ROI and save row.</source><translation>Queued row archive changed on disk: loaded fresh geometry &amp; default ROI; please re-confirm ROI and save row.</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

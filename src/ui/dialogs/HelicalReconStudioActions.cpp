@@ -1,9 +1,7 @@
 #include "ui/dialogs/HelicalReconStudioInternal.h"
 
-#include "AppSettings.h"
 #include "i18n/TranslatorLoader.h"
 #include "io/CtImageCodec.h"
-#include "processing/helical/HelicalDatasetIO.h"
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconRouter.h"
 #include "processing/recon/ReconSessionExportBridge.h"
@@ -13,10 +11,8 @@
 
 #include <QCoreApplication>
 #include <QDir>
-#include <QFileDialog>
 #include <QMetaObject>
 #include <QPointer>
-#include <QStandardPaths>
 #include <QThreadPool>
 
 #include <algorithm>
@@ -39,6 +35,21 @@ void postToStudioUi(const std::shared_ptr<std::atomic<bool>> &alive,
             fn(self.data());
         },
         Qt::QueuedConnection);
+}
+
+void applyScoutsToCanvases(OrthogonalRoiCanvas *front, OrthogonalRoiCanvas *side, const recon::OrthogonalScoutResult &s) {
+    if (front) {
+        front->setDualScoutData(s.front0Deg, s.back180Deg, s.width, s.height, s.uMinMm, s.uMaxMm, s.zMinMm, s.zMaxMm,
+                                s.validZMinMm, s.validZMaxMm, s.baseCorPx, s.isoMmPerDetPx,
+                                s.effectiveShiftSignFront(), s.effectiveShiftSignBack(),
+                                s.frontPrimaryAngleDeg, s.frontOppositeAngleDeg);
+    }
+    if (side) {
+        side->setDualScoutData(s.side90Deg, s.side270Deg, s.width, s.height, s.uMinMm, s.uMaxMm, s.zMinMm, s.zMaxMm,
+                               s.validZMinMm, s.validZMaxMm, s.baseCorPx, s.isoMmPerDetPx,
+                               s.effectiveShiftSignSidePrimary(), s.effectiveShiftSignSideOpposite(),
+                               s.sidePrimaryAngleDeg, s.sideOppositeAngleDeg);
+    }
 }
 
 io::LoadedCtImage makeLoadedFloatSlice(const recon::ReconSliceResult &res, double voxelMm) {
@@ -84,64 +95,6 @@ io::LoadedCtImage makeLoadedFloatSlice(const recon::ReconSliceResult &res, doubl
 
 } // namespace
 
-void HelicalReconStudioDialog::onBrowseInputDir() {
-    const QString init = inputDirEdit_->text().isEmpty() ? AppSettings::instance().lastImageDirectory() : inputDirEdit_->text();
-    const QString dir = QFileDialog::getExistingDirectory(this, ct::i18n::tr("Select Projection Directory"), init);
-    if (!dir.isEmpty()) loadDirectory(dir);
-}
-
-void HelicalReconStudioDialog::onBrowseOutputDir() {
-    const QString init = outputDirEdit_->text().isEmpty() ? AppSettings::instance().exportDirectory() : outputDirEdit_->text();
-    const QString dir = QFileDialog::getExistingDirectory(this, ct::i18n::tr("Select Output Directory"), init);
-    if (!dir.isEmpty()) outputDirEdit_->setText(dir);
-}
-
-void HelicalReconStudioDialog::onBrowseAirFile() {
-    const QString path = QFileDialog::getOpenFileName(
-        this, ct::i18n::tr("Select External Air / Flat-Field File"),
-        inputDirEdit_->text(), ct::i18n::tr("Images / RVCT (*.tif *.tiff *.rvct *.raw *.*)"));
-    if (!path.isEmpty()) airFileEdit_->setText(path);
-}
-
-bool HelicalReconStudioDialog::isLoadedInputMatchingCurrentDir() const {
-    if (!scanInfo_.valid || !inputDirEdit_) return false;
-    const QString cur = QDir::cleanPath(inputDirEdit_->text().trimmed());
-    if (cur.isEmpty()) return false;
-    return (!scanInputRootDir_.isEmpty() && QDir::cleanPath(scanInputRootDir_) == cur) ||
-           QDir::cleanPath(scanInfo_.directory) == cur ||
-           (scanInfo_.isSessionV1Archive && !scanInfo_.sessionV1RootDir.isEmpty() &&
-            QDir::cleanPath(scanInfo_.sessionV1RootDir) == cur);
-}
-
-bool HelicalReconStudioDialog::hasSliceCanvasImageInUi() const {
-    return sliceCanvas_ && sliceCanvas_->hasImage();
-}
-
-void HelicalReconStudioDialog::clearPreviewAndCorState() {
-    lastCorCandidates_.clear();
-    lastSlice_ = recon::ReconSliceResult{};
-    if (sliceCanvas_) sliceCanvas_->clear();
-    if (corStrip_) corStrip_->clearCandidates();
-    if (sliceInfoLabel_) sliceInfoLabel_->setText(ct::i18n::tr("No slice preview yet"));
-    if (openMainBtn_) openMainBtn_->setEnabled(false);
-}
-
-void HelicalReconStudioDialog::clearLoadedDatasetState(const QString &reasonSummary) {
-    scanInfo_ = recon::ReconDatasetInfo{};
-    scanInputRootDir_.clear();
-    darkFlatCache_.clear();
-    lastScouts_ = recon::OrthogonalScoutResult{};
-    if (front0Canvas_) front0Canvas_->clearScout();
-    if (side90Canvas_) side90Canvas_->clearScout();
-    clearPreviewAndCorState();
-    if (datasetSummaryLabel_) {
-        datasetSummaryLabel_->setText(reasonSummary.isEmpty() ? ct::i18n::tr("No dataset loaded") : reasonSummary);
-    }
-    if (airSummaryLabel_) airSummaryLabel_->setText(ct::i18n::tr("Not estimated yet"));
-    updateV1ArchiveFieldLocks();
-    updateCenterPolicyUi();
-}
-
 void HelicalReconStudioDialog::loadDirectory(const QString &dirPath) {
     syncingUi_ = true;
     inputDirEdit_->setText(dirPath);
@@ -175,6 +128,26 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
     const auto reqBackend = readBackendFromUi();
     const quint64 gen = ++loadGeneration_;
 
+    const bool hasBatchTarget =
+        pendingBatchEditApply_ && editingBatchRow_ >= 0 &&
+        editingBatchRow_ < static_cast<int>(batchQueueItems_.size());
+    bool targetBatchUseCustom = false;
+    recon::ReconGeometry targetBatchGeom;
+    recon::ReconCenterPolicy targetBatchPolicy = userSelectedPolicy;
+    recon::SessionV1ExpectedIdentity targetBatchId;
+    if (hasBatchTarget) {
+        const auto &bit = batchQueueItems_[static_cast<std::size_t>(editingBatchRow_)];
+        targetBatchUseCustom = bit.useCustomGeometry;
+        targetBatchGeom = bit.customGeometry;
+        targetBatchPolicy = bit.centerPolicy;
+        targetBatchGeom.centerPolicy = bit.centerPolicy;
+        if (bit.centerPolicy == recon::ReconCenterPolicy::ManualFixed && bit.manualCorPx > 0.01) {
+            targetBatchGeom.uCorPx = bit.manualCorPx;
+        }
+        targetBatchId.runId = bit.expectedSessionV1RunId;
+        targetBatchId.scanSessionSha256 = bit.expectedSessionV1Sha256;
+    }
+
     if (!sameDir) {
         clearLoadedDatasetState(ct::i18n::tr("Loading new directory..."));
     }
@@ -188,7 +161,7 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
     auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([alive, self, gen, dir, cleanDir, reuseEdited, prevIsV1, prevV1RunId, prevV1Sha, editedGeom, userSelectedPolicy, reqBackend, cancel]() {
+    QThreadPool::globalInstance()->start([alive, self, gen, dir, cleanDir, reuseEdited, prevIsV1, prevV1RunId, prevV1Sha, hasBatchTarget, targetBatchUseCustom, targetBatchGeom, targetBatchPolicy, targetBatchId, editedGeom, userSelectedPolicy, reqBackend, cancel]() {
         recon::ReconDatasetInfo info = recon::scanReconDataset(dir, reuseEdited && editedGeom.forceRawBinary);
         if (!info.valid && editedGeom.forceRawBinary) {
             info = recon::scanReconDataset(dir, true);
@@ -200,16 +173,35 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
         const bool archiveIdentityChanged =
             info.valid && ((prevIsV1 != info.isSessionV1Archive) || (prevIsV1 && !sameV1Identity));
 
+        bool batchTargetIdMismatch = false;
+        QString batchTargetMismatchReason;
         bool useEditedParams = !archiveIdentityChanged &&
                                (reuseEdited || (!info.hasMetadataFile && editedGeom.forceRawBinary));
         recon::ReconGeometry geom;
-        if (info.valid && info.isSessionV1Archive) {
+        if (hasBatchTarget && info.valid) {
+            if (info.isSessionV1Archive) {
+                if (targetBatchId.hasExpectation() &&
+                    !recon::verifyScannedDatasetV1Identity(info, targetBatchId, &batchTargetMismatchReason)) {
+                    batchTargetIdMismatch = true;
+                    useEditedParams = false;
+                    geom = info.detectedGeometry;
+                } else if (targetBatchUseCustom) {
+                    recon::applySharedTemplatePreservingScanHardware(targetBatchGeom, info, &geom, true);
+                    useEditedParams = false;
+                } else {
+                    useEditedParams = false;
+                    geom = info.detectedGeometry;
+                    geom.centerPolicy = targetBatchPolicy;
+                }
+            } else {
+                useEditedParams = targetBatchUseCustom;
+                geom = useEditedParams ? editedGeom : info.detectedGeometry;
+                if (!useEditedParams) geom.centerPolicy = targetBatchPolicy;
+            }
+        } else if (info.valid && info.isSessionV1Archive) {
             if (sameV1Identity && useEditedParams) {
-                // Same online/offline v1 session reloaded (e.g. newly committed frames):
-                // refresh immutable hardware geometry & frame count while preserving editable recipe.
                 recon::applySharedTemplatePreservingScanHardware(editedGeom, info, &geom, true);
             } else {
-                // New or replaced v1 archive at the same path: discard stale UI TX/geometry/ROI completely!
                 useEditedParams = false;
                 geom = info.detectedGeometry;
                 geom.centerPolicy = userSelectedPolicy;
@@ -234,7 +226,7 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
                 scouts.errorText = dfErr;
             }
         }
-        postToStudioUi(alive, self, [gen, info = std::move(info), cleanDir, geom, reuseEdited = useEditedParams, archiveIdentityChanged, dfCache = std::move(dfCache), scouts = std::move(scouts)](HelicalReconStudioDialog *dlg) mutable {
+        postToStudioUi(alive, self, [gen, info = std::move(info), cleanDir, geom, reuseEdited = useEditedParams, archiveIdentityChanged, batchTargetIdMismatch, batchTargetMismatchReason, dfCache = std::move(dfCache), scouts = std::move(scouts)](HelicalReconStudioDialog *dlg) mutable {
                 if (gen != dlg->loadGeneration_) return;
                 dlg->progressBar_->setRange(0, 100);
                 dlg->progressBar_->setValue(info.valid ? 100 : 0);
@@ -263,7 +255,7 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
                 dlg->updateV1ArchiveFieldLocks();
                 if (dlg->pendingBatchEditApply_) {
                     dlg->pendingBatchEditApply_ = false;
-                    if (dlg->editingBatchRow_ >= 0 &&
+                    if (!batchTargetIdMismatch && dlg->editingBatchRow_ >= 0 &&
                         dlg->editingBatchRow_ < static_cast<int>(dlg->batchQueueItems_.size())) {
                         const auto &bit = dlg->batchQueueItems_[static_cast<std::size_t>(dlg->editingBatchRow_)];
                         if (dlg->centerPolicyCombo_) {
@@ -290,34 +282,17 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
 
                 if (scouts.ok) {
                     dlg->lastScouts_ = std::move(scouts);
-                    const double s0 = dlg->lastScouts_.effectiveShiftSignFront();
-                    const double s180 = dlg->lastScouts_.effectiveShiftSignBack();
-                    const double s90 = dlg->lastScouts_.effectiveShiftSignSidePrimary();
-                    const double s270 = dlg->lastScouts_.effectiveShiftSignSideOpposite();
-                    dlg->front0Canvas_->setDualScoutData(
-                        dlg->lastScouts_.front0Deg, dlg->lastScouts_.back180Deg,
-                        dlg->lastScouts_.width, dlg->lastScouts_.height,
-                        dlg->lastScouts_.uMinMm, dlg->lastScouts_.uMaxMm,
-                        dlg->lastScouts_.zMinMm, dlg->lastScouts_.zMaxMm,
-                        dlg->lastScouts_.validZMinMm, dlg->lastScouts_.validZMaxMm,
-                        dlg->lastScouts_.baseCorPx, dlg->lastScouts_.isoMmPerDetPx, s0, s180,
-                        dlg->lastScouts_.frontPrimaryAngleDeg, dlg->lastScouts_.frontOppositeAngleDeg);
-                    dlg->side90Canvas_->setDualScoutData(
-                        dlg->lastScouts_.side90Deg, dlg->lastScouts_.side270Deg,
-                        dlg->lastScouts_.width, dlg->lastScouts_.height,
-                        dlg->lastScouts_.uMinMm, dlg->lastScouts_.uMaxMm,
-                        dlg->lastScouts_.zMinMm, dlg->lastScouts_.zMaxMm,
-                        dlg->lastScouts_.validZMinMm, dlg->lastScouts_.validZMaxMm,
-                        dlg->lastScouts_.baseCorPx, dlg->lastScouts_.isoMmPerDetPx, s90, s270,
-                        dlg->lastScouts_.sidePrimaryAngleDeg, dlg->lastScouts_.sideOppositeAngleDeg);
+                    applyScoutsToCanvases(dlg->front0Canvas_, dlg->side90Canvas_, dlg->lastScouts_);
                     dlg->front0Canvas_->setCurrentCorPx(dlg->corSpin_->value());
                     dlg->side90Canvas_->setCurrentCorPx(dlg->corSpin_->value());
                     dlg->syncRoiToCanvases();
                     dlg->syncPreviewZUi(dlg->previewZSpin_->value());
                     dlg->viewTabs_->setCurrentIndex(0);
                     dlg->telemetryLabel_->setText(
-                        ct::i18n::tr("Loaded %1 frames · 4-angle overlays (0°+180° / 90°+270°) ready. Frame outer silhouette to avoid clipping.")
-                            .arg(dlg->scanInfo_.framePaths.size()));
+                        batchTargetIdMismatch
+                            ? ct::i18n::tr("Queued row archive changed on disk: loaded fresh geometry & default ROI; please re-confirm ROI and save row.")
+                            : ct::i18n::tr("Loaded %1 frames · 4-angle overlays (0°+180° / 90°+270°) ready. Frame outer silhouette to avoid clipping.")
+                                  .arg(dlg->scanInfo_.framePaths.size()));
                     dlg->setBusyState(false, ct::i18n::tr("Scouts Ready"));
                 } else {
                     dlg->telemetryLabel_->setText(scouts.errorText);
@@ -438,26 +413,7 @@ void HelicalReconStudioDialog::onRunAutoCor() {
                     dlg->syncingUi_ = false;
                     if (updatedScouts.ok) {
                         dlg->lastScouts_ = std::move(updatedScouts);
-                        const double s0 = dlg->lastScouts_.effectiveShiftSignFront();
-                        const double s180 = dlg->lastScouts_.effectiveShiftSignBack();
-                        const double s90 = dlg->lastScouts_.effectiveShiftSignSidePrimary();
-                        const double s270 = dlg->lastScouts_.effectiveShiftSignSideOpposite();
-                        dlg->front0Canvas_->setDualScoutData(
-                            dlg->lastScouts_.front0Deg, dlg->lastScouts_.back180Deg,
-                            dlg->lastScouts_.width, dlg->lastScouts_.height,
-                            dlg->lastScouts_.uMinMm, dlg->lastScouts_.uMaxMm,
-                            dlg->lastScouts_.zMinMm, dlg->lastScouts_.zMaxMm,
-                            dlg->lastScouts_.validZMinMm, dlg->lastScouts_.validZMaxMm,
-                            dlg->lastScouts_.baseCorPx, dlg->lastScouts_.isoMmPerDetPx, s0, s180,
-                            dlg->lastScouts_.frontPrimaryAngleDeg, dlg->lastScouts_.frontOppositeAngleDeg);
-                        dlg->side90Canvas_->setDualScoutData(
-                            dlg->lastScouts_.side90Deg, dlg->lastScouts_.side270Deg,
-                            dlg->lastScouts_.width, dlg->lastScouts_.height,
-                            dlg->lastScouts_.uMinMm, dlg->lastScouts_.uMaxMm,
-                            dlg->lastScouts_.zMinMm, dlg->lastScouts_.zMaxMm,
-                            dlg->lastScouts_.validZMinMm, dlg->lastScouts_.validZMaxMm,
-                            dlg->lastScouts_.baseCorPx, dlg->lastScouts_.isoMmPerDetPx, s90, s270,
-                            dlg->lastScouts_.sidePrimaryAngleDeg, dlg->lastScouts_.sideOppositeAngleDeg);
+                        applyScoutsToCanvases(dlg->front0Canvas_, dlg->side90Canvas_, dlg->lastScouts_);
                     }
                     dlg->syncRoiToCanvases();
                     dlg->syncPreviewZUi(corZ);
@@ -595,23 +551,6 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
     });
 }
 
-void HelicalReconStudioDialog::onOpenSliceInMainWindow() {
-    if (!lastSlice_.ok || !hooks_.openInMainWindow) return;
-    const QString tmpDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
-    const QString path = QDir(tmpDir).filePath(
-        QStringLiteral("ctstudio_recon_z%1_cor%2.tiff")
-            .arg(lastSlice_.zMm, 0, 'f', 2)
-            .arg(lastSlice_.uCorPx, 0, 'f', 2));
-    QString err;
-    if (helical::saveSliceTiffFloat32(path, lastSlice_.pixels.data(), lastSlice_.width, lastSlice_.height,
-                                      voxelSizeSpin_->value(), &err)) {
-        lastPreviewTempPath_ = path;
-        hooks_.openInMainWindow(path);
-    } else {
-        telemetryLabel_->setText(err);
-    }
-}
-
 void HelicalReconStudioDialog::onStartBatchExport() {
     if (busy_ || !isLoadedInputMatchingCurrentDir()) {
         if (!busy_) {
@@ -726,11 +665,6 @@ void HelicalReconStudioDialog::onStartBatchExport() {
                 }
         });
     });
-}
-
-void HelicalReconStudioDialog::onCancelActiveWork() {
-    if (cancelFlag_) cancelFlag_->store(true);
-    telemetryLabel_->setText(ct::i18n::tr("Stopping active reconstruction job..."));
 }
 
 void HelicalReconStudioDialog::showCorCandidateInCanvas(int index, bool preserveZoom) {

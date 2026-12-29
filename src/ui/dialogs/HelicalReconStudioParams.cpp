@@ -471,7 +471,21 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     connect(corSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double cor) {
         if (front0Canvas_) front0Canvas_->setCurrentCorPx(cor);
         if (side90Canvas_) side90Canvas_->setCurrentCorPx(cor);
+        if (!syncingUi_ && centerPolicyCombo_ &&
+            static_cast<recon::ReconCenterPolicy>(centerPolicyCombo_->currentData().toInt()) !=
+                recon::ReconCenterPolicy::AcquisitionGeometryDirect) {
+            updateCenterPolicyUi();
+        }
     });
+    if (vCenterSpin_) {
+        connect(vCenterSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double) {
+            if (!syncingUi_ && centerPolicyCombo_ &&
+                static_cast<recon::ReconCenterPolicy>(centerPolicyCombo_->currentData().toInt()) !=
+                    recon::ReconCenterPolicy::AcquisitionGeometryDirect) {
+                updateCenterPolicyUi();
+            }
+        });
+    }
     connect(vFlipCheck_, &QCheckBox::toggled, this, [this](bool) {
         if (syncingUi_ || !vCenterSpin_ || !detRowsSpin_) return;
         const int rows = detRowsSpin_->value();
@@ -646,6 +660,7 @@ void HelicalReconStudioDialog::applyGeometryToUi(const recon::ReconGeometry &g) 
     updateAirModeControlStates();
     updateArtifactControlStates();
     updateRawSizeValidation();
+    updateCenterPolicyUi();
 }
 
 recon::ReconRoiBox HelicalReconStudioDialog::readRoiFromUi() const {

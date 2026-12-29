@@ -60,6 +60,15 @@ public:
     const std::vector<recon::BatchQueueItem> &batchQueueItems() const noexcept { return batchQueueItems_; }
     void saveConfigToBatchRow() { onBatchSaveConfigToRow(); }
     void applyGeometryToAllBatchRows() { onBatchApplyGeometryToAll(); }
+    void loadBatchRowForEditingInUi(int row) { loadBatchItemForEditing(row); }
+    void startBatchQueueToRootInUi(const QString &outRoot, bool retryFailedOnly = false) {
+        if (batchOutputModeCombo_) {
+            const int idx = batchOutputModeCombo_->findData(static_cast<int>(recon::BatchQueueOutputMode::UnifiedRoot));
+            if (idx >= 0) batchOutputModeCombo_->setCurrentIndex(idx);
+        }
+        if (batchOutputRootEdit_) batchOutputRootEdit_->setText(outRoot);
+        startBatchQueueExecution(retryFailedOnly);
+    }
     void selectBatchRow(int row) {
         if (batchQueueTable_ && row >= 0 && row < batchQueueTable_->rowCount()) batchQueueTable_->selectRow(row);
     }
