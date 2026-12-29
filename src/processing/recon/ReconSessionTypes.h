@@ -478,6 +478,8 @@ struct IncrementalSessionOptions {
     FdkFilterKernel filterKernel = FdkFilterKernel::RamLak;
     HardwareProfile hardwareProfile = HardwareProfile::Balanced;
     ReconCenterPolicy centerPolicy = ReconCenterPolicy::AutoCalibrate; // Explicit task-level override (e.g. AcquisitionGeometryDirect)
+    bool hasManualUCorOverride = false;
+    double manualUCorOverridePx = 0.0;
     QString taskId; // Optional unique task identifier isolating checkpoints across concurrent tasks
     int maxViewsPerIncrementalUnit = 0; // Safe-unit view batch size for cooperative pause/yield (0 = auto default 32)
     std::uint64_t maxResidentVolumeBytesOverride = 0;

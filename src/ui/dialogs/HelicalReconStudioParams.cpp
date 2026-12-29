@@ -201,15 +201,18 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     QFormLayout *fCor = addScrollFormTab(paramTabs_, ct::i18n::tr("Dark / Air / COR"));
 
     centerPolicyCombo_ = makeSafeCombo();
-    centerPolicyCombo_->addItem(ct::i18n::tr("Auto Image Calibration (vCenter + COR)"),
+    centerPolicyCombo_->addItem(ct::i18n::tr("Auto Image Calibration"),
                                 static_cast<int>(recon::ReconCenterPolicy::AutoCalibrate));
-    centerPolicyCombo_->addItem(ct::i18n::tr("Use Acquisition Geometry (Raw Size + ROI, No Search)"),
+    centerPolicyCombo_->addItem(ct::i18n::tr("Acquisition Geometry (Direct)"),
                                 static_cast<int>(recon::ReconCenterPolicy::AcquisitionGeometryDirect));
     centerPolicyCombo_->addItem(ct::i18n::tr("Manual Fixed (u / v)"),
                                 static_cast<int>(recon::ReconCenterPolicy::ManualFixed));
     connect(centerPolicyCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             &HelicalReconStudioDialog::updateCenterPolicyUi);
     centerSourceLabel_ = makeNoteLabel(ct::i18n::tr("Source: Auto / Manual"));
+    centerSourceLabel_->setWordWrap(true);
+    centerSourceLabel_->setMinimumWidth(0);
+    centerSourceLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::MinimumExpanding);
     fCor->addRow(ct::i18n::tr("Center Mode"), centerPolicyCombo_);
     fCor->addRow(ct::i18n::tr("Center Source"), centerSourceLabel_);
 
@@ -222,6 +225,7 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     auto *nudgeRow = new QHBoxLayout;
     nudgeRow->setContentsMargins(0, 0, 0, 0);
     nudgeRow->setSpacing(4);
+    corNudgeBtns_.clear();
     auto addNudge = [&](const QString &lbl, double delta) {
         auto *b = new QPushButton(lbl);
         b->setAutoDefault(false);
@@ -230,6 +234,7 @@ void HelicalReconStudioDialog::buildParameterTabs() {
             corSpin_->setValue(corSpin_->value() + delta);
             if (corStrip_) corStrip_->setSelectedCorPx(corSpin_->value());
         });
+        corNudgeBtns_.push_back(b);
         nudgeRow->addWidget(b, 1);
     };
     addNudge(QStringLiteral("-1"), -1.0);
@@ -249,6 +254,9 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     corBinCombo_->addItem(ct::i18n::tr("2x Fast Sweep (Recommended)"), 2);
     corBinCombo_->addItem(ct::i18n::tr("1x Full-Resolution Sweep"), 1);
     corResultLabel_ = makeNoteLabel(ct::i18n::tr("Enter COR manually or run One-Click COR."));
+    corResultLabel_->setWordWrap(true);
+    corResultLabel_->setMinimumWidth(0);
+    corResultLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::MinimumExpanding);
 
     fCor->addRow(corUseProjInitCheck_);
     fCor->addRow(ct::i18n::tr("Coarse Half-Range"), corCoarseHalfSpin_);

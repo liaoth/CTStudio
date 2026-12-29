@@ -461,7 +461,21 @@ void HelicalReconStudioDialog::updateCenterPolicyUi() {
              corFineHalfSpin_, corFineStepSpin_, corBinCombo_}) {
         if (w) w->setEnabled(allowSearch);
     }
+    if (corSpin_) corSpin_->setEnabled(!direct);
+    if (vCenterSpin_) vCenterSpin_->setEnabled(!direct);
+    for (QPushButton *b : corNudgeBtns_) {
+        if (b) b->setEnabled(!direct);
+    }
     if (autoCorBtn_) autoCorBtn_->setEnabled(!busy_ && scanInfo_.valid && !direct);
+    if (corResultLabel_) {
+        if (direct) {
+            corResultLabel_->setText(ct::i18n::tr("Acquisition Geometry Direct: image search disabled (u/v locked)."));
+        } else if (!allowSearch) {
+            corResultLabel_->setText(ct::i18n::tr("Manual fixed u/v mode (no image search)."));
+        } else if (lastCorCandidates_.empty()) {
+            corResultLabel_->setText(ct::i18n::tr("Enter COR manually or run One-Click COR."));
+        }
+    }
     if (direct && scanInfo_.valid) {
         double u = 0.0, v = 0.0;
         recon::CorCenterSource src = recon::CorCenterSource::LockedManual;
@@ -471,18 +485,24 @@ void HelicalReconStudioDialog::updateCenterPolicyUi() {
             corSpin_->setValue(u);
             if (vCenterSpin_) vCenterSpin_->setValue(v);
             syncingUi_ = false;
-            if (centerSourceLabel_) centerSourceLabel_->setText(note);
+            if (centerSourceLabel_) {
+                centerSourceLabel_->setText(note);
+                centerSourceLabel_->setToolTip(note);
+            }
         } else if (centerSourceLabel_) {
             centerSourceLabel_->setText(err);
+            centerSourceLabel_->setToolTip(err);
         }
     } else if (centerSourceLabel_) {
         const double u = corSpin_ ? corSpin_->value() : 0.0;
         const double v = vCenterSpin_ ? vCenterSpin_->value() : 0.0;
-        centerSourceLabel_->setText(
+        const QString txt =
             direct ? ct::i18n::tr("Acquisition Geometry Direct (load scan with raw size + ROI)")
                    : ct::i18n::tr("%1 · u=%2 px, v=%3 px")
                          .arg(allowSearch ? ct::i18n::tr("Auto Image Calibration") : ct::i18n::tr("Manual Fixed"))
-                         .arg(u, 0, 'f', 2).arg(v, 0, 'f', 2));
+                         .arg(u, 0, 'f', 2).arg(v, 0, 'f', 2);
+        centerSourceLabel_->setText(txt);
+        centerSourceLabel_->setToolTip(txt);
     }
 }
 

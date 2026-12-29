@@ -65,6 +65,33 @@ public:
     }
     void removeSelectedBatchRow() { onBatchRemoveSelected(); }
     void clearBatchQueue() { onBatchClearAll(); }
+    void setCenterPolicyInUi(recon::ReconCenterPolicy policy) {
+        if (!centerPolicyCombo_) return;
+        const int idx = centerPolicyCombo_->findData(static_cast<int>(policy));
+        if (idx >= 0) centerPolicyCombo_->setCurrentIndex(idx);
+    }
+    recon::ReconCenterPolicy centerPolicyInUi() const {
+        return centerPolicyCombo_
+                   ? static_cast<recon::ReconCenterPolicy>(centerPolicyCombo_->currentData().toInt())
+                   : recon::ReconCenterPolicy::AutoCalibrate;
+    }
+    bool isAutoCorButtonEnabled() const { return autoCorBtn_ && autoCorBtn_->isEnabled(); }
+    bool isCenterEditLocked() const {
+        const bool spinsLocked = (!corSpin_ || !corSpin_->isEnabled()) && (!vCenterSpin_ || !vCenterSpin_->isEnabled());
+        bool nudgesLocked = !corNudgeBtns_.empty();
+        for (const QPushButton *b : corNudgeBtns_) {
+            if (b && b->isEnabled()) nudgesLocked = false;
+        }
+        return spinsLocked && nudgesLocked;
+    }
+    QString centerSourceTextInUi() const { return centerSourceLabel_ ? centerSourceLabel_->text() : QString(); }
+    QString corResultTextInUi() const { return corResultLabel_ ? corResultLabel_->text() : QString(); }
+    QString statusBadgeTextInUi() const { return statusBadge_ ? statusBadge_->text() : QString(); }
+    bool isStudioBusy() const noexcept { return busy_; }
+    void startStudioExportToDir(const QString &outDir) {
+        if (outputDirEdit_) outputDirEdit_->setText(outDir);
+        onStartBatchExport();
+    }
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -226,6 +253,7 @@ private:
     QComboBox *centerPolicyCombo_ = nullptr;
     QLabel *centerSourceLabel_ = nullptr;
     QDoubleSpinBox *corSpin_ = nullptr;
+    std::vector<QPushButton *> corNudgeBtns_;
     QCheckBox *corUseProjInitCheck_ = nullptr;
     QDoubleSpinBox *corCoarseHalfSpin_ = nullptr;
     QDoubleSpinBox *corCoarseStepSpin_ = nullptr;

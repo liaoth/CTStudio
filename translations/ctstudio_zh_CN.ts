@@ -5615,7 +5615,10 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Dark Field Mode</source><translation>暗场模式</translation></message>
     <message><source>Detector Center (v)</source><translation>探测器纵向中心 (v)</translation></message>
     <message><source>Auto Image Calibration (vCenter + COR)</source><translation>自动图像标定（纵向主点 + COR）</translation></message>
+    <message><source>Acquisition Geometry (Direct)</source><translation>采集几何直用（免标定）</translation></message>
     <message><source>Use Acquisition Geometry (Raw Size + ROI, No Search)</source><translation>使用采集几何（原图尺寸 + ROI，免图像标定）</translation></message>
+    <message><source>Acquisition Geometry Direct: image search disabled (u/v locked).</source><translation>采集几何直用：已禁用图像搜索（u/v 已锁定）。</translation></message>
+    <message><source>Manual fixed u/v mode (no image search).</source><translation>手动固定 u/v 模式（不跑图像搜索）。</translation></message>
     <message><source>Manual Fixed (u / v)</source><translation>手动固定（u / v）</translation></message>
     <message><source>Source: Auto / Manual</source><translation>来源：自动 / 手动</translation></message>
     <message><source>Center Mode</source><translation>中心标定模式</translation></message>

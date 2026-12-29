@@ -5572,7 +5572,10 @@ Verification evidence: %5</translation></message>
     <message><source>Dark Field Mode</source><translation>Dark Field Mode</translation></message>
     <message><source>Detector Center (v)</source><translation>Detector Center (v)</translation></message>
     <message><source>Auto Image Calibration (vCenter + COR)</source><translation>Auto Image Calibration (vCenter + COR)</translation></message>
+    <message><source>Acquisition Geometry (Direct)</source><translation>Acquisition Geometry (Direct)</translation></message>
     <message><source>Use Acquisition Geometry (Raw Size + ROI, No Search)</source><translation>Use Acquisition Geometry (Raw Size + ROI, No Search)</translation></message>
+    <message><source>Acquisition Geometry Direct: image search disabled (u/v locked).</source><translation>Acquisition Geometry Direct: image search disabled (u/v locked).</translation></message>
+    <message><source>Manual fixed u/v mode (no image search).</source><translation>Manual fixed u/v mode (no image search).</translation></message>
     <message><source>Manual Fixed (u / v)</source><translation>Manual Fixed (u / v)</translation></message>
     <message><source>Source: Auto / Manual</source><translation>Source: Auto / Manual</translation></message>
     <message><source>Center Mode</source><translation>Center Mode</translation></message>

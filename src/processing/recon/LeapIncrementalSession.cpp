@@ -742,6 +742,8 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
         meta.insert(QStringLiteral("txCenterMm"), geom_.txOffset.txCenterMm);
         meta.insert(QStringLiteral("txActualMm"), geom_.txOffset.txActualMm);
         meta.insert(QStringLiteral("effectiveTauMm"), geom_.txOffset.effectiveTauMm());
+        meta.insert(QStringLiteral("txEffectiveTauMm"), geom_.txOffset.effectiveTauMm());
+        meta.insert(QStringLiteral("offsetScan"), geom_.offsetScan);
         meta.insert(QStringLiteral("rotationAxisInsideRoi"), out.coverage.rotationAxisInsideRoi);
         meta.insert(QStringLiteral("txOverlapPx"), out.coverage.txOverlapPx);
         meta.insert(QStringLiteral("reusedIncrementalViews"), progress_.reusableOfficialViewsCommitted);

@@ -4,6 +4,7 @@
 #include "io/CtImageCodec.h"
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconRouter.h"
+#include "processing/recon/ReconSessionExportBridge.h"
 #include "ui/components/ImageCanvas.h"
 #include "ui/components/UiPrimitives.h"
 #include "ui/theme/IconManager.h"
@@ -573,14 +574,22 @@ void HelicalReconStudioDialog::loadBatchItemForEditing(int row) {
     editingBatchRow_ = row;
     const auto &it = batchQueueItems_[static_cast<std::size_t>(row)];
     if (it.useCustomGeometry) {
-        applyGeometryToUi(it.customGeometry);
-        if (!it.autoCor && it.manualCorPx > 0.01) corSpin_->setValue(it.manualCorPx);
+        recon::ReconGeometry g = it.customGeometry;
+        g.centerPolicy = it.centerPolicy;
+        applyGeometryToUi(g);
+        if (it.centerPolicy == recon::ReconCenterPolicy::ManualFixed && it.manualCorPx > 0.01) {
+            corSpin_->setValue(it.manualCorPx);
+        }
         if (!it.autoRoi && it.manualRoi.widthMm() > 1e-4 && it.manualRoi.heightMm() > 1e-4 &&
             it.manualRoi.depthMm() > 1e-4) {
             applyRoiToUi(it.manualRoi);
         }
         keepUiParamsOnNextLoad_ = true;
     } else {
+        if (centerPolicyCombo_) {
+            const int idx = centerPolicyCombo_->findData(static_cast<int>(it.centerPolicy));
+            if (idx >= 0) centerPolicyCombo_->setCurrentIndex(idx);
+        }
         keepUiParamsOnNextLoad_ = false;
     }
     pendingBatchEditApply_ = true;
@@ -598,30 +607,40 @@ void HelicalReconStudioDialog::onBatchSaveConfigToRow() {
 
     auto &it = batchQueueItems_[static_cast<std::size_t>(row)];
     recon::ReconGeometry g = readGeometryFromUi();
-    // Measured TX stage offset MUST always originate from the target row itself — never inherit
-    // stale baseGeometry_.txOffset left over from another (or recently deleted/cleared) queue item.
-    if (it.useCustomGeometry) {
-        g.txOffset = it.customGeometry.txOffset;
-    } else if (row != editingBatchRow_) {
-        const auto probe = recon::scanReconDataset(it.inputDir, g.forceRawBinary);
-        g.txOffset = probe.valid ? probe.detectedGeometry.txOffset : recon::TxOffsetConfig{};
+    // Always restore authoritative per-scan TX stage offset & scan-kind from the target row's own archive
+    // so an earlier "Apply to All" or another scan's UI state can NEVER erase or cross-contaminate TX!
+    const auto probe = recon::scanReconDataset(it.inputDir, g.forceRawBinary);
+    if (probe.valid && (probe.isSessionV1Archive || probe.detectedGeometry.txOffset.enabled ||
+                        std::abs(probe.detectedGeometry.txOffset.mechanicalOffsetMm()) > 1e-6)) {
+        recon::applySharedTemplatePreservingScanHardware(g, probe, &g);
+    } else if (probe.valid && probe.hasMetadataFile &&
+               (g.txOffset.enabled || std::abs(g.txOffset.mechanicalOffsetMm()) > 1e-6)) {
+        g.txOffset = recon::TxOffsetConfig{};
+        g.offsetScan = probe.detectedGeometry.offsetScan;
+    } else if (!probe.valid) {
+        if (it.useCustomGeometry) {
+            g.txOffset = it.customGeometry.txOffset;
+        } else if (row != editingBatchRow_) {
+            g.txOffset = recon::TxOffsetConfig{};
+        }
     }
     const double curCor = corSpin_->value();
     const recon::ReconRoiBox curRoi = readRoiFromUi();
 
+    // Single source of truth for centerPolicy <-> autoCor round-trip synchronization:
+    // strictly honor the operator's selected Center Mode dropdown (Auto / Direct / Manual).
+    const recon::ReconCenterPolicy effPolicy = g.centerPolicy;
+    g.centerPolicy = effPolicy;
+
     it.useCustomGeometry = true;
     it.customGeometry = g;
-    it.centerPolicy = g.centerPolicy;
-    if (g.centerPolicy == recon::ReconCenterPolicy::AcquisitionGeometryDirect ||
-        g.centerPolicy == recon::ReconCenterPolicy::ManualFixed) {
-        it.autoCor = false;
-    }
+    it.centerPolicy = effPolicy;
+    it.autoCor = (effPolicy == recon::ReconCenterPolicy::AutoCalibrate);
     it.inferredModality = g.modality;
     it.manualCorPx = curCor;
     it.manualRoi = curRoi;
 
     if (row == editingBatchRow_) {
-        if (std::abs(curCor - editingLoadedCorPx_) > 1e-3) it.autoCor = false;
         const bool roiChanged =
             std::abs(curRoi.xMinMm - editingLoadedRoi_.xMinMm) > 1e-3 ||
             std::abs(curRoi.xMaxMm - editingLoadedRoi_.xMaxMm) > 1e-3 ||
@@ -641,22 +660,23 @@ void HelicalReconStudioDialog::onBatchSaveConfigToRow() {
     } else {
         it.volumeDimsText.clear();
     }
-    if (it.state == recon::BatchQueueItemState::Failed) {
-        const auto probe = recon::scanReconDataset(it.inputDir, g.forceRawBinary);
-        if (probe.valid) {
-            it.frameCount = static_cast<int>(probe.framePaths.size());
-            it.state = recon::BatchQueueItemState::Pending;
-            it.errorText.clear();
-        }
+    if (it.state == recon::BatchQueueItemState::Failed && probe.valid) {
+        it.frameCount = static_cast<int>(probe.framePaths.size());
+        it.state = recon::BatchQueueItemState::Pending;
+        it.errorText.clear();
     }
     updateBatchQueueRow(row);
     updateBatchQueueControls();
     if (telemetryLabel_) {
+        const QString corModeStr =
+            (it.centerPolicy == recon::ReconCenterPolicy::AcquisitionGeometryDirect)
+                ? ct::i18n::tr("AcqGeom")
+                : (it.autoCor ? ct::i18n::tr("Auto") : QStringLiteral("%1 px").arg(it.manualCorPx, 0, 'f', 2));
         telemetryLabel_->setText(
             ct::i18n::tr("Saved Studio config to queue item #%1 (%2): COR=%3 · ROI=%4")
                 .arg(row + 1)
                 .arg(it.displayName)
-                .arg(it.autoCor ? ct::i18n::tr("Auto") : QStringLiteral("%1 px").arg(it.manualCorPx, 0, 'f', 2))
+                .arg(corModeStr)
                 .arg(it.autoRoi ? ct::i18n::tr("Auto") : it.volumeDimsText));
     }
 }
@@ -665,19 +685,24 @@ void HelicalReconStudioDialog::onBatchApplyGeometryToAll() {
     if (busy_ || batchQueueItems_.empty()) return;
     const recon::ReconGeometry tpl = readGeometryFromUi();
     for (auto &it : batchQueueItems_) {
-        recon::ReconGeometry g = tpl;
-        // Never copy one task's measured TX stage offset across other queue tasks.
-        g.txOffset = it.useCustomGeometry ? it.customGeometry.txOffset : recon::TxOffsetConfig{};
-        if (it.initialCorPx > 0.01 && g.detCols == it.customGeometry.detCols) {
-            g.uCorPx = it.initialCorPx;
+        const auto probe = recon::scanReconDataset(it.inputDir, tpl.forceRawBinary);
+        recon::ReconGeometry g;
+        recon::applySharedTemplatePreservingScanHardware(tpl, probe, &g);
+        if (!probe.valid && it.useCustomGeometry) {
+            g.txOffset = it.customGeometry.txOffset;
+            g.offsetScan = it.customGeometry.offsetScan;
         }
+        g.centerPolicy = tpl.centerPolicy;
         it.useCustomGeometry = true;
         it.customGeometry = g;
+        it.centerPolicy = tpl.centerPolicy;
+        it.autoCor = (tpl.centerPolicy == recon::ReconCenterPolicy::AutoCalibrate);
         it.inferredModality = g.modality;
-        if (it.state == recon::BatchQueueItemState::Failed) {
-            const auto probe = recon::scanReconDataset(it.inputDir, g.forceRawBinary);
-            if (probe.valid) {
-                it.frameCount = static_cast<int>(probe.framePaths.size());
+        if (probe.valid) {
+            it.frameCount = static_cast<int>(probe.framePaths.size());
+            it.initialCorPx = g.uCorPx;
+            it.initialVCenterPx = g.vCenterPx;
+            if (it.state == recon::BatchQueueItemState::Failed) {
                 it.state = recon::BatchQueueItemState::Pending;
                 it.errorText.clear();
             }

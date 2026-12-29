@@ -457,6 +457,10 @@ struct ReconExportOptions {
 struct ReconDatasetInfo {
     bool valid = false;
     bool hasMetadataFile = false;
+    bool isSessionV1Archive = false;
+    QString sessionV1RootDir;
+    int sessionPlannedFrameCount = 0;
+    double sessionPlannedAngularSpanDeg = 0.0;
     QString directory;
     ProjectionFormat format = ProjectionFormat::Auto;
     ReconModality inferredModality = ReconModality::ConeBeam;

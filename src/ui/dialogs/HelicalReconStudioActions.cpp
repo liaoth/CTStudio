@@ -6,6 +6,7 @@
 #include "processing/helical/HelicalDatasetIO.h"
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconRouter.h"
+#include "processing/recon/ReconSessionExportBridge.h"
 #include "processing/recon/ReconVCenterCalibrator.h"
 #include "ui/components/ImageCanvas.h"
 #include "ui/components/UiPrimitives.h"
@@ -129,16 +130,24 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
     const bool sameDir = (scanInfo_.valid && QDir::cleanPath(scanInfo_.directory) == cleanDir) ||
                          (!scanInputRootDir_.isEmpty() && QDir::cleanPath(scanInputRootDir_) == cleanDir);
     const auto editedGeom = readGeometryFromUi();
-    const bool reuseEdited = keepUiParamsOnNextLoad_ || sameDir || editedGeom.forceRawBinary;
+    const auto userSelectedPolicy = editedGeom.centerPolicy;
+    const bool reuseEdited = keepUiParamsOnNextLoad_ || sameDir;
     keepUiParamsOnNextLoad_ = false;
     const auto reqBackend = readBackendFromUi();
     auto cancel = cancelFlag_;
     auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([alive, self, dir, cleanDir, reuseEdited, editedGeom, reqBackend, cancel]() {
-        recon::ReconDatasetInfo info = recon::scanReconDataset(dir, editedGeom.forceRawBinary);
-        recon::ReconGeometry geom = reuseEdited ? editedGeom : info.detectedGeometry;
+    QThreadPool::globalInstance()->start([alive, self, dir, cleanDir, reuseEdited, editedGeom, userSelectedPolicy, reqBackend, cancel]() {
+        recon::ReconDatasetInfo info = recon::scanReconDataset(dir, reuseEdited && editedGeom.forceRawBinary);
+        if (!info.valid && editedGeom.forceRawBinary) {
+            info = recon::scanReconDataset(dir, true);
+        }
+        const bool useEditedParams = reuseEdited || (!info.hasMetadataFile && editedGeom.forceRawBinary);
+        recon::ReconGeometry geom = useEditedParams ? editedGeom : info.detectedGeometry;
+        if (!useEditedParams) {
+            geom.centerPolicy = userSelectedPolicy;
+        }
         if (info.valid) {
             geom.totalFrames = static_cast<int>(info.framePaths.size());
         }
@@ -153,7 +162,7 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
                 scouts.errorText = dfErr;
             }
         }
-        postToStudioUi(alive, self, [info = std::move(info), cleanDir, geom, reuseEdited, dfCache = std::move(dfCache), scouts = std::move(scouts)](HelicalReconStudioDialog *dlg) mutable {
+        postToStudioUi(alive, self, [info = std::move(info), cleanDir, geom, reuseEdited = useEditedParams, dfCache = std::move(dfCache), scouts = std::move(scouts)](HelicalReconStudioDialog *dlg) mutable {
                 dlg->progressBar_->setRange(0, 100);
                 dlg->progressBar_->setValue(100);
                 if (!info.valid) {
@@ -179,7 +188,11 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
                     if (dlg->editingBatchRow_ >= 0 &&
                         dlg->editingBatchRow_ < static_cast<int>(dlg->batchQueueItems_.size())) {
                         const auto &bit = dlg->batchQueueItems_[static_cast<std::size_t>(dlg->editingBatchRow_)];
-                        if (!bit.autoCor && bit.manualCorPx > 0.01) {
+                        if (dlg->centerPolicyCombo_) {
+                            const int idx = dlg->centerPolicyCombo_->findData(static_cast<int>(bit.centerPolicy));
+                            if (idx >= 0) dlg->centerPolicyCombo_->setCurrentIndex(idx);
+                        }
+                        if (bit.centerPolicy == recon::ReconCenterPolicy::ManualFixed && bit.manualCorPx > 0.01) {
                             dlg->corSpin_->setValue(bit.manualCorPx);
                         }
                         if (!bit.autoRoi && bit.manualRoi.widthMm() > 1e-4 && bit.manualRoi.heightMm() > 1e-4 &&
@@ -556,7 +569,13 @@ void HelicalReconStudioDialog::onStartBatchExport() {
         recon::ReconBatchResult res;
         bool dfUpdated = false;
         QString dfErr;
-        if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
+        if (info.isSessionV1Archive) {
+            // ctstudio-recon-session/v1 official export MUST go through standard session finalization
+            // (manifest, per-frame SHA-256, pose trust, TX drift, stationCalibrated, effectiveAirI0, coverage).
+            const auto v1Out = recon::exportSessionV1OfficialVolume(
+                info.sessionV1RootDir, geom, roi, expOpts, profile, cancel.get(), cb);
+            res = v1Out.batchResult;
+        } else if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
             res.errorText = dfErr;
         } else {
             auto be = recon::createReconBackend(geom.modality, expOpts.backend);

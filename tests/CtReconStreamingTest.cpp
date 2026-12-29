@@ -1,8 +1,11 @@
 #include "processing/recon/HelicalIncrementalSession.h"
 #include "processing/recon/LeapIncrementalSession.h"
 #include "processing/recon/LeapReconBackend.h"
+#include "processing/recon/ReconBatchQueue.h"
+#include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconProjectionSource.h"
 #include "processing/recon/ReconSessionCheckpoint.h"
+#include "processing/recon/ReconSessionExportBridge.h"
 #include "processing/recon/ReconSessionTypes.h"
 #include "processing/helical/HelicalDatasetIO.h"
 
@@ -8379,6 +8382,378 @@ TEST(CtReconStreaming, StrictPrincipalPointPresenceAndAcquisitionGeometryDirectA
         QString legErr;
         EXPECT_FALSE(sLeg.open(legSrc, ReconRoiBox{-4, 4, -4, 4, -1, 1}, legOpts, &legErr));
         EXPECT_FALSE(legErr.isEmpty());
+    }
+}
+
+TEST(CtReconStreaming, SessionV1BatchAndOfficialExportGateRejectsAll17AnomaliesAndPreservesMixedTx) {
+    // Reproduces PR #21 review 6541156575 Blocker 1 (all 17 anomalous v1 inputs + mid-run tamper +
+    // non-bypass across all center policies) AND Blocker 2 (mixed TX + Circular batch queue).
+    const int rawW = 80, rawH = 64;
+    const int roiX = 0, roiY = 16, roiW = 80, roiH = 48;
+    const int nViews = 60;
+    const double i0Val = 40000.0;
+    const ReconRoiBox manualRoi{-20.0, 20.0, -20.0, 20.0, -3.0, 3.0};
+    const int nx = manualRoi.nx(0.5), ny = manualRoi.ny(0.5), nz = manualRoi.nz(0.5);
+    ASSERT_EQ(nz, 12);
+
+    const auto phantom = makeCylinderPinPhantom(nx, ny, nz, manualRoi.xMinMm, manualRoi.yMinMm, manualRoi.zMinMm,
+                                                0.5, 0.5, 14.0, 6.0, -4.0);
+    LeapReconBackend cpuLeap(/*forceCpu=*/true);
+
+    auto buildCleanArchive = [&](const QString &dir, bool txEnabled, double txOffsetMm,
+                                 const std::vector<float> &projAtt,
+                                 bool omitFinal, bool aborted, bool swapFrame6With10,
+                                 int committedFrames, bool untrustedPose, bool txDriftFrame20,
+                                 bool stationCalibrated, bool omitAirI0) {
+        QJsonObject det{
+            {QStringLiteral("model"), QStringLiteral("Varex-4343HE")},
+            {QStringLiteral("modeId"), QStringLiteral("M0")},
+            {QStringLiteral("binX"), 1},
+            {QStringLiteral("binY"), 1},
+            {QStringLiteral("rawWidth"), rawW},
+            {QStringLiteral("rawHeight"), rawH},
+            {QStringLiteral("basePixelWidthMm"), 1.0},
+            {QStringLiteral("basePixelHeightMm"), 1.0},
+            {QStringLiteral("pixelWidthMm"), 1.0},
+            {QStringLiteral("pixelHeightMm"), 1.0},
+            {QStringLiteral("clockwiseDegrees"), 0},
+            {QStringLiteral("flipX"), false},
+            {QStringLiteral("flipY"), false},
+            {QStringLiteral("roi"), QJsonArray{roiX, roiY, roiW, roiH}},
+            {QStringLiteral("opticalPrincipalPointRawPx"), QJsonArray{39.5, 31.5}},
+            {QStringLiteral("principalPointOutputPx"), QJsonArray{39.5, 15.5}},
+            {QStringLiteral("corInitMode"), QStringLiteral("PendingAuto")},
+            {QStringLiteral("corResidualPx"), 0.0}};
+
+        QJsonObject geomObj{
+            {QStringLiteral("geomCalibVersion"), QStringLiteral("cal-17-v1")},
+            {QStringLiteral("sodMm"), 200.0},
+            {QStringLiteral("sddMm"), 400.0},
+            {QStringLiteral("detector"), det}};
+        if (txEnabled) {
+            geomObj.insert(QStringLiteral("tx"),
+                           QJsonObject{{QStringLiteral("txCenterMm"), 120.0},
+                                       {QStringLiteral("txActualMm"), 120.0 + txOffsetMm},
+                                       {QStringLiteral("txSignToDetectorU"), 1},
+                                       {QStringLiteral("txSignAppliedInOutputCoords"), false},
+                                       {QStringLiteral("txPoseSource"), QStringLiteral("Measured")},
+                                       {QStringLiteral("txPoseTrusted"), true}});
+        }
+
+        QJsonObject intensityObj{
+            {QStringLiteral("domain"), QStringLiteral("CorrectedCounts")},
+            {QStringLiteral("pixelType"), QStringLiteral("UInt16")},
+            {QStringLiteral("storageContainer"), QStringLiteral("tiff")},
+            {QStringLiteral("appliedCorrections"),
+             QJsonObject{{QStringLiteral("offsetApplied"), true},
+                         {QStringLiteral("gainApplied"), true},
+                         {QStringLiteral("defectMapApplied"), true}}}};
+        if (!omitAirI0) {
+            intensityObj.insert(QStringLiteral("calibrationScale"),
+                                QJsonObject{{QStringLiteral("effectiveAirI0"), i0Val},
+                                            {QStringLiteral("zeroOffset"), 0.0},
+                                            {QStringLiteral("scaleSource"), QStringLiteral("CalibrationGainTarget")}});
+        }
+
+        QJsonObject root{
+            {QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session/v1")},
+            {QStringLiteral("schemaVersion"), 1},
+            {QStringLiteral("runId"), txEnabled ? QStringLiteral("v1_tx") : QStringLiteral("v1_circ")},
+            {QStringLiteral("scanKind"), txEnabled ? QStringLiteral("TxOffsetCBCT") : QStringLiteral("CircularCBCT")},
+            {QStringLiteral("stationCalibrated"), stationCalibrated},
+            {QStringLiteral("plannedTrajectory"),
+             QJsonObject{{QStringLiteral("plannedProjectionCount"), nViews},
+                         {QStringLiteral("projsPerTurn"), nViews},
+                         {QStringLiteral("plannedStartAngleDeg"), 0.0},
+                         {QStringLiteral("plannedAngularSpanDeg"), 360.0},
+                         {QStringLiteral("rotationDir"), QStringLiteral("CW")}}},
+            {QStringLiteral("geometry"), geomObj},
+            {QStringLiteral("intensity"), intensityObj},
+            {QStringLiteral("validationPolicy"),
+             QJsonObject{{QStringLiteral("txDriftToleranceMm"), 0.05}}}};
+
+        SessionWriterHelper w{dir};
+        w.writeSessionJson(root);
+        const std::size_t frameN = static_cast<std::size_t>(roiH) * roiW;
+        for (int i = 0; i < committedFrames; ++i) {
+            const QString rel = QStringLiteral("Projections/Proj_%1.tif").arg(i + 1, 6, 10, QLatin1Char('0'));
+            const QString absPath = QDir(dir).filePath(rel);
+            QDir().mkpath(QFileInfo(absPath).absolutePath());
+            std::vector<float> scaled(frameN, 0.0f);
+            for (std::size_t k = 0; k < frameN; ++k) {
+                const float att = projAtt[static_cast<std::size_t>(i) * frameN + k];
+                scaled[k] = static_cast<float>(std::clamp(i0Val * std::exp(-static_cast<double>(att)), 1.0, 65535.0));
+            }
+            ASSERT_TRUE(helical::saveSliceTiffUInt16(absPath, scaled.data(), roiW, roiH, 1.0, 0.0f, 65535.0f));
+            QFile tf(absPath);
+            ASSERT_TRUE(tf.open(QIODevice::ReadOnly));
+            const QByteArray tiffBytes = tf.readAll();
+            tf.close();
+
+            CommittedProjectionRecord r;
+            r.schemaVersion = 1;
+            r.runId = w.runId;
+            r.projectionIndex = i + 1;
+            r.sourceFrameFirst = i + 1;
+            r.sourceFrameLast = i + 1;
+            r.averagedFrames = 1;
+            r.aggregationVersion = QStringLiteral("single-u16-v1");
+            r.relativePath = rel;
+            r.pixelFormat = QStringLiteral("UInt16");
+            r.storageContainer = QStringLiteral("tiff");
+            r.width = roiW;
+            r.height = roiH;
+            r.byteLength = tiffBytes.size();
+            r.sha256 = sha256Hex(tiffBytes);
+            r.appliedCorrections = {true, true, true};
+            r.cumulativeAngleDeg = static_cast<double>(i) * 6.0;
+            r.txMm = (txEnabled ? (120.0 + txOffsetMm) : 0.0) + ((txDriftFrame20 && i == 19) ? 1.0 : 0.0);
+            r.poseSource = PoseSource::Measured;
+            r.poseTrusted = !(untrustedPose && i == 5);
+            r.timeSource = QStringLiteral("HardwareExposureSync");
+            w.committed.push_back(r);
+
+            QJsonObject lineObj{
+                {QStringLiteral("schemaVersion"), 1},
+                {QStringLiteral("runId"), r.runId},
+                {QStringLiteral("projectionIndex"), r.projectionIndex},
+                {QStringLiteral("sourceFrameRange"), QJsonArray{r.sourceFrameFirst, r.sourceFrameLast}},
+                {QStringLiteral("averagedFrames"), 1},
+                {QStringLiteral("aggregationVersion"), r.aggregationVersion},
+                {QStringLiteral("relativePath"), r.relativePath},
+                {QStringLiteral("pixelFormat"), r.pixelFormat},
+                {QStringLiteral("storageContainer"), r.storageContainer},
+                {QStringLiteral("width"), r.width},
+                {QStringLiteral("height"), r.height},
+                {QStringLiteral("byteLength"), r.byteLength},
+                {QStringLiteral("sha256"), r.sha256},
+                {QStringLiteral("appliedCorrections"),
+                 QJsonObject{{QStringLiteral("offsetApplied"), true},
+                             {QStringLiteral("gainApplied"), true},
+                             {QStringLiteral("defectMapApplied"), true}}},
+                {QStringLiteral("cumulativeAngleDeg"), r.cumulativeAngleDeg},
+                {QStringLiteral("szMm"), 0.0},
+                {QStringLiteral("dzMm"), 0.0},
+                {QStringLiteral("txMm"), r.txMm},
+                {QStringLiteral("poseSource"), QStringLiteral("Measured")},
+                {QStringLiteral("poseTrusted"), r.poseTrusted},
+                {QStringLiteral("timeSource"), r.timeSource}};
+            QFile jf(QDir(dir).filePath(QStringLiteral("projections.committed.jsonl")));
+            ASSERT_TRUE(jf.open(QIODevice::WriteOnly | QIODevice::Append));
+            jf.write(QJsonDocument(lineObj).toJson(QJsonDocument::Compact) + "\n");
+        }
+        if (swapFrame6With10 && committedFrames >= 10) {
+            const QString p6 = QDir(dir).filePath(QStringLiteral("Projections/Proj_000006.tif"));
+            const QString p10 = QDir(dir).filePath(QStringLiteral("Projections/Proj_000010.tif"));
+            QFile f10(p10);
+            ASSERT_TRUE(f10.open(QIODevice::ReadOnly));
+            const QByteArray b10 = f10.readAll();
+            writeBytesChecked(p6, b10);
+        }
+        if (!omitFinal) {
+            w.writeFinalJson(aborted ? QStringLiteral("Aborted") : QStringLiteral("Completed"),
+                             committedFrames, !aborted);
+        }
+    };
+
+    auto makeProjForMode = [&](bool txEnabled, double txOffsetMm) {
+        ReconGeometry g;
+        g.modality = ReconModality::ConeBeam;
+        g.sodMm = 200.0; g.sddMm = 400.0;
+        g.detCols = roiW; g.detRows = roiH;
+        g.pixelWidthMm = 1.0; g.pixelHeightMm = 1.0;
+        g.voxelWidthMm = 0.5; g.voxelHeightMm = 0.5;
+        g.uCorPx = 39.5; g.vCenterPx = 15.5;
+        g.totalFrames = nViews; g.projsPerTurn = nViews; g.angularSpanDeg = 360.0;
+        if (txEnabled) {
+            g.txOffset.enabled = true;
+            g.txOffset.txCenterMm = 120.0;
+            g.txOffset.txActualMm = 120.0 + txOffsetMm;
+            g.txOffset.txSignToDetectorU = 1;
+            g.offsetScan = true;
+        }
+        const ForwardProjectResult fp = cpuLeap.forwardProjectVolume(g, manualRoi, phantom, HardwareProfile::CpuOnly);
+        EXPECT_TRUE(fp.ok);
+        return fp.projections;
+    };
+
+    const std::vector<float> projCirc = makeProjForMode(false, 0.0);
+    const std::vector<float> projTx10 = makeProjForMode(true, 10.0);
+    const std::vector<float> projTx25 = makeProjForMode(true, 25.0);
+
+    auto assertZeroOfficialArtifacts = [](const QString &outDir, const char *label) {
+        const QDir d(outDir);
+        const QStringList tiffs = d.entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files);
+        EXPECT_TRUE(tiffs.isEmpty()) << label << " wrote unexpected TIFFs: " << tiffs.size();
+        EXPECT_FALSE(QFileInfo::exists(d.filePath(QStringLiteral("recon_metadata.json"))))
+            << label << " wrote unexpected recon_metadata.json";
+    };
+
+    // 1) All 17 anomaly cases MUST be rejected by runReconBatchQueue with 0 TIFFs & 0 recon_metadata.json,
+    //    even when batch darkFlatTemplate specifies FixedScalar I0=40000!
+    struct AnomalyCase {
+        const char *name;
+        bool txEnabled;
+        double txOffsetMm;
+        bool omitFinal;
+        bool aborted;
+        bool swap6With10;
+        int committedFrames;
+        bool untrustedPose;
+        bool txDrift20;
+        bool stationCal;
+        bool omitI0;
+    };
+    std::vector<AnomalyCase> cases;
+    for (const bool tx : {false, true}) {
+        const double off = tx ? 10.0 : 0.0;
+        cases.push_back({tx ? "tx_no_final" : "circ_no_final", tx, off, true, false, false, 60, false, false, true, false});
+        cases.push_back({tx ? "tx_aborted" : "circ_aborted", tx, off, false, true, false, 60, false, false, true, false});
+        cases.push_back({tx ? "tx_swap6" : "circ_swap6", tx, off, false, false, true, 60, false, false, true, false});
+        cases.push_back({tx ? "tx_30of60" : "circ_30of60", tx, off, true, false, false, 30, false, false, true, false});
+        cases.push_back({tx ? "tx_untrusted_pose" : "circ_untrusted_pose", tx, off, false, false, false, 60, true, false, true, false});
+        cases.push_back({tx ? "tx_drift20" : "circ_drift20", tx, off, false, false, false, 60, false, true, true, false});
+        cases.push_back({tx ? "tx_uncal_station" : "circ_uncal_station", tx, off, false, false, false, 60, false, false, false, false});
+        cases.push_back({tx ? "tx_missing_i0" : "circ_missing_i0", tx, off, false, false, false, 60, false, false, true, true});
+    }
+    cases.push_back({"tx_25mm_axis_outside_roi", true, 25.0, false, false, false, 60, false, false, true, false});
+    ASSERT_EQ(cases.size(), 17u);
+
+    BatchQueueOptions bOpts;
+    bOpts.hardwareProfile = HardwareProfile::CpuOnly;
+    bOpts.preferredBackend = ReconBackendKind::LeapCpu;
+    bOpts.exportTemplate.bitDepth = OutputBitDepth::UInt16;
+    bOpts.darkFlatTemplate.airMode = AirFieldMode::FixedScalar;
+    bOpts.darkFlatTemplate.airFixedValue = i0Val; // Must NEVER mask missing v1 calibrationScale.effectiveAirI0!
+    bOpts.cbctOffsetScan = false;
+
+    for (const auto &c : cases) {
+        QTemporaryDir runDir, outDir;
+        ASSERT_TRUE(runDir.isValid() && outDir.isValid());
+        const auto &proj = (!c.txEnabled) ? projCirc : (c.txOffsetMm > 15.0 ? projTx25 : projTx10);
+        buildCleanArchive(runDir.path(), c.txEnabled, c.txOffsetMm, proj,
+                          c.omitFinal, c.aborted, c.swap6With10, c.committedFrames,
+                          c.untrustedPose, c.txDrift20, c.stationCal, c.omitI0);
+
+        BatchQueueItem it;
+        it.inputDir = runDir.path();
+        it.outputDir = outDir.path();
+        it.enabled = true;
+        it.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+        it.autoCor = false;
+        it.autoRoi = false;
+        it.manualRoi = manualRoi;
+
+        const BatchQueueSummary sum = runReconBatchQueue({it}, bOpts);
+        EXPECT_EQ(sum.completedItems, 0) << "Anomaly unexpectedly completed: " << c.name;
+        EXPECT_EQ(sum.failedItems, 1) << "Anomaly did not fail: " << c.name;
+        EXPECT_EQ(sum.items[0].slicesWritten, 0) << c.name;
+        assertZeroOfficialArtifacts(outDir.path(), c.name);
+    }
+
+    // 1b) Verify anomalies cannot be bypassed via AutoCalibrate or ManualFixed either!
+    {
+        QTemporaryDir abDir, outAuto, outMan;
+        ASSERT_TRUE(abDir.isValid() && outAuto.isValid() && outMan.isValid());
+        buildCleanArchive(abDir.path(), true, 10.0, projTx10, false, true, false, 60, false, false, true, false);
+        for (const auto pol : {ReconCenterPolicy::AutoCalibrate, ReconCenterPolicy::ManualFixed}) {
+            BatchQueueItem it;
+            it.inputDir = abDir.path();
+            it.outputDir = (pol == ReconCenterPolicy::AutoCalibrate) ? outAuto.path() : outMan.path();
+            it.enabled = true;
+            it.centerPolicy = pol;
+            it.autoCor = (pol == ReconCenterPolicy::AutoCalibrate);
+            it.manualCorPx = 39.5;
+            it.autoRoi = false;
+            it.manualRoi = manualRoi;
+            const BatchQueueSummary sum = runReconBatchQueue({it}, bOpts);
+            EXPECT_EQ(sum.completedItems, 0);
+            assertZeroOfficialArtifacts(it.outputDir, "non_direct_aborted");
+        }
+    }
+
+    // 2) Mixed TX (tau=10, offsetScan=true) + Circular (tau=0, offsetScan=false) valid archives:
+    //    Verify applySharedTemplatePreservingScanHardware + default non-custom template + batch execution + metadata!
+    {
+        QTemporaryDir txDir, circDir, outTx, outCirc, outTxDefault;
+        ASSERT_TRUE(txDir.isValid() && circDir.isValid() && outTx.isValid() && outCirc.isValid() && outTxDefault.isValid());
+        buildCleanArchive(txDir.path(), true, 10.0, projTx10, false, false, false, 60, false, false, true, false);
+        buildCleanArchive(circDir.path(), false, 0.0, projCirc, false, false, false, 60, false, false, true, false);
+
+        const ReconDatasetInfo txProbe = scanReconDataset(txDir.path());
+        const ReconDatasetInfo circProbe = scanReconDataset(circDir.path());
+        ASSERT_TRUE(txProbe.valid && txProbe.isSessionV1Archive);
+        ASSERT_TRUE(circProbe.valid && circProbe.isSessionV1Archive);
+
+        // Simulate Studio Apply-to-All from TX template (tau=10, offsetScan=true, Direct)
+        ReconGeometry txTemplate = txProbe.detectedGeometry;
+        txTemplate.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+        ReconGeometry txApplied, circApplied;
+        applySharedTemplatePreservingScanHardware(txTemplate, txProbe, &txApplied);
+        applySharedTemplatePreservingScanHardware(txTemplate, circProbe, &circApplied);
+        EXPECT_NEAR(txApplied.txOffset.effectiveTauMm(), 10.0, 1e-6);
+        EXPECT_TRUE(txApplied.offsetScan);
+        EXPECT_NEAR(circApplied.txOffset.effectiveTauMm(), 0.0, 1e-6);
+        EXPECT_FALSE(circApplied.offsetScan);
+
+        // Execute mixed queue (custom after Apply-to-All) + non-custom default template (cbctOffsetScan=false)
+        BatchQueueItem txItem, circItem, txDefaultItem;
+        txItem.inputDir = txDir.path();
+        txItem.outputDir = outTx.path();
+        txItem.useCustomGeometry = true;
+        txItem.customGeometry = txApplied;
+        txItem.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+        txItem.autoCor = false;
+        txItem.autoRoi = false;
+        txItem.manualRoi = manualRoi;
+
+        circItem.inputDir = circDir.path();
+        circItem.outputDir = outCirc.path();
+        circItem.useCustomGeometry = true;
+        circItem.customGeometry = circApplied;
+        circItem.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+        circItem.autoCor = false;
+        circItem.autoRoi = false;
+        circItem.manualRoi = manualRoi;
+
+        txDefaultItem.inputDir = txDir.path();
+        txDefaultItem.outputDir = outTxDefault.path();
+        txDefaultItem.useCustomGeometry = false; // Default template with cbctOffsetScan=false!
+        txDefaultItem.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+        txDefaultItem.autoCor = false;
+        txDefaultItem.autoRoi = false;
+        txDefaultItem.manualRoi = manualRoi;
+
+        const BatchQueueSummary sum = runReconBatchQueue({txItem, circItem, txDefaultItem}, bOpts);
+        ASSERT_EQ(sum.completedItems, 3)
+            << sum.items[0].errorText.toStdString() << " | "
+            << sum.items[1].errorText.toStdString() << " | "
+            << sum.items[2].errorText.toStdString();
+        for (const auto &r : sum.items) {
+            EXPECT_EQ(r.slicesWritten, 12);
+            EXPECT_EQ(r.vCenterSearchCalls, 0);
+            EXPECT_EQ(r.corSearchCalls, 0);
+        }
+
+        auto readMeta = [](const QString &dir) {
+            QFile f(QDir(dir).filePath(QStringLiteral("recon_metadata.json")));
+            EXPECT_TRUE(f.open(QIODevice::ReadOnly));
+            return QJsonDocument::fromJson(f.readAll()).object();
+        };
+        const QJsonObject mTx = readMeta(outTx.path());
+        const QJsonObject mCirc = readMeta(outCirc.path());
+        const QJsonObject mTxDef = readMeta(outTxDefault.path());
+
+        EXPECT_EQ(mTx.value(QStringLiteral("centerPolicy")).toString(), QStringLiteral("AcquisitionGeometryDirect"));
+        EXPECT_NEAR(mTx.value(QStringLiteral("txEffectiveTauMm")).toDouble(), 10.0, 1e-6);
+        EXPECT_TRUE(mTx.value(QStringLiteral("offsetScan")).toBool());
+
+        EXPECT_EQ(mCirc.value(QStringLiteral("centerPolicy")).toString(), QStringLiteral("AcquisitionGeometryDirect"));
+        EXPECT_NEAR(mCirc.value(QStringLiteral("txEffectiveTauMm")).toDouble(), 0.0, 1e-6);
+        EXPECT_FALSE(mCirc.value(QStringLiteral("offsetScan")).toBool());
+
+        EXPECT_NEAR(mTxDef.value(QStringLiteral("txEffectiveTauMm")).toDouble(), 10.0, 1e-6);
+        EXPECT_TRUE(mTxDef.value(QStringLiteral("offsetScan")).toBool());
     }
 }
 

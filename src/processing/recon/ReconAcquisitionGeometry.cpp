@@ -439,15 +439,27 @@ bool tryScanSessionV1ToDatasetInfo(const QString &sessionDir, ReconDatasetInfo *
 
     outInfo->valid = true;
     outInfo->hasMetadataFile = true;
+    outInfo->isSessionV1Archive = true;
+    outInfo->sessionV1RootDir = h.runDir;
+    outInfo->sessionPlannedFrameCount = h.plannedProjectionCount;
+    outInfo->sessionPlannedAngularSpanDeg = h.plannedAngularSpanDeg;
     outInfo->directory = h.runDir;
     const QString cont = h.storageContainer.trimmed().toLower();
     outInfo->format = (cont == QStringLiteral("tiff") || cont == QStringLiteral("tif"))
                           ? ProjectionFormat::TiffUInt16
                           : ProjectionFormat::RawBinary;
     outInfo->inferredModality = geom.modality;
+    if (h.intensityDomain == IntensityDomain::CorrectedCounts && h.calibrationScale.effectiveAirI0 > 0.0) {
+        geom.darkFlat.airMode = AirFieldMode::FixedScalar;
+        geom.darkFlat.airFixedValue = h.calibrationScale.effectiveAirI0;
+        geom.darkFlat.perViewAirDriftNorm = false;
+    }
     outInfo->framePaths = std::move(frames);
     outInfo->detectedGeometry = geom;
-    outInfo->metadataSourceSummary = QStringLiteral("scan_session.json (%1)").arg(h.scanKind);
+    outInfo->metadataSourceSummary = QStringLiteral("scan_session.json (%1 · %2/%3)")
+                                         .arg(h.scanKind)
+                                         .arg(wm.committedContiguousCount)
+                                         .arg(h.plannedProjectionCount);
 
     AcquisitionGeometrySummary acq;
     acq.present = true;
@@ -570,11 +582,16 @@ bool configureSessionInitialCorState(const ReconSessionHeader &header,
 
     if (options.centerPolicy == ReconCenterPolicy::ManualFixed ||
         header.detector.corInitMode == CorInitMode::LockedManual) {
-        if (outUCorPx) *outUCorPx = header.detector.effectiveCenterColPx();
+        const double useU = (options.centerPolicy == ReconCenterPolicy::ManualFixed &&
+                             options.hasManualUCorOverride &&
+                             std::isfinite(options.manualUCorOverridePx))
+                                ? options.manualUCorOverridePx
+                                : header.detector.effectiveCenterColPx();
+        if (outUCorPx) *outUCorPx = useU;
         if (outVCenterPx) *outVCenterPx = header.detector.principalPointOutputY;
         corRecord->status = CorSolveStatus::NotRequired;
         corRecord->centerSource = CorCenterSource::LockedManual;
-        corRecord->solvedCorResidualPx = header.detector.corResidualPx;
+        corRecord->solvedCorResidualPx = useU - header.detector.principalPointOutputX;
         return true;
     }
 

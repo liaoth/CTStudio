@@ -557,6 +557,7 @@ add_library(ct_recon STATIC
     src/processing/recon/LeapReconBatch.cpp
     src/processing/recon/LeapCorCalibrator.cpp
     src/processing/recon/ReconAcquisitionGeometry.cpp
+    src/processing/recon/ReconSessionExportBridge.cpp
     src/processing/recon/LeapVCenterCalibrator.cpp
     src/processing/recon/ReconVCenterPreScan.cpp
     src/processing/recon/ReconBatchQueue.h

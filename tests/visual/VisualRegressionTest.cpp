@@ -13,7 +13,10 @@
 #include "ui/dialogs/HelicalReconPreviewWidgets.h"
 #include "ui/dialogs/HelicalReconStudio.h"
 #include "ui/dialogs/HelicalReconStudioInternal.h"
+#include "processing/helical/HelicalDatasetIO.h"
 #include "processing/recon/LeapReconBackend.h"
+#include <QCryptographicHash>
+#include <QThread>
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/dialogs/LoginDialog.h"
 #include "ui/dialogs/SettingsDialog.h"
@@ -2332,6 +2335,180 @@ TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
         EXPECT_NEAR(studioDlg->batchQueueItems()[1].customGeometry.txOffset.effectiveTauMm(), -6.0, 1e-6);
         EXPECT_NEAR(studioDlg->batchQueueItems()[2].customGeometry.txOffset.effectiveTauMm(), 0.0, 1e-6);
         EXPECT_FALSE(studioDlg->batchQueueItems()[2].customGeometry.txOffset.enabled);
+
+        // 3c) Real Qt Studio UI: Direct-before-load persistence, locked edits, mixed TX+Circular Apply-to-All,
+        //     Direct<->Auto<->Manual single-row round-trip, and Aborted TX v1 official export rejection!
+        {
+            auto makeV1Dir = [&](const QString &path, bool tx, bool aborted) {
+                QDir().mkpath(QDir(path).filePath(QStringLiteral("Projections")));
+                std::vector<float> pix(80 * 48, 25000.0f);
+                QJsonObject det{
+                    {QStringLiteral("model"), QStringLiteral("Varex")},
+                    {QStringLiteral("modeId"), QStringLiteral("M0")},
+                    {QStringLiteral("binX"), 1}, {QStringLiteral("binY"), 1},
+                    {QStringLiteral("rawWidth"), 80}, {QStringLiteral("rawHeight"), 64},
+                    {QStringLiteral("pixelWidthMm"), 1.0}, {QStringLiteral("pixelHeightMm"), 1.0},
+                    {QStringLiteral("clockwiseDegrees"), 0},
+                    {QStringLiteral("flipX"), false}, {QStringLiteral("flipY"), false},
+                    {QStringLiteral("roi"), QJsonArray{0, 16, 80, 48}},
+                    {QStringLiteral("opticalPrincipalPointRawPx"), QJsonArray{39.5, 31.5}},
+                    {QStringLiteral("principalPointOutputPx"), QJsonArray{39.5, 15.5}},
+                    {QStringLiteral("corInitMode"), QStringLiteral("PendingAuto")},
+                    {QStringLiteral("corResidualPx"), 0.0}};
+                QJsonObject geomObj{{QStringLiteral("geomCalibVersion"), QStringLiteral("cal-ui")},
+                                    {QStringLiteral("sodMm"), 200.0}, {QStringLiteral("sddMm"), 400.0},
+                                    {QStringLiteral("detector"), det}};
+                if (tx) {
+                    geomObj.insert(QStringLiteral("tx"),
+                                   QJsonObject{{QStringLiteral("txCenterMm"), 120.0},
+                                               {QStringLiteral("txActualMm"), 130.0},
+                                               {QStringLiteral("txSignToDetectorU"), 1},
+                                               {QStringLiteral("txPoseSource"), QStringLiteral("Measured")},
+                                               {QStringLiteral("txPoseTrusted"), true}});
+                }
+                QJsonObject root{
+                    {QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session/v1")},
+                    {QStringLiteral("schemaVersion"), 1},
+                    {QStringLiteral("runId"), tx ? QStringLiteral("ui_tx") : QStringLiteral("ui_circ")},
+                    {QStringLiteral("scanKind"), tx ? QStringLiteral("TxOffsetCBCT") : QStringLiteral("CircularCBCT")},
+                    {QStringLiteral("plannedTrajectory"),
+                     QJsonObject{{QStringLiteral("plannedProjectionCount"), 4},
+                                 {QStringLiteral("projsPerTurn"), 4},
+                                 {QStringLiteral("plannedStartAngleDeg"), 0.0},
+                                 {QStringLiteral("plannedAngularSpanDeg"), 360.0},
+                                 {QStringLiteral("rotationDir"), QStringLiteral("CW")}}},
+                    {QStringLiteral("geometry"), geomObj},
+                    {QStringLiteral("intensity"),
+                     QJsonObject{{QStringLiteral("domain"), QStringLiteral("CorrectedCounts")},
+                                 {QStringLiteral("pixelType"), QStringLiteral("UInt16")},
+                                 {QStringLiteral("storageContainer"), QStringLiteral("tiff")},
+                                 {QStringLiteral("calibrationScale"), QJsonObject{{QStringLiteral("effectiveAirI0"), 40000.0}}},
+                                 {QStringLiteral("appliedCorrections"),
+                                  QJsonObject{{QStringLiteral("offsetApplied"), true},
+                                              {QStringLiteral("gainApplied"), true},
+                                              {QStringLiteral("defectMapApplied"), true}}}}}};
+                const QByteArray sessBytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
+                QFile sf(QDir(path).filePath(QStringLiteral("scan_session.json")));
+                ASSERT_TRUE(sf.open(QIODevice::WriteOnly));
+                sf.write(sessBytes);
+                sf.close();
+
+                for (int i = 0; i < 4; ++i) {
+                    const QString rel = QStringLiteral("Projections/P_%1.tif").arg(i + 1);
+                    const QString abs = QDir(path).filePath(rel);
+                    ASSERT_TRUE(ct::helical::saveSliceTiffUInt16(abs, pix.data(), 80, 48, 1.0, 0.0f, 65535.0f));
+                    QFile tf(abs);
+                    ASSERT_TRUE(tf.open(QIODevice::ReadOnly));
+                    const QByteArray tb = tf.readAll();
+                    QJsonObject line{
+                        {QStringLiteral("schemaVersion"), 1},
+                        {QStringLiteral("runId"), root.value(QStringLiteral("runId")).toString()},
+                        {QStringLiteral("projectionIndex"), i + 1},
+                        {QStringLiteral("sourceFrameRange"), QJsonArray{i + 1, i + 1}},
+                        {QStringLiteral("averagedFrames"), 1},
+                        {QStringLiteral("aggregationVersion"), QStringLiteral("v1")},
+                        {QStringLiteral("relativePath"), rel},
+                        {QStringLiteral("pixelFormat"), QStringLiteral("UInt16")},
+                        {QStringLiteral("storageContainer"), QStringLiteral("tiff")},
+                        {QStringLiteral("width"), 80}, {QStringLiteral("height"), 48},
+                        {QStringLiteral("byteLength"), tb.size()},
+                        {QStringLiteral("sha256"), QString::fromLatin1(QCryptographicHash::hash(tb, QCryptographicHash::Sha256).toHex())},
+                        {QStringLiteral("appliedCorrections"), QJsonObject{{QStringLiteral("offsetApplied"), true},
+                                                                           {QStringLiteral("gainApplied"), true},
+                                                                           {QStringLiteral("defectMapApplied"), true}}},
+                        {QStringLiteral("cumulativeAngleDeg"), static_cast<double>(i) * 90.0},
+                        {QStringLiteral("szMm"), 0.0}, {QStringLiteral("dzMm"), 0.0},
+                        {QStringLiteral("txMm"), tx ? 130.0 : 120.0},
+                        {QStringLiteral("poseSource"), QStringLiteral("Measured")},
+                        {QStringLiteral("poseTrusted"), true}};
+                    QFile jf(QDir(path).filePath(QStringLiteral("projections.committed.jsonl")));
+                    ASSERT_TRUE(jf.open(QIODevice::WriteOnly | QIODevice::Append));
+                    jf.write(QJsonDocument(line).toJson(QJsonDocument::Compact) + "\n");
+                }
+                QJsonObject fin{
+                    {QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session-final/v1")},
+                    {QStringLiteral("schemaVersion"), 1},
+                    {QStringLiteral("runId"), root.value(QStringLiteral("runId")).toString()},
+                    {QStringLiteral("status"), aborted ? QStringLiteral("Aborted") : QStringLiteral("Completed")},
+                    {QStringLiteral("scanSessionSha256"), QString::fromLatin1(QCryptographicHash::hash(sessBytes, QCryptographicHash::Sha256).toHex())},
+                    {QStringLiteral("plannedProjectionCount"), 4},
+                    {QStringLiteral("committedUniqueCount"), 4},
+                    {QStringLiteral("publishable"), !aborted}};
+                QFile ff(QDir(path).filePath(QStringLiteral("session_final.json")));
+                ASSERT_TRUE(ff.open(QIODevice::WriteOnly));
+                ff.write(QJsonDocument(fin).toJson(QJsonDocument::Indented));
+            };
+
+            const QString txDir = txTmp.filePath(QStringLiteral("v1_ui_tx_aborted"));
+            const QString circDir = txTmp.filePath(QStringLiteral("v1_ui_circ"));
+            const QString abOutDir = txTmp.filePath(QStringLiteral("v1_ui_aborted_out"));
+            makeV1Dir(txDir, true, true);
+            makeV1Dir(circDir, false, false);
+
+            // Pre-select Direct BEFORE loading directory -> must stay Direct & immediately show (39.5, 15.5) with locked edits!
+            studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+            studioDlg->loadDirectory(txDir);
+            for (int w = 0; w < 200 && studioDlg->isStudioBusy(); ++w) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                QThread::msleep(10);
+            }
+            QCoreApplication::processEvents();
+            EXPECT_EQ(studioDlg->centerPolicyInUi(), ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+            EXPECT_FALSE(studioDlg->isAutoCorButtonEnabled());
+            EXPECT_TRUE(studioDlg->isCenterEditLocked());
+            EXPECT_NEAR(studioDlg->readGeometryFromUi().uCorPx, 39.5, 1e-6);
+            EXPECT_NEAR(studioDlg->readGeometryFromUi().vCenterPx, 15.5, 1e-6);
+            EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("39.500")));
+            EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("15.500")));
+
+            // Studio official export on Aborted TX v1 archive MUST fail cleanly with 0 TIFFs & 0 recon_metadata.json!
+            QDir().mkpath(abOutDir);
+            studioDlg->startStudioExportToDir(abOutDir);
+            for (int w = 0; w < 200 && studioDlg->isStudioBusy(); ++w) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                QThread::msleep(10);
+            }
+            QCoreApplication::processEvents();
+            EXPECT_TRUE(QDir(abOutDir).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+            EXPECT_FALSE(QFileInfo::exists(QDir(abOutDir).filePath(QStringLiteral("recon_metadata.json"))));
+
+            // Mixed non-custom queue [TX, Circular] -> Apply to All from TX+Direct -> TX keeps (10,true), Circular keeps (0,false),
+            // both have centerPolicy=Direct & autoCor=false; then single-row round-trip Direct->Auto->Manual->Direct!
+            ct::recon::BatchQueueItem qTx, qCirc;
+            qTx.inputDir = txDir; qTx.displayName = QStringLiteral("ui_tx"); qTx.useCustomGeometry = false;
+            qCirc.inputDir = circDir; qCirc.displayName = QStringLiteral("ui_circ"); qCirc.useCustomGeometry = false;
+            studioDlg->setBatchQueueItems({qTx, qCirc}, 0);
+            studioDlg->applyGeometryToAllBatchRows();
+            ASSERT_EQ(studioDlg->batchQueueItems().size(), 2u);
+            EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.txOffset.effectiveTauMm(), 10.0, 1e-6);
+            EXPECT_TRUE(studioDlg->batchQueueItems()[0].customGeometry.offsetScan);
+            EXPECT_EQ(studioDlg->batchQueueItems()[0].centerPolicy, ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+            EXPECT_FALSE(studioDlg->batchQueueItems()[0].autoCor);
+            EXPECT_NEAR(studioDlg->batchQueueItems()[1].customGeometry.txOffset.effectiveTauMm(), 0.0, 1e-6);
+            EXPECT_FALSE(studioDlg->batchQueueItems()[1].customGeometry.offsetScan);
+            EXPECT_EQ(studioDlg->batchQueueItems()[1].centerPolicy, ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+            EXPECT_FALSE(studioDlg->batchQueueItems()[1].autoCor);
+
+            // Round-trip Direct -> Auto -> Manual -> Direct on row 0
+            studioDlg->selectBatchRow(0);
+            studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AutoCalibrate);
+            studioDlg->saveConfigToBatchRow();
+            EXPECT_EQ(studioDlg->batchQueueItems()[0].centerPolicy, ct::recon::ReconCenterPolicy::AutoCalibrate);
+            EXPECT_TRUE(studioDlg->batchQueueItems()[0].autoCor);
+            EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.txOffset.effectiveTauMm(), 10.0, 1e-6);
+
+            studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+            studioDlg->saveConfigToBatchRow();
+            EXPECT_EQ(studioDlg->batchQueueItems()[0].centerPolicy, ct::recon::ReconCenterPolicy::ManualFixed);
+            EXPECT_FALSE(studioDlg->batchQueueItems()[0].autoCor);
+            EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.txOffset.effectiveTauMm(), 10.0, 1e-6);
+
+            studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+            studioDlg->saveConfigToBatchRow();
+            EXPECT_EQ(studioDlg->batchQueueItems()[0].centerPolicy, ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+            EXPECT_FALSE(studioDlg->batchQueueItems()[0].autoCor);
+            EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.txOffset.effectiveTauMm(), 10.0, 1e-6);
+        }
 
         // Delete-edited-row regression (PR #21 review 6534262146 #1):
         // Apply custom +6 mm row A -> delete row A -> select normal zero-offset row B (useCustomGeometry=false)

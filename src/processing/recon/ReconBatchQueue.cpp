@@ -6,6 +6,7 @@
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconRouter.h"
 #include "processing/recon/ReconScheduler.h"
+#include "processing/recon/ReconSessionExportBridge.h"
 #include "processing/recon/ReconVCenterCalibrator.h"
 
 #include <QDateTime>
@@ -290,7 +291,24 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
 
         ReconGeometry geom = item.useCustomGeometry ? item.customGeometry : info.detectedGeometry;
         geom.totalFrames = actualFrames;
-        if (item.useCustomGeometry) {
+        if (info.isSessionV1Archive) {
+            // Preserve immutable v1 archive hardware geometry (measured TX, offsetScan, modality,
+            // detector/trajectory, intensity domain) and inherit ONLY shared recon recipe fields.
+            const ReconGeometry &srcTpl = item.useCustomGeometry ? item.customGeometry : geom;
+            applySharedTemplatePreservingScanHardware(srcTpl, info, &geom);
+            if (!item.useCustomGeometry) {
+                geom.artifacts = options.artifactsTemplate;
+                geom.filterKernel = options.cbctFilterKernel;
+                geom.projectorModel = options.cbctProjectorModel;
+                geom.shortScanMode = options.cbctShortScanMode;
+            }
+            geom.totalFrames = actualFrames;
+        } else if (item.useCustomGeometry) {
+            if (info.detectedGeometry.txOffset.enabled ||
+                std::abs(info.detectedGeometry.txOffset.mechanicalOffsetMm()) > 1e-6) {
+                geom.txOffset = info.detectedGeometry.txOffset;
+                geom.offsetScan = true;
+            }
             if (geom.modality == ReconModality::Helical) {
                 if (geom.projsPerTurn <= 0 || geom.projsPerTurn > actualFrames) {
                     geom.projsPerTurn = std::min(1440, actualFrames);
@@ -332,7 +350,8 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
                 geom.filterKernel = options.cbctFilterKernel;
                 geom.projectorModel = options.cbctProjectorModel;
                 geom.shortScanMode = options.cbctShortScanMode;
-                geom.offsetScan = options.cbctOffsetScan;
+                const bool hasScanTx = geom.txOffset.enabled || std::abs(geom.txOffset.effectiveTauMm()) > 1e-4;
+                geom.offsetScan = hasScanTx ? true : (geom.offsetScan || options.cbctOffsetScan);
             } else {
                 geom.darkFlat.darkMode = DarkFieldMode::None;
                 geom.darkFlat.darkExternalPath.clear();
@@ -416,14 +435,16 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             continue;
         }
 
-        // 2) Estimate dark/flat fields (gracefully fall back if external template file doesn't match this scan's dims)
+        // 2) Estimate dark/flat fields (skip for v1 archives unless auto-ROI/preview needs temporary scouts;
+        //    v1 official export strictly validates its own intensity domain & effectiveAirI0!)
         DarkFlatCache dfCache;
         QString dfErr;
-        if (!ensureDarkFlatFields(info, geom, &dfCache, &dfErr)) {
+        const bool needOfflineDarkFlat = !info.isSessionV1Archive || item.autoRoi || static_cast<bool>(previewCb);
+        if (needOfflineDarkFlat && !ensureDarkFlatFields(info, geom, &dfCache, &dfErr)) {
             const bool hadExternal =
                 (geom.darkFlat.darkMode == DarkFieldMode::ExternalFile) ||
                 (geom.darkFlat.airMode == AirFieldMode::ExternalFile);
-            if (hadExternal && !(cancelFlag && cancelFlag->load())) {
+            if (!info.isSessionV1Archive && hadExternal && !(cancelFlag && cancelFlag->load())) {
                 ct::logging::warn("recon.batch_queue",
                                   "External dark/flat incompatible for '{}' ({}); falling back to auto pure air",
                                   item.displayName.toStdString(), dfErr.toStdString());
@@ -435,7 +456,8 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
                 dfErr.clear();
             }
         }
-        if (!dfCache.key.valid && !ensureDarkFlatFields(info, geom, &dfCache, &dfErr)) {
+        if (needOfflineDarkFlat && !info.isSessionV1Archive && !dfCache.key.valid &&
+            !ensureDarkFlatFields(info, geom, &dfCache, &dfErr)) {
             item.state = (cancelFlag && cancelFlag->load()) ? BatchQueueItemState::Canceled : BatchQueueItemState::Failed;
             item.errorText = dfErr;
             item.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tItem0).count();
@@ -464,7 +486,8 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
         ReconRoiBox corSearchRoi = fullFovRoi;
         double corZMm = (!item.autoRoi && workingManualRoi.depthMm() > 1e-3) ? workingManualRoi.centerZMm()
                                                                              : fullFovRoi.centerZMm();
-        if (item.autoRoi || runAutoSearch || static_cast<bool>(previewCb)) {
+        if ((item.autoRoi || (runAutoSearch && !info.isSessionV1Archive) || static_cast<bool>(previewCb)) &&
+            dfCache.key.valid) {
             emitProgress(BatchQueueItemState::Scanning, QStringLiteral("Building 4-angle orthogonal scouts..."));
             scouts = backend->buildOrthogonalScouts(info, geom, dfCache.darkPixels, dfCache.airPixels, cancelFlag);
             if (cancelFlag && cancelFlag->load()) {
@@ -489,9 +512,10 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
         }
 
         // 4) Joint calibration stage: high-accuracy multi-Z vertical center (vCenterPx) -> horizontal COR
-        //    Completely bypassed in AcquisitionGeometryDirect and ManualFixed modes (zero image search!).
+        //    Completely bypassed in AcquisitionGeometryDirect and ManualFixed modes (zero image search!),
+        //    and delegated to session-native finalization for ctstudio-recon-session/v1 archives.
         item.corZMm = corZMm;
-        if (runAutoSearch) {
+        if (runAutoSearch && !info.isSessionV1Archive) {
             item.state = BatchQueueItemState::CalibratingCor;
             if (itemUpdatedCb) itemUpdatedCb(idx, item);
             emitProgress(BatchQueueItemState::CalibratingCor,
@@ -593,7 +617,7 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
                 helical::clearHelicalProjectionCache();
                 continue;
             }
-        } else if (!useAcqDirect) {
+        } else if (!useAcqDirect && !runAutoSearch) {
             if (item.manualCorPx > 0.01 && std::isfinite(item.manualCorPx)) {
                 geom.uCorPx = item.manualCorPx;
             }
@@ -630,7 +654,7 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
         item.volumeDimsText = QStringLiteral("%1×%2×%3").arg(nx).arg(ny).arg(nz);
 
         // Live center-slice preview callback for unattended operator inspection
-        if (previewCb) {
+        if (previewCb && dfCache.key.valid) {
             const ReconSliceResult centerSlice = backend->reconstructSingleSlice(
                 info, geom, finalRoi, dfCache.darkPixels, dfCache.airPixels,
                 corZMm, itemHwProfile, cancelFlag, nullptr);
@@ -651,6 +675,9 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
         }
 
         // 6) Full volume slab reconstruction & resume-safe export
+        //    For ctstudio-recon-session/v1 archives, ALWAYS enforce the standard session finalization
+        //    pipeline (final manifest, per-frame SHA-256, pose trust, TX drift, stationCalibrated,
+        //    effectiveAirI0, and TX/ROI coverage) regardless of centerPolicy!
         item.state = BatchQueueItemState::Reconstructing;
         if (itemUpdatedCb) itemUpdatedCb(idx, item);
         emitProgress(BatchQueueItemState::Reconstructing, QStringLiteral("Reconstructing full volume..."));
@@ -659,10 +686,25 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
         expOpts.outputDir = item.outputDir;
         expOpts.backend = itemBackendKind;
 
-        const ReconBatchResult batchRes = backend->reconstructVolumeBatch(
-            info, geom, finalRoi, dfCache.darkPixels, dfCache.airPixels, expOpts,
-            itemHwProfile, options.hardwareOverrides, cancelFlag,
-            [&](const ReconProgress &p) { emitProgress(BatchQueueItemState::Reconstructing, p.stageText, p); });
+        ReconBatchResult batchRes;
+        if (info.isSessionV1Archive) {
+            const SessionV1ExportOutcome v1Out = exportSessionV1OfficialVolume(
+                info.sessionV1RootDir, geom, finalRoi, expOpts, itemHwProfile, cancelFlag,
+                [&](const ReconProgress &p) { emitProgress(BatchQueueItemState::Reconstructing, p.stageText, p); });
+            batchRes = v1Out.batchResult;
+            if (v1Out.effectiveUCorPx > 0.0 || v1Out.batchResult.ok) {
+                item.calibratedCorPx = v1Out.effectiveUCorPx;
+                item.calibratedVCenterPx = v1Out.effectiveVCenterPx;
+            }
+            if (!v1Out.centerSourceText.isEmpty()) item.centerSourceText = v1Out.centerSourceText;
+            item.vCenterSearchCalls = v1Out.vCenterSearchCalls;
+            item.corSearchCalls = v1Out.corSearchCalls;
+        } else {
+            batchRes = backend->reconstructVolumeBatch(
+                info, geom, finalRoi, dfCache.darkPixels, dfCache.airPixels, expOpts,
+                itemHwProfile, options.hardwareOverrides, cancelFlag,
+                [&](const ReconProgress &p) { emitProgress(BatchQueueItemState::Reconstructing, p.stageText, p); });
+        }
 
         item.slicesWritten = batchRes.slicesWritten;
         item.slicesSkipped = batchRes.slicesSkipped;

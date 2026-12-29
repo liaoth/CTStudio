@@ -662,6 +662,8 @@ QString computeReconOptionsDigestSha256(const ReconSessionHeader &header,
     hashI64(h, static_cast<int>(header.rotationDir));
     hashF64Bits(h, header.plannedAngularSpanDeg);
     hashI64(h, static_cast<int>(opts.centerPolicy));
+    hashI64(h, opts.hasManualUCorOverride ? 1 : 0);
+    if (opts.hasManualUCorOverride) hashF64Bits(h, opts.manualUCorOverridePx);
     hashF64Bits(h, header.detector.principalPointOutputX);
     hashF64Bits(h, header.detector.principalPointOutputY);
     hashF64Bits(h, header.detector.corResidualPx);
