@@ -252,4 +252,9 @@ bool publishStagedResultSetTransactionally(const QString &stageDir,
                                            const PublishFinalVerifySpec &finalVerify = {},
                                            const std::function<void()> &beforePhase1Hook = {});
 
+// Optional deterministic test synchronization hook invoked inside LeapReconBatch's per-view
+// projection read loop (slabIdx, viewIdx, beforeStreamNext) to inject mid-slab cancellation
+// without sleep timers.
+void setLeapBatchProjectionLoopHookForTest(std::function<void(int slabIdx, int viewIdx, bool beforeStreamNext)> hook);
+
 } // namespace ct::recon::detail

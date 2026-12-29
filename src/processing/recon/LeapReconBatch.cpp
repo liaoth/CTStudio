@@ -7,6 +7,7 @@
 #include "processing/recon/ReconArtifactStages.h"
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconPhase2Helpers.h"
+#include "processing/recon/ReconNonV1PublishInternal.h"
 #include "processing/recon/ReconScheduler.h"
 #include "processing/recon/ReconSessionExportBridge.h"
 
@@ -29,6 +30,25 @@
 
 namespace ct::recon {
 namespace {
+
+std::mutex &leapProjLoopHookMutex() {
+    static std::mutex m;
+    return m;
+}
+
+std::function<void(int, int, bool)> &leapProjLoopHookStorage() {
+    static std::function<void(int, int, bool)> fn;
+    return fn;
+}
+
+void invokeLeapProjLoopHookIfSet(int slabIdx, int viewIdx, bool beforeStreamNext) {
+    std::function<void(int, int, bool)> fn;
+    {
+        std::lock_guard<std::mutex> lk(leapProjLoopHookMutex());
+        fn = leapProjLoopHookStorage();
+    }
+    if (fn) fn(slabIdx, viewIdx, beforeStreamNext);
+}
 
 std::vector<double> buildMultiZProbePositions(const ReconRoiBox &roi, double voxH, int totalNz) {
     const double zLo = roi.zMinMm + 0.5 * voxH;
@@ -475,15 +495,26 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
         if (!pendingWrite.valid()) return true;
         return commitWrittenSlab(pendingWrite.get());
     };
+    // Centralized cancel finalizer: ensures any in-flight async slab write and metadata ledger commit
+    // finish cleanly before generating the authoritative in-memory executionProof. If the async write
+    // or ledger commit failed, preserves the real error instead of masking it as cancellation.
+    auto finalizeCancel = [&]() -> ReconBatchResult {
+        if (!flushPendingWrite()) {
+            out.ok = false;
+            out.canceled = false;
+            return out;
+        }
+        populateProof();
+        out.ok = false;
+        out.canceled = true;
+        out.errorText = QStringLiteral("Canceled");
+        return out;
+    };
 
     try {
         for (int slabIdx = 0; slabIdx < totalSlabs; ++slabIdx) {
             if (cancelFlag && cancelFlag->load()) {
-                flushPendingWrite();
-                populateProof();
-                out.canceled = true;
-                out.errorText = QStringLiteral("Canceled");
-                return out;
+                return finalizeCancel();
             }
             if (!info.isSessionV1Archive &&
                 !verifyDatasetIdentityOnDisk(info.directory, info.directory,
@@ -561,15 +592,18 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                     static_cast<std::size_t>(subRows) * static_cast<std::size_t>(effGeom.detCols);
 
                 for (int i = 0; i < numAngles; ++i) {
+                    invokeLeapProjLoopHookIfSet(slabIdx, i, /*beforeStreamNext=*/false);
                     if (cancelFlag && cancelFlag->load()) {
-                        flushPendingWrite();
-                        out.canceled = true;
-                        out.errorText = QStringLiteral("Canceled");
-                        return out;
+                        return finalizeCancel();
                     }
+                    invokeLeapProjLoopHookIfSet(slabIdx, i, /*beforeStreamNext=*/true);
                     std::shared_ptr<const std::vector<float>> fp;
                     QString ioErr;
                     if (!stream.next(static_cast<std::size_t>(i), &fp, &ioErr) || !fp) {
+                        if ((cancelFlag && cancelFlag->load()) &&
+                            (ioErr.isEmpty() || ioErr == QStringLiteral("Canceled"))) {
+                            return finalizeCancel();
+                        }
                         flushPendingWrite();
                         out.errorText = ioErr.isEmpty() ? QStringLiteral("Projection load failed at view %1").arg(i) : ioErr;
                         return out;
@@ -606,6 +640,10 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                                                          roi.centerXMm(), roi.centerYMm(), slabCenterZ,
                                                          projSlab.data(), volSlab->data(), useGpu, gpuId,
                                                          cancelFlag, &out.errorText)) {
+                if ((cancelFlag && cancelFlag->load()) &&
+                    (out.errorText.isEmpty() || out.errorText == QStringLiteral("Canceled"))) {
+                    return finalizeCancel();
+                }
                 flushPendingWrite();
                 return out;
             }
@@ -698,5 +736,14 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
     }
     return out;
 }
+
+namespace detail {
+
+void setLeapBatchProjectionLoopHookForTest(std::function<void(int slabIdx, int viewIdx, bool beforeStreamNext)> hook) {
+    std::lock_guard<std::mutex> lk(leapProjLoopHookMutex());
+    leapProjLoopHookStorage() = std::move(hook);
+}
+
+} // namespace detail
 
 } // namespace ct::recon

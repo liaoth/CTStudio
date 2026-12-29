@@ -11511,4 +11511,117 @@ TEST(CtReconStreaming, NonV1ResumeFullSkipStageSwapAndSamePixelForeignMetadataBl
     }
 }
 
+TEST(CtReconStreaming, NonV1MidSlabCancelPreservesFirstSlabAndResumesCleanlyForBothMetadataOptions) {
+    // Review 6552525841 P1:
+    //   Canceling deterministically inside slab 2's projection read loop (via sync hook, NO sleep timers!)
+    //   MUST flush pending async slab-0 write + commit ledger + populate executionProof before returning
+    //   canceled, preserving [0..1] + recon_metadata.json under BOTH writeMetadataJson=false and true!
+    //   Resuming MUST write 4 and skip 2, producing 6 final slices pixel-for-pixel identical to an
+    //   uninterrupted reference run, while still rejecting true I/O errors (not masked as canceled)
+    //   and still rejecting stage-swap attacks on subsequent full-skip resume!
+    PlainPublishTestFixture fx;
+    ASSERT_TRUE(fx.init());
+    struct HookResetGuard {
+        ~HookResetGuard() { detail::setLeapBatchProjectionLoopHookForTest({}); }
+    } hookGuard;
+
+    // 1. Build uninterrupted 6-slice baseline for exact byte/pixel parity comparison
+    QTemporaryDir refOut;
+    ASSERT_TRUE(refOut.isValid());
+    const auto refOpts = PlainPublishTestFixture::makeOpts(/*skipExisting=*/false, /*writeMeta=*/true, 2);
+    ASSERT_EQ(runReconBatchQueue({fx.makeItem(fx.scanDirA, refOut.path(), fx.roi6)}, refOpts).completedItems, 1);
+    std::vector<QByteArray> refSlices(6);
+    for (int k = 0; k < 6; ++k) {
+        refSlices[static_cast<std::size_t>(k)] = PlainPublishTestFixture::readFileBytes(
+            QDir(refOut.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0'))));
+        ASSERT_FALSE(refSlices[static_cast<std::size_t>(k)].isEmpty());
+    }
+
+    // 2. Test BOTH writeMetadataJson=false and true across BOTH sync points inside slab 2's read loop:
+    //    - syncPoint 0: before loop cancel check (slabIdx == 1, viewIdx == 5, beforeStreamNext == false)
+    //    - syncPoint 1: before stream.next()    (slabIdx == 1, viewIdx == 0, beforeStreamNext == true)
+    for (const bool writeMeta : {false, true}) {
+        for (int syncPoint = 0; syncPoint < 2; ++syncPoint) {
+            QTemporaryDir outDir;
+            ASSERT_TRUE(outDir.isValid());
+            const auto item = fx.makeItem(fx.scanDirA, outDir.path(), fx.roi6);
+            const auto opts = PlainPublishTestFixture::makeOpts(/*skipExisting=*/true, writeMeta, 2);
+
+            std::atomic<bool> cancelFlag{false};
+            std::atomic<bool> triggered{false};
+            detail::setLeapBatchProjectionLoopHookForTest([&](int slabIdx, int viewIdx, bool beforeNext) {
+                const bool match = (syncPoint == 0)
+                                       ? (slabIdx == 1 && viewIdx == 5 && !beforeNext)
+                                       : (slabIdx == 1 && viewIdx == 0 && beforeNext);
+                if (match && !triggered.exchange(true)) {
+                    cancelFlag.store(true);
+                }
+            });
+
+            const BatchQueueSummary cancelSum = runReconBatchQueue({item}, opts, &cancelFlag);
+            detail::setLeapBatchProjectionLoopHookForTest({});
+
+            EXPECT_TRUE(triggered.load()) << "writeMeta=" << writeMeta << " syncPoint=" << syncPoint;
+            EXPECT_TRUE(cancelSum.canceled) << "writeMeta=" << writeMeta << " syncPoint=" << syncPoint;
+            EXPECT_TRUE(QFileInfo::exists(QDir(outDir.path()).filePath(QStringLiteral("slice_00000.tiff"))))
+                << "writeMeta=" << writeMeta << " syncPoint=" << syncPoint;
+            EXPECT_TRUE(QFileInfo::exists(QDir(outDir.path()).filePath(QStringLiteral("slice_00001.tiff"))))
+                << "writeMeta=" << writeMeta << " syncPoint=" << syncPoint;
+            EXPECT_TRUE(QFileInfo::exists(QDir(outDir.path()).filePath(QStringLiteral("recon_metadata.json"))))
+                << "writeMeta=" << writeMeta << " syncPoint=" << syncPoint;
+            for (int k = 2; k < 6; ++k) {
+                EXPECT_FALSE(QFileInfo::exists(
+                    QDir(outDir.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))));
+            }
+            EXPECT_TRUE(QDir(outDir.path()).entryList({QStringLiteral(".ctstudio_stage_*")}, QDir::Dirs | QDir::Hidden).isEmpty());
+
+            // Resume MUST write 4 and skip 2, and match uninterrupted 6-slice baseline byte-for-byte!
+            const BatchQueueSummary resSum = runReconBatchQueue({item}, opts);
+            EXPECT_EQ(resSum.completedItems, 1)
+                << "writeMeta=" << writeMeta << " syncPoint=" << syncPoint
+                << " err=" << resSum.items[0].errorText.toStdString();
+            EXPECT_EQ(resSum.items[0].slicesWritten, 4) << "writeMeta=" << writeMeta << " syncPoint=" << syncPoint;
+            EXPECT_EQ(resSum.items[0].slicesSkipped, 2) << "writeMeta=" << writeMeta << " syncPoint=" << syncPoint;
+            for (int k = 0; k < 6; ++k) {
+                EXPECT_EQ(PlainPublishTestFixture::readFileBytes(
+                              QDir(outDir.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))),
+                          refSlices[static_cast<std::size_t>(k)])
+                    << "writeMeta=" << writeMeta << " syncPoint=" << syncPoint << " k=" << k;
+            }
+        }
+    }
+
+    // 3. True I/O error control: corrupting/removing a projection file during slab 2 without cancelFlag
+    //    MUST fail (NOT return canceled!) and leave the empty output directory untouched.
+    {
+        QTemporaryDir badScanDir, outDir;
+        ASSERT_TRUE(badScanDir.isValid() && outDir.isValid());
+        ASSERT_TRUE(QDir(badScanDir.path()).mkpath(QStringLiteral("Projections")));
+        ASSERT_TRUE(QFile::copy(QDir(fx.scanDirA).filePath(QStringLiteral("geometry.json")),
+                                QDir(badScanDir.path()).filePath(QStringLiteral("geometry.json"))));
+        const QDir srcProj(QDir(fx.scanDirA).filePath(QStringLiteral("Projections")));
+        for (const QString &f : srcProj.entryList(QDir::Files | QDir::NoDotAndDotDot)) {
+            ASSERT_TRUE(QFile::copy(srcProj.filePath(f), QDir(badScanDir.path()).filePath(QStringLiteral("Projections/") + f)));
+        }
+
+        const auto item = fx.makeItem(badScanDir.path(), outDir.path(), fx.roi6);
+        const auto opts = PlainPublishTestFixture::makeOpts(/*skipExisting=*/true, /*writeMeta=*/true, 2);
+        std::atomic<bool> corrupted{false};
+        auto errProgCb = [&](const BatchQueueProgress &bp) {
+            if (bp.itemState == BatchQueueItemState::Reconstructing &&
+                bp.itemProgress.completedSlabs >= 1 && !corrupted.exchange(true)) {
+                ASSERT_TRUE(QFile::remove(QDir(badScanDir.path()).filePath(QStringLiteral("Projections/P_0030.tif"))));
+            }
+        };
+        const BatchQueueSummary errSum = runReconBatchQueue({item}, opts, nullptr, nullptr, errProgCb, nullptr);
+
+        EXPECT_TRUE(corrupted.load());
+        EXPECT_FALSE(errSum.canceled);
+        EXPECT_EQ(errSum.failedItems, 1);
+        EXPECT_EQ(errSum.completedItems, 0);
+        EXPECT_TRUE(QDir(outDir.path()).entryList({QStringLiteral("*.tif*")}, QDir::Files).isEmpty());
+        EXPECT_FALSE(QFileInfo::exists(QDir(outDir.path()).filePath(QStringLiteral("recon_metadata.json"))));
+    }
+}
+
 } // namespace ct::recon

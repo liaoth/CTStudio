@@ -742,7 +742,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     res.slicesWritten = writtenSlices.load();
     res.slicesSkipped = skippedSlices.load();
     res.elapsedSec = static_cast<double>(totalTimer.elapsed()) * 0.001;
-    res.canceled = (cancelFlag && cancelFlag->load());
+    res.canceled = !failed.load() && (cancelFlag && cancelFlag->load());
     res.errorText = firstError;
     res.ok = !failed.load() && !res.canceled;
     if (trackMeta && (res.ok || res.canceled)) {
