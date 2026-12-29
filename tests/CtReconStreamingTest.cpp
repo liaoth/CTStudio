@@ -11167,4 +11167,244 @@ TEST(CtReconStreaming, NonV1ResumeZeroByteSliceRecoveryAndMidRunSwapMatrix) {
     }
 }
 
+TEST(CtReconStreaming, NonV1ForeignValidMetadataSwapRejectedBeforePublishAndBeforePhase1) {
+    // Review 6551568802 Blocker #1:
+    //   Swapping staged recon_metadata.json with another VALID job's unmodified JSON (B1: 4 slices;
+    //   B2: 6 slices width 34) MUST fail and preserve prior volume A byte-for-byte (residual=0) under BOTH:
+    //     - timing=0: swapped AFTER validateStagedOutputsBeforePublish & BEFORE publishStagedResultSetTransactionally;
+    //     - timing=1: swapped INSIDE beforePhase1Hook;
+    //   AND under BOTH withAnchor=false (pure expectedLedger + dimensions spec) and withAnchor=true!
+    PlainPublishTestFixture fx;
+    ASSERT_TRUE(fx.init());
+    const auto optsSeed = PlainPublishTestFixture::makeOpts(/*skipExisting=*/false, /*writeMeta=*/true, 2);
+    const ReconRoiBox roi4{-20.0, 20.0, -20.0, 20.0, -2.0, 2.0};   // 40x40x4
+    const ReconRoiBox roi34{-17.0, 17.0, -17.0, 17.0, -3.0, 3.0};  // 34x34x6
+
+    QTemporaryDir donorA, donorB4, donorB34;
+    ASSERT_TRUE(donorA.isValid() && donorB4.isValid() && donorB34.isValid());
+    ASSERT_EQ(runReconBatchQueue({fx.makeItem(fx.scanDirSib, donorA.path(), fx.roi6)}, optsSeed).completedItems, 1);
+    ASSERT_EQ(runReconBatchQueue({fx.makeItem(fx.scanDirA, donorB4.path(), roi4)}, optsSeed).completedItems, 1);
+    ASSERT_EQ(runReconBatchQueue({fx.makeItem(fx.scanDirA, donorB34.path(), roi34)}, optsSeed).completedItems, 1);
+    const QByteArray foreignB4Meta = PlainPublishTestFixture::readFileBytes(
+        QDir(donorB4.path()).filePath(QStringLiteral("recon_metadata.json")));
+    const QByteArray foreignB34Meta = PlainPublishTestFixture::readFileBytes(
+        QDir(donorB34.path()).filePath(QStringLiteral("recon_metadata.json")));
+    ASSERT_FALSE(foreignB4Meta.isEmpty() || foreignB34Meta.isEmpty());
+
+    for (int foreignKind = 0; foreignKind < 2; ++foreignKind) {
+        const QByteArray &foreignMeta = (foreignKind == 0) ? foreignB4Meta : foreignB34Meta;
+        for (int timing = 0; timing < 2; ++timing) {
+            for (const bool withAnchor : {false, true}) {
+                QTemporaryDir outDir;
+                ASSERT_TRUE(outDir.isValid());
+                ASSERT_EQ(runReconBatchQueue({fx.makeItem(fx.scanDirA, outDir.path(), fx.roi6)}, optsSeed).completedItems, 1);
+
+                std::vector<QByteArray> prior6(6);
+                for (int k = 0; k < 6; ++k) {
+                    prior6[static_cast<std::size_t>(k)] = PlainPublishTestFixture::readFileBytes(
+                        QDir(outDir.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0'))));
+                    ASSERT_FALSE(prior6[static_cast<std::size_t>(k)].isEmpty());
+                }
+                const QString metaPath = QDir(outDir.path()).filePath(QStringLiteral("recon_metadata.json"));
+                const QByteArray priorMeta = PlainPublishTestFixture::readFileBytes(metaPath);
+
+                const QString stageDir = QDir(outDir.path()).filePath(QStringLiteral(".ctstudio_stage_foreign_meta"));
+                ASSERT_TRUE(QDir().mkpath(stageDir));
+                for (int k = 0; k < 6; ++k) {
+                    const QString name = QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0'));
+                    ASSERT_TRUE(QFile::copy(QDir(donorA.path()).filePath(name), QDir(stageDir).filePath(name)));
+                }
+                const QString stageMeta = QDir(stageDir).filePath(QStringLiteral("recon_metadata.json"));
+                ASSERT_TRUE(QFile::copy(QDir(donorA.path()).filePath(QStringLiteral("recon_metadata.json")), stageMeta));
+
+                detail::ResumeTargetSnapshot snap;
+                bool canceled = false;
+                QString err;
+                ASSERT_TRUE(detail::captureStartupTargetSnapshot(
+                    outDir.path(), QStringLiteral("slice_"), 40, 40, 6, OutputBitDepth::UInt16,
+                    /*skipExistingSlabs=*/false, nullptr, &snap, &canceled, &err))
+                    << err.toStdString();
+
+                helical::OfflineSlabLedger stagedLedger;
+                std::vector<int> reqIndices;
+                detail::StagedMetadataAnchor anchor;
+                ASSERT_TRUE(detail::validateStagedOutputsBeforePublish(
+                    stageDir, QStringLiteral("slice_"), /*resOk=*/true, 40, 40, 6, OutputBitDepth::UInt16,
+                    nullptr, &stagedLedger, &reqIndices, &canceled, &err, withAnchor ? &anchor : nullptr))
+                    << err.toStdString();
+
+                std::vector<detail::CommitEntry> commitList;
+                std::vector<detail::EvictEntry> staleEvictions;
+                ASSERT_TRUE(detail::buildPublishPlanBeforeCommit(
+                    outDir.path(), stageDir, QStringLiteral("slice_"), 6,
+                    /*skipExistingSlabs=*/false, /*publishMetadata=*/true, snap, stagedLedger, reqIndices,
+                    &commitList, &staleEvictions, &err))
+                    << err.toStdString();
+
+                detail::PublishFinalVerifySpec finalSpec;
+                finalSpec.enabled = true;
+                finalSpec.filePrefix = QStringLiteral("slice_");
+                finalSpec.expectedNx = 40;
+                finalSpec.expectedNy = 40;
+                finalSpec.expectedNz = 6;
+                finalSpec.expectedBitDepth = OutputBitDepth::UInt16;
+                finalSpec.allowedIndices.insert(reqIndices.begin(), reqIndices.end());
+                finalSpec.expectedLedger = stagedLedger;
+                if (withAnchor) finalSpec.metaAnchor = anchor;
+
+                if (timing == 0) {
+                    writeBytesChecked(stageMeta, foreignMeta);
+                }
+                QString pubMeta, pubErr;
+                int residual = -1;
+                const bool ok = detail::publishStagedResultSetTransactionally(
+                    stageDir, outDir.path(), commitList, staleEvictions, /*publishMetadata=*/true,
+                    &pubMeta, &pubErr, &residual, finalSpec, [&]() {
+                        if (timing == 1) {
+                            writeBytesChecked(stageMeta, foreignMeta);
+                        }
+                    });
+
+                EXPECT_FALSE(ok) << "foreignKind=" << foreignKind << " timing=" << timing << " anchor=" << withAnchor;
+                EXPECT_EQ(residual, 0) << "foreignKind=" << foreignKind << " timing=" << timing;
+                EXPECT_FALSE(QDir(stageDir).exists());
+                for (int k = 0; k < 6; ++k) {
+                    EXPECT_EQ(PlainPublishTestFixture::readFileBytes(
+                                  QDir(outDir.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))),
+                              prior6[static_cast<std::size_t>(k)])
+                        << "foreignKind=" << foreignKind << " timing=" << timing << " k=" << k;
+                }
+                EXPECT_EQ(PlainPublishTestFixture::readFileBytes(metaPath), priorMeta)
+                    << "foreignKind=" << foreignKind << " timing=" << timing;
+            }
+        }
+    }
+}
+
+TEST(CtReconStreaming, NonV1NonCanonicalZeroPaddedSliceNamesRejectedAndUnregisteredCopyPreserved) {
+    // Review 6551568802 High #2:
+    //   (0..3) Non-canonical extra-zero-padded external DR `slice_000001.tiff` MUST be rejected & preserved
+    //          (never mixed into output!) across: resume-before, resume-mid, fresh-mid, and overwrite-before;
+    //          sibling row completes 6/6 in all cases.
+    //   (4) Shrink-Z (6 -> 4) reverse check: copying prior `slice_00005.tiff` verbatim to unregistered
+    //       `slice_000005.tiff` (identical content/SHA-256!) MUST reject overwrite and preserve BOTH files!
+    //   (5) Direct enumerator check: valid 6-digit `slice_100000.tiff` is canonical, while `slice_0100000.tiff`,
+    //       `slice_000001.tiff`, and `slice_01.tiff` are all flagged non-canonical.
+    PlainPublishTestFixture fx;
+    ASSERT_TRUE(fx.init());
+    const ReconRoiBox roi4{-20.0, 20.0, -20.0, 20.0, -2.0, 2.0};
+    const auto optsRes = PlainPublishTestFixture::makeOpts(/*skipExisting=*/true, /*writeMeta=*/true, 2);
+    const auto optsOv = PlainPublishTestFixture::makeOpts(/*skipExisting=*/false, /*writeMeta=*/true, 2);
+
+    // (0..3) slice_000001.tiff in resume-before, resume-mid, fresh-mid, overwrite-before
+    for (int tc = 0; tc < 4; ++tc) {
+        QTemporaryDir out0, out1;
+        ASSERT_TRUE(out0.isValid() && out1.isValid());
+        const auto item0 = fx.makeItem(fx.scanDirA, out0.path(), fx.roi6);
+        const auto item1 = fx.makeItem(fx.scanDirSib, out1.path(), fx.roi6);
+
+        std::vector<QByteArray> origSlices;
+        QByteArray origMeta;
+        if (tc == 0 || tc == 1) {
+            std::atomic<bool> cancelS1{false};
+            auto cancelCb = [&](const BatchQueueProgress &bp) {
+                if (bp.itemState == BatchQueueItemState::Reconstructing && bp.itemProgress.completedSlabs >= 1) {
+                    cancelS1.store(true);
+                }
+            };
+            ASSERT_TRUE(runReconBatchQueue({item0}, optsRes, &cancelS1, nullptr, cancelCb, nullptr).canceled);
+            for (int k = 0; k < 2; ++k) {
+                origSlices.push_back(PlainPublishTestFixture::readFileBytes(
+                    QDir(out0.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))));
+            }
+            origMeta = PlainPublishTestFixture::readFileBytes(QDir(out0.path()).filePath(QStringLiteral("recon_metadata.json")));
+        } else if (tc == 3) {
+            ASSERT_EQ(runReconBatchQueue({item0}, optsOv).completedItems, 1);
+            for (int k = 0; k < 6; ++k) {
+                origSlices.push_back(PlainPublishTestFixture::readFileBytes(
+                    QDir(out0.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))));
+            }
+            origMeta = PlainPublishTestFixture::readFileBytes(QDir(out0.path()).filePath(QStringLiteral("recon_metadata.json")));
+        }
+
+        const QString dupNamePath = QDir(out0.path()).filePath(QStringLiteral("slice_000001.tiff"));
+        bool injected = (tc == 0 || tc == 3);
+        if (injected) {
+            writeBytesChecked(dupNamePath, fx.externalDr80x48Bytes);
+        }
+        auto progCb = [&](const BatchQueueProgress &bp) {
+            const int triggerSlab = (tc == 1) ? 2 : 1;
+            if (!injected && bp.currentIndex == 0 &&
+                bp.itemState == BatchQueueItemState::Reconstructing &&
+                bp.itemProgress.completedSlabs >= triggerSlab) {
+                writeBytesChecked(dupNamePath, fx.externalDr80x48Bytes);
+                injected = true;
+            }
+        };
+        const auto &activeOpts = (tc == 3) ? optsOv : optsRes;
+        const BatchQueueSummary sum = runReconBatchQueue({item0, item1}, activeOpts, nullptr, nullptr, progCb, nullptr);
+        EXPECT_TRUE(injected) << "tc=" << tc;
+        EXPECT_EQ(sum.failedItems, 1) << "tc=" << tc;
+        EXPECT_EQ(sum.completedItems, 1) << "tc=" << tc;
+        EXPECT_EQ(PlainPublishTestFixture::readFileBytes(dupNamePath), fx.externalDr80x48Bytes) << "tc=" << tc;
+        for (std::size_t k = 0; k < origSlices.size(); ++k) {
+            EXPECT_EQ(PlainPublishTestFixture::readFileBytes(
+                          QDir(out0.path()).filePath(QStringLiteral("slice_%1.tiff").arg(static_cast<int>(k), 5, 10, QLatin1Char('0')))),
+                      origSlices[k])
+                << "tc=" << tc << " k=" << k;
+        }
+        if (!origMeta.isEmpty()) {
+            EXPECT_EQ(PlainPublishTestFixture::readFileBytes(QDir(out0.path()).filePath(QStringLiteral("recon_metadata.json"))), origMeta);
+        } else {
+            EXPECT_FALSE(QFileInfo::exists(QDir(out0.path()).filePath(QStringLiteral("slice_00000.tiff"))));
+            EXPECT_FALSE(QFileInfo::exists(QDir(out0.path()).filePath(QStringLiteral("recon_metadata.json"))));
+        }
+        EXPECT_EQ(sum.items[1].state, BatchQueueItemState::Completed) << "tc=" << tc;
+        EXPECT_EQ(sum.items[1].slicesWritten, 6) << "tc=" << tc;
+    }
+
+    // (4) Shrink-Z 6 -> 4 reverse check: exact copy of slice_00005.tiff named slice_000005.tiff MUST NOT be deleted!
+    {
+        QTemporaryDir out0, out1;
+        ASSERT_TRUE(out0.isValid() && out1.isValid());
+        ASSERT_EQ(runReconBatchQueue({fx.makeItem(fx.scanDirA, out0.path(), fx.roi6)}, optsOv).completedItems, 1);
+        const QString s5Path = QDir(out0.path()).filePath(QStringLiteral("slice_00005.tiff"));
+        const QString copy5Path = QDir(out0.path()).filePath(QStringLiteral("slice_000005.tiff"));
+        const QByteArray s5Bytes = PlainPublishTestFixture::readFileBytes(s5Path);
+        ASSERT_FALSE(s5Bytes.isEmpty());
+        writeBytesChecked(copy5Path, s5Bytes);
+
+        const BatchQueueSummary sum = runReconBatchQueue(
+            {fx.makeItem(fx.scanDirA, out0.path(), roi4), fx.makeItem(fx.scanDirSib, out1.path(), fx.roi6)}, optsOv);
+        EXPECT_EQ(sum.failedItems, 1);
+        EXPECT_EQ(sum.completedItems, 1);
+        EXPECT_EQ(PlainPublishTestFixture::readFileBytes(s5Path), s5Bytes);
+        EXPECT_EQ(PlainPublishTestFixture::readFileBytes(copy5Path), s5Bytes);
+        EXPECT_EQ(sum.items[1].state, BatchQueueItemState::Completed);
+        EXPECT_EQ(sum.items[1].slicesWritten, 6);
+    }
+
+    // (5) Valid >=100000 canonical naming vs non-canonical leading-zero variants
+    {
+        QTemporaryDir dir;
+        ASSERT_TRUE(dir.isValid());
+        writeBytesChecked(QDir(dir.path()).filePath(QStringLiteral("slice_100000.tiff")), QByteArray("ok"));
+        writeBytesChecked(QDir(dir.path()).filePath(QStringLiteral("slice_0100000.tiff")), QByteArray("bad1"));
+        writeBytesChecked(QDir(dir.path()).filePath(QStringLiteral("slice_000001.tiff")), QByteArray("bad2"));
+        writeBytesChecked(QDir(dir.path()).filePath(QStringLiteral("slice_01.tiff")), QByteArray("bad3"));
+
+        std::vector<detail::SequenceFileEntry> entries;
+        detail::enumeratePrefixSliceEntries(dir.path(), QStringLiteral("slice_"), &entries);
+        ASSERT_EQ(entries.size(), 4u);
+        for (const auto &e : entries) {
+            if (e.entryName == QStringLiteral("slice_100000.tiff")) {
+                EXPECT_TRUE(e.indexValid && e.isCanonicalName);
+                EXPECT_EQ(e.index, 100000);
+            } else {
+                EXPECT_FALSE(e.isCanonicalName) << e.entryName.toStdString();
+            }
+        }
+    }
+}
+
 } // namespace ct::recon

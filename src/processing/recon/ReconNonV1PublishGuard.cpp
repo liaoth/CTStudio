@@ -64,11 +64,105 @@ bool normalizeStagedMetadataInPlace(const QString &stageMetaPath,
     f.close();
     QJsonParseError pe{};
     const QJsonDocument doc = QJsonDocument::fromJson(raw, &pe);
-    if (pe.error == QJsonParseError::NoError && doc.isObject()) {
-        QJsonObject obj = doc.object();
-        if (obj.contains(QStringLiteral("outputDir"))) {
-            obj.insert(QStringLiteral("outputDir"), officialOutDir);
-            return helical::writeMetadataJsonAtomic(stageMetaPath, obj, outError);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (outError) *outError = QStringLiteral("Malformed staged metadata JSON: %1").arg(stageMetaPath);
+        return false;
+    }
+    QJsonObject obj = doc.object();
+    if (obj.contains(QStringLiteral("outputDir"))) {
+        obj.insert(QStringLiteral("outputDir"), officialOutDir);
+        return helical::writeMetadataJsonAtomic(stageMetaPath, obj, outError);
+    }
+    return true;
+}
+
+// Verifies that `metaPath` is not merely self-consistent JSON, but matches THIS job's exact
+// expected runGeneration, jobSignature, projectionContentDigest, dimensions, bitDepth,
+// committedSlices map, and (when normalized) officialOutDir.
+bool verifyMetadataMatchesFinalSpec(const QString &metaPath,
+                                    const QString &expectedOutputDir,
+                                    bool requireNormalizedOutputDir,
+                                    const detail::PublishFinalVerifySpec &spec,
+                                    QString *outError) {
+    QFile f(metaPath);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (outError) *outError = QStringLiteral("Failed to read recon_metadata.json: %1").arg(metaPath);
+        return false;
+    }
+    QJsonParseError pe{};
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (outError) *outError = QStringLiteral("Malformed recon_metadata.json: %1").arg(metaPath);
+        return false;
+    }
+    const QJsonObject obj = doc.object();
+    helical::OfflineSlabLedger parsedLedger;
+    if (!helical::parseOfflineSlabLedgerFromJson(obj, &parsedLedger, outError)) {
+        return false;
+    }
+    if (!spec.enabled) return true;
+
+    const int expectedBits = (spec.expectedBitDepth == OutputBitDepth::UInt16) ? 16 : 32;
+    if (obj.value(QStringLiteral("sliceWidth")).toInt(-1) != spec.expectedNx ||
+        obj.value(QStringLiteral("sliceHeight")).toInt(-1) != spec.expectedNy ||
+        obj.value(QStringLiteral("totalSlices")).toInt(-1) != spec.expectedNz ||
+        obj.value(QStringLiteral("bitDepth")).toInt(-1) != expectedBits) {
+        if (outError) {
+            *outError = QStringLiteral(
+                            "Metadata identity mismatch: recon_metadata.json dimensions/bitDepth do not match "
+                            "expected %1×%2×%3 (%4-bit)")
+                            .arg(spec.expectedNx).arg(spec.expectedNy).arg(spec.expectedNz).arg(expectedBits);
+        }
+        return false;
+    }
+    if (requireNormalizedOutputDir && obj.contains(QStringLiteral("outputDir")) &&
+        obj.value(QStringLiteral("outputDir")).toString() != expectedOutputDir) {
+        if (outError) {
+            *outError = QStringLiteral("Metadata outputDir mismatch: expected %1").arg(expectedOutputDir);
+        }
+        return false;
+    }
+    if (spec.metaAnchor.valid) {
+        const QString jobSig = obj.value(QStringLiteral("jobSignature")).toString().trimmed().toLower();
+        const QString projDig = obj.value(QStringLiteral("projectionContentDigest")).toString().trimmed().toLower();
+        if (!spec.metaAnchor.jobSignature.isEmpty() && jobSig != spec.metaAnchor.jobSignature) {
+            if (outError) *outError = QStringLiteral("Metadata jobSignature mismatch (foreign job metadata rejected)");
+            return false;
+        }
+        if (!spec.metaAnchor.projectionContentDigest.isEmpty() &&
+            projDig != spec.metaAnchor.projectionContentDigest) {
+            if (outError) {
+                *outError = QStringLiteral("Metadata projectionContentDigest mismatch (foreign job metadata rejected)");
+            }
+            return false;
+        }
+    }
+    if (parsedLedger.runGeneration.isEmpty() ||
+        parsedLedger.runGeneration != spec.expectedLedger.runGeneration ||
+        parsedLedger.autoWindowVerificationVersion != spec.expectedLedger.autoWindowVerificationVersion) {
+        if (outError) {
+            *outError = QStringLiteral("Metadata runGeneration mismatch (foreign or replaced metadata rejected)");
+        }
+        return false;
+    }
+    if (parsedLedger.committedSlices.size() != spec.expectedLedger.committedSlices.size() ||
+        parsedLedger.committedSlices.size() != spec.allowedIndices.size()) {
+        if (outError) {
+            *outError = QStringLiteral("Metadata committedSlices count mismatch (%1 vs expected %2)")
+                            .arg(parsedLedger.committedSlices.size())
+                            .arg(spec.expectedLedger.committedSlices.size());
+        }
+        return false;
+    }
+    for (const auto &[k, expectedRec] : spec.expectedLedger.committedSlices) {
+        const auto it = parsedLedger.committedSlices.find(k);
+        if (spec.allowedIndices.find(k) == spec.allowedIndices.end() ||
+            it == parsedLedger.committedSlices.end() ||
+            !detail::recordsEqual(it->second, expectedRec)) {
+            if (outError) {
+                *outError = QStringLiteral("Metadata committed slice record mismatch at index %1").arg(k);
+            }
+            return false;
         }
     }
     return true;
@@ -111,16 +205,27 @@ bool publishStagedResultSetTransactionally(const QString &stageDir,
     helical::CommittedSliceRecord expectedPublishedMetaRec;
     bool hasExpectedPublishedMetaRec = false;
     if (publishMetadata) {
-        QString normErr;
-        if (!normalizeStagedMetadataInPlace(stageMeta, officialOutDir, &normErr)) {
-            return cleanupStageOnly(normErr);
+        // Pin staged metadata BEFORE normalizing outputDir so swapping stageMeta with another valid
+        // job's JSON before publishStagedResultSetTransactionally is rejected immediately!
+        QString metaErr;
+        if (finalVerify.enabled && finalVerify.metaAnchor.valid &&
+            !helical::verifyFileMatchesRecord(stageMeta, finalVerify.metaAnchor.initialMetaRecord, &metaErr)) {
+            return cleanupStageOnly(
+                QStringLiteral("Staged recon_metadata.json changed before normalization: %1").arg(metaErr));
         }
-        helical::OfflineSlabLedger normLedger;
-        if (!readLedgerFromFile(stageMeta, &normLedger) ||
-            !helical::computeSliceFileRecord(stageMeta, &expectedPublishedMetaRec, &normErr)) {
-            return cleanupStageOnly(normErr.isEmpty()
-                                        ? QStringLiteral("Normalized staged recon_metadata.json failed ledger verification")
-                                        : normErr);
+        if (!verifyMetadataMatchesFinalSpec(stageMeta, officialOutDir, /*requireNormalizedOutputDir=*/false,
+                                            finalVerify, &metaErr)) {
+            return cleanupStageOnly(metaErr);
+        }
+        if (!normalizeStagedMetadataInPlace(stageMeta, officialOutDir, &metaErr)) {
+            return cleanupStageOnly(metaErr);
+        }
+        if (!verifyMetadataMatchesFinalSpec(stageMeta, officialOutDir, /*requireNormalizedOutputDir=*/true,
+                                            finalVerify, &metaErr) ||
+            !helical::computeSliceFileRecord(stageMeta, &expectedPublishedMetaRec, &metaErr)) {
+            return cleanupStageOnly(metaErr.isEmpty()
+                                        ? QStringLiteral("Normalized staged recon_metadata.json failed verification")
+                                        : metaErr);
         }
         hasExpectedPublishedMetaRec = true;
     }
@@ -292,41 +397,20 @@ bool publishStagedResultSetTransactionally(const QString &stageDir,
         movedIn.push_back(entry);
     }
 
-    // Phase 3: Verify moved-in content (SHA-256 + TIFF spec + normalized metadata) AND final
-    // officialOutDir index set BEFORE deleting stageDir/_prev_backup/ (TOCTOU-proof!).
-    for (const auto &entry : movedIn) {
-        bool existsReg = false;
-        QString err;
-        if (!checkPathIsRegularOrAbsent(entry.dst, &existsReg, &err) || !existsReg) {
-            return rollbackAll(err.isEmpty()
-                                   ? QStringLiteral("Published output missing before finalization: %1").arg(entry.dst)
-                                   : err);
-        }
-        if (entry.verifyCommittedRecord) {
-            if (!helical::verifyFileMatchesRecord(entry.dst, entry.expectedCommittedRecord, &err)) {
-                return rollbackAll(
-                    QStringLiteral("Final publish verification failed: moved-in output %1 does not match "
-                                   "committed SHA-256 (%2)")
-                        .arg(entry.name, err));
-            }
-        }
-        if (entry.verifySliceTiffSpec && finalVerify.enabled) {
-            if (!helical::validateExistingSliceTiff(entry.dst, finalVerify.expectedNx,
-                                                    finalVerify.expectedNy, finalVerify.expectedBitDepth)) {
-                return rollbackAll(
-                    QStringLiteral("Final publish verification failed: moved-in slice %1 failed TIFF spec check (%2×%3)")
-                        .arg(entry.name).arg(finalVerify.expectedNx).arg(finalVerify.expectedNy));
-            }
-        }
-        if (publishMetadata && hasExpectedPublishedMetaRec &&
-            entry.name == QStringLiteral("recon_metadata.json")) {
-            helical::OfflineSlabLedger finalMetaLedger;
-            if (!helical::verifyFileMatchesRecord(entry.dst, expectedPublishedMetaRec, &err) ||
-                !readLedgerFromFile(entry.dst, &finalMetaLedger)) {
-                return rollbackAll(
-                    QStringLiteral("Final publish verification failed: moved-in recon_metadata.json tampered (%1)")
-                        .arg(err));
-            }
+    // Phase 3: Single-pass final verification BEFORE deleting stageDir/_prev_backup/:
+    //   - Published recon_metadata.json matches normalized record + full job identity;
+    //   - All slices (moved-in + resume-skipped) verified ONCE via verifyFinalPublishedDirectory
+    //     (enforcing canonical names, allowedIndices, TIFF spec, and exact committed SHA-256).
+    if (publishMetadata && hasExpectedPublishedMetaRec) {
+        bool metaReg = false;
+        QString metaErr;
+        if (!checkPathIsRegularOrAbsent(officialMeta, &metaReg, &metaErr) || !metaReg ||
+            !helical::verifyFileMatchesRecord(officialMeta, expectedPublishedMetaRec, &metaErr) ||
+            !verifyMetadataMatchesFinalSpec(officialMeta, officialOutDir, /*requireNormalizedOutputDir=*/true,
+                                            finalVerify, &metaErr)) {
+            return rollbackAll(
+                QStringLiteral("Final publish verification failed: published recon_metadata.json mismatch (%1)")
+                    .arg(metaErr));
         }
     }
 
@@ -334,6 +418,15 @@ bool publishStagedResultSetTransactionally(const QString &stageDir,
         QString dirErr;
         if (!verifyFinalPublishedDirectory(officialOutDir, finalVerify, &dirErr)) {
             return rollbackAll(dirErr);
+        }
+    } else {
+        for (const auto &entry : movedIn) {
+            if (!entry.verifyCommittedRecord) continue;
+            QString recErr;
+            if (!helical::verifyFileMatchesRecord(entry.dst, entry.expectedCommittedRecord, &recErr)) {
+                return rollbackAll(
+                    QStringLiteral("Final publish verification failed for %1: %2").arg(entry.name, recErr));
+            }
         }
     }
 
@@ -409,7 +502,7 @@ ReconBatchResult reconstructNonV1VolumeWithIdentityGuard(
         return res;
     }
 
-    // Fast-fail startup check for unowned stale tail slices before investing compute time.
+    // Fast-fail startup check for non-canonical filenames or unowned stale tails before investing compute time.
     if (!exportOpts.skipExistingSlabs) {
         std::vector<detail::EvictEntry> preflightEvictions;
         if (!detail::collectStaleTailEvictionsForOverwrite(officialOutDir, exportOpts.filePrefix, expectedNz,
@@ -446,9 +539,6 @@ ReconBatchResult reconstructNonV1VolumeWithIdentityGuard(
         if (progressCb) progressCb(p);
     };
 
-    // ALWAYS enable staged OfflineSlabLedger (per-slab SHA-256 + ledgerSealSha256) during staging
-    // so same-spec pixel-level corruption is ALWAYS caught before publish. User flags ONLY control
-    // whether recon_metadata.json is published into officialOutDir!
     ReconExportOptions stageOpts = exportOpts;
     stageOpts.outputDir = stageDir;
     stageOpts.skipExistingSlabs = snapshot.active;
@@ -483,12 +573,13 @@ ReconBatchResult reconstructNonV1VolumeWithIdentityGuard(
 
     helical::OfflineSlabLedger stagedLedger;
     std::vector<int> requiredIndices;
+    detail::StagedMetadataAnchor metaAnchor;
     bool valCanceled = false;
     QString valErr;
     if (!detail::validateStagedOutputsBeforePublish(stageDir, exportOpts.filePrefix, res.ok,
                                                     expectedNx, expectedNy, expectedNz, exportOpts.bitDepth,
                                                     cancelFlag, &stagedLedger, &requiredIndices,
-                                                    &valCanceled, &valErr)) {
+                                                    &valCanceled, &valErr, &metaAnchor)) {
         QString cleanupErr;
         if (!QDir(stageDir).removeRecursively() && QDir(stageDir).exists()) {
             cleanupErr = QStringLiteral(" | Residual staging directory: %1").arg(stageDir);
@@ -542,6 +633,7 @@ ReconBatchResult reconstructNonV1VolumeWithIdentityGuard(
     finalVerify.expectedBitDepth = exportOpts.bitDepth;
     finalVerify.allowedIndices.insert(requiredIndices.begin(), requiredIndices.end());
     finalVerify.expectedLedger = stagedLedger;
+    finalVerify.metaAnchor = metaAnchor;
 
     QString pubMetaPath, pubErr;
     int residual = 0;

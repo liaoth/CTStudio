@@ -6,267 +6,31 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QRegularExpression>
 #include <QStorageInfo>
 
 #include <algorithm>
 #include <set>
 
-#ifdef Q_OS_WIN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <sys/stat.h>
-#endif
-
 namespace ct::recon::detail {
 namespace {
 
-QRegularExpression makeSliceIndexRegex(const QString &filePrefix) {
-    return QRegularExpression(
-        QStringLiteral("^%1(\\d{5,})\\.tiff$").arg(QRegularExpression::escape(filePrefix)),
-        QRegularExpression::CaseInsensitiveOption);
-}
-
-#ifdef Q_OS_WIN
-std::uint64_t fileTimeToU64(const FILETIME &ft) noexcept {
-    return (static_cast<std::uint64_t>(ft.dwHighDateTime) << 32) |
-           static_cast<std::uint64_t>(ft.dwLowDateTime);
-}
-#endif
-
-} // namespace
-
-bool checkPathIsRegularOrAbsent(const QString &path, bool *outExistsAsRegular, QString *outError) {
-    if (outExistsAsRegular) *outExistsAsRegular = false;
-#ifdef Q_OS_WIN
-    const std::wstring wPath = QDir::toNativeSeparators(path).toStdWString();
-    const DWORD attrs = ::GetFileAttributesW(wPath.c_str());
-    if (attrs == INVALID_FILE_ATTRIBUTES) {
-        const DWORD err = ::GetLastError();
-        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
-            return true;
-        }
-        if (outError) {
-            *outError = QStringLiteral("Unable to inspect target path %1 (Win32 err=%2)")
-                            .arg(path)
-                            .arg(static_cast<unsigned long>(err));
-        }
-        return false;
-    }
-    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-        if (outError) *outError = QStringLiteral("Refusing to overwrite symlink or reparse point: %1").arg(path);
-        return false;
-    }
-    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-        if (outError) *outError = QStringLiteral("Refusing to overwrite directory at target path: %1").arg(path);
-        return false;
-    }
-    if ((attrs & FILE_ATTRIBUTE_DEVICE) != 0) {
-        if (outError) *outError = QStringLiteral("Refusing to overwrite non-regular device path: %1").arg(path);
-        return false;
-    }
-    if (outExistsAsRegular) *outExistsAsRegular = true;
-    return true;
-#else
-    const QFileInfo fi(path);
-    if (fi.isSymLink()) {
-        if (outError) *outError = QStringLiteral("Refusing to overwrite symlink at target path: %1").arg(path);
-        return false;
-    }
-    if (!fi.exists()) return true;
-    if (fi.isDir() || !fi.isFile()) {
-        if (outError) *outError = QStringLiteral("Refusing to overwrite non-regular file or directory: %1").arg(path);
-        return false;
-    }
-    if (outExistsAsRegular) *outExistsAsRegular = true;
-    return true;
-#endif
-}
-
-bool captureEmptyFileIdentity(const QString &path, EmptyFileIdentity *outId, QString *outError) {
-    if (!outId) return false;
-    *outId = {};
-    bool existsReg = false;
-    if (!checkPathIsRegularOrAbsent(path, &existsReg, outError)) return false;
-    if (!existsReg) {
-        if (outError) *outError = QStringLiteral("Expected empty target file is missing: %1").arg(path);
-        return false;
-    }
-#ifdef Q_OS_WIN
-    const std::wstring wPath = QDir::toNativeSeparators(path).toStdWString();
-    HANDLE h = ::CreateFileW(wPath.c_str(), 0,
-                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                             nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        if (outError) {
-            *outError = QStringLiteral("Unable to query empty file identity for %1 (Win32 err=%2)")
-                            .arg(path)
-                            .arg(static_cast<unsigned long>(::GetLastError()));
-        }
-        return false;
-    }
-    BY_HANDLE_FILE_INFORMATION info{};
-    const BOOL ok = ::GetFileInformationByHandle(h, &info);
-    const DWORD err = ok ? 0 : ::GetLastError();
-    ::CloseHandle(h);
-    if (!ok) {
-        if (outError) {
-            *outError = QStringLiteral("GetFileInformationByHandle failed for %1 (Win32 err=%2)")
-                            .arg(path)
-                            .arg(static_cast<unsigned long>(err));
-        }
-        return false;
-    }
-    if (info.nFileSizeHigh != 0 || info.nFileSizeLow != 0) {
-        if (outError) *outError = QStringLiteral("Target file is no longer zero bytes: %1").arg(path);
-        return false;
-    }
-    outId->valid = true;
-    outId->volumeId = static_cast<std::uint64_t>(info.dwVolumeSerialNumber);
-    outId->fileIdHigh = static_cast<std::uint64_t>(info.nFileIndexHigh);
-    outId->fileIdLow = static_cast<std::uint64_t>(info.nFileIndexLow);
-    outId->creationTime = fileTimeToU64(info.ftCreationTime);
-    outId->lastWriteTime = fileTimeToU64(info.ftLastWriteTime);
-    return true;
-#else
-    struct stat st{};
-    const QByteArray native = QFile::encodeName(path);
-    if (::lstat(native.constData(), &st) != 0 || !S_ISREG(st.st_mode)) {
-        if (outError) *outError = QStringLiteral("Unable to stat empty file: %1").arg(path);
-        return false;
-    }
-    if (st.st_size != 0) {
-        if (outError) *outError = QStringLiteral("Target file is no longer zero bytes: %1").arg(path);
-        return false;
-    }
-    outId->valid = true;
-    outId->volumeId = static_cast<std::uint64_t>(st.st_dev);
-    outId->fileIdHigh = 0;
-    outId->fileIdLow = static_cast<std::uint64_t>(st.st_ino);
-    outId->creationTime = 0;
-    outId->lastWriteTime = static_cast<std::uint64_t>(st.st_mtime);
-    return true;
-#endif
-}
-
-bool verifyEmptyFileMatchesIdentity(const QString &path, const EmptyFileIdentity &expectedId, QString *outError) {
-    if (!expectedId.valid) {
-        if (outError) *outError = QStringLiteral("Invalid startup empty-file identity for %1").arg(path);
-        return false;
-    }
-    EmptyFileIdentity curId;
-    if (!captureEmptyFileIdentity(path, &curId, outError)) return false;
-    if (!(curId == expectedId)) {
-        if (outError) {
-            *outError = QStringLiteral("Previously empty target file changed identity during reconstruction: %1")
-                            .arg(path);
-        }
-        return false;
-    }
-    return true;
-}
-
-bool hasPriorOwnedArtifacts(const QString &outputDir, const QString &filePrefix) {
-    const QDir d(outputDir);
-    if (!d.exists()) return false;
-    if (QFileInfo::exists(d.filePath(QStringLiteral("recon_metadata.json")))) return true;
-    const QString pat = QStringLiteral("%1*.tif*").arg(filePrefix);
-    return !d.entryList({pat}, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot).isEmpty();
-}
-
-bool readLedgerFromFile(const QString &metaPath, helical::OfflineSlabLedger *outLedger) {
-    if (!outLedger) return false;
-    *outLedger = {};
+bool parseMetadataJsonObject(const QString &metaPath, QJsonObject *outObj, QString *outError) {
     QFile f(metaPath);
-    if (!f.open(QIODevice::ReadOnly)) return false;
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (outError) *outError = QStringLiteral("Failed to read metadata file: %1").arg(metaPath);
+        return false;
+    }
     QJsonParseError pe{};
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &pe);
-    if (pe.error != QJsonParseError::NoError || !doc.isObject()) return false;
-    return helical::parseOfflineSlabLedgerFromJson(doc.object(), outLedger);
-}
-
-bool recordsEqual(const helical::CommittedSliceRecord &a, const helical::CommittedSliceRecord &b) {
-    return a.byteSize == b.byteSize && a.sha256.compare(b.sha256, Qt::CaseInsensitive) == 0;
-}
-
-bool checkNoUnauthorizedTailSlices(const QString &officialOutDir,
-                                   const QString &filePrefix,
-                                   int expectedNz,
-                                   QString *outError) {
-    const QDir d(officialOutDir);
-    if (!d.exists()) return true;
-
-    const QRegularExpression rx = makeSliceIndexRegex(filePrefix);
-    const QStringList entries = d.entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::System);
-    for (const QString &entryName : entries) {
-        const QRegularExpressionMatch m = rx.match(entryName);
-        if (!m.hasMatch()) continue;
-        bool okIdx = false;
-        const int idx = m.captured(1).toInt(&okIdx);
-        if (!okIdx || idx < expectedNz) continue;
-
-        const QString fullPath = d.filePath(entryName);
-        if (outError) {
-            *outError = QStringLiteral(
-                            "Publish rejected: unauthorized out-of-range slice (%1, index %2 >= %3) exists in output "
-                            "directory; refusing to mix or delete external file")
-                            .arg(fullPath).arg(idx).arg(expectedNz);
-        }
+    if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (outError) *outError = QStringLiteral("Malformed metadata JSON: %1").arg(metaPath);
         return false;
     }
+    if (outObj) *outObj = doc.object();
     return true;
 }
 
-bool collectStaleTailEvictionsForOverwrite(const QString &officialOutDir,
-                                           const QString &filePrefix,
-                                           int expectedNz,
-                                           bool priorLedgerValid,
-                                           const helical::OfflineSlabLedger &priorLedger,
-                                           std::vector<EvictEntry> *outEvictions,
-                                           QString *outError) {
-    if (outEvictions) outEvictions->clear();
-    const QDir d(officialOutDir);
-    if (!d.exists()) return true;
-
-    const QRegularExpression rx = makeSliceIndexRegex(filePrefix);
-    const QStringList entries = d.entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::System);
-    for (const QString &entryName : entries) {
-        const QRegularExpressionMatch m = rx.match(entryName);
-        if (!m.hasMatch()) continue;
-        bool okIdx = false;
-        const int idx = m.captured(1).toInt(&okIdx);
-        if (!okIdx || idx < expectedNz) continue;
-
-        const QString fullPath = d.filePath(entryName);
-        bool existsReg = false;
-        if (!checkPathIsRegularOrAbsent(fullPath, &existsReg, outError)) {
-            return false;
-        }
-        if (!existsReg) continue;
-
-        const auto it = priorLedger.committedSlices.find(idx);
-        const bool provablyOwned =
-            priorLedgerValid && it != priorLedger.committedSlices.end() &&
-            helical::verifyFileMatchesRecord(fullPath, it->second);
-        if (!provablyOwned) {
-            if (outError) {
-                *outError = QStringLiteral(
-                                "Overwrite rejected: extra slice beyond new Z range (%1) is not provably owned by "
-                                "previous recon_metadata.json ledger; please move it or export to a new directory")
-                                .arg(fullPath);
-            }
-            return false;
-        }
-        if (outEvictions) {
-            outEvictions->push_back(EvictEntry{
-                fullPath, entryName, /*verifyBackupRecord=*/true, /*requireExistsForBackup=*/false, it->second});
-        }
-    }
-    return true;
-}
+} // namespace
 
 bool captureStartupTargetSnapshot(const QString &officialOutDir,
                                   const QString &filePrefix,
@@ -358,8 +122,6 @@ bool captureStartupTargetSnapshot(const QString &officialOutDir,
             continue;
         }
 
-        // Distinguish a registered slice truncated to 0 bytes before startup (repairable if unchanged)
-        // without relaxing OfflineSlabLedger::computeSliceFileRecord's rejection of empty files!
         if (QFileInfo(dst).size() == 0) {
             EmptyFileIdentity emptyId;
             if (!captureEmptyFileIdentity(dst, &emptyId, outError)) {
@@ -460,10 +222,12 @@ bool validateStagedOutputsBeforePublish(const QString &stageDir,
                                         helical::OfflineSlabLedger *outStagedLedger,
                                         std::vector<int> *outRequiredIndices,
                                         bool *outCanceled,
-                                        QString *outError) {
+                                        QString *outError,
+                                        StagedMetadataAnchor *outMetaAnchor) {
     if (outCanceled) *outCanceled = false;
     if (outStagedLedger) *outStagedLedger = {};
     if (outRequiredIndices) outRequiredIndices->clear();
+    if (outMetaAnchor) *outMetaAnchor = {};
 
     const QString stageMeta = QDir(stageDir).filePath(QStringLiteral("recon_metadata.json"));
     bool metaExists = false;
@@ -472,9 +236,31 @@ bool validateStagedOutputsBeforePublish(const QString &stageDir,
         if (outError) *outError = QStringLiteral("Expected staged recon_metadata.json ledger is missing before publish");
         return false;
     }
-    if (!readLedgerFromFile(stageMeta, outStagedLedger)) {
-        if (outError) *outError = QStringLiteral("Staged recon_metadata.json is missing or malformed before publish");
+    QJsonObject metaObj;
+    if (!parseMetadataJsonObject(stageMeta, &metaObj, outError) ||
+        !helical::parseOfflineSlabLedgerFromJson(metaObj, outStagedLedger, outError)) {
         return false;
+    }
+    const int expectedBits = (expectedBitDepth == OutputBitDepth::UInt16) ? 16 : 32;
+    if (metaObj.value(QStringLiteral("sliceWidth")).toInt(-1) != expectedNx ||
+        metaObj.value(QStringLiteral("sliceHeight")).toInt(-1) != expectedNy ||
+        metaObj.value(QStringLiteral("totalSlices")).toInt(-1) != expectedNz ||
+        metaObj.value(QStringLiteral("bitDepth")).toInt(-1) != expectedBits) {
+        if (outError) {
+            *outError = QStringLiteral(
+                            "Staged recon_metadata.json dimensions/bitDepth do not match expected %1×%2×%3 (%4-bit)")
+                            .arg(expectedNx).arg(expectedNy).arg(expectedNz).arg(expectedBits);
+        }
+        return false;
+    }
+    if (outMetaAnchor) {
+        helical::CommittedSliceRecord metaRec;
+        if (!helical::computeSliceFileRecord(stageMeta, &metaRec, outError)) return false;
+        outMetaAnchor->valid = true;
+        outMetaAnchor->initialMetaRecord = std::move(metaRec);
+        outMetaAnchor->jobSignature = metaObj.value(QStringLiteral("jobSignature")).toString().trimmed().toLower();
+        outMetaAnchor->projectionContentDigest =
+            metaObj.value(QStringLiteral("projectionContentDigest")).toString().trimmed().toLower();
     }
 
     std::vector<int> required;
@@ -552,9 +338,6 @@ bool buildPublishPlanBeforeCommit(const QString &officialOutDir,
     const QString officialMetaPath = QDir(officialOutDir).filePath(QStringLiteral("recon_metadata.json"));
     const QString stageMetaPath = QDir(stageDir).filePath(QStringLiteral("recon_metadata.json"));
 
-    // Tail verification for ALL modes:
-    //   - Overwrite: re-verify full stale-tail set against priorLedger (evict ONLY provably owned tails).
-    //   - Fresh & Resume (skipExistingSlabs=true): forbid ANY unauthorized out-of-range tail >= expectedNz.
     if (!skipExistingSlabs) {
         if (!collectStaleTailEvictionsForOverwrite(officialOutDir, filePrefix, expectedNz,
                                                    snapshot.priorLedgerValid, snapshot.priorLedger,
@@ -565,8 +348,6 @@ bool buildPublishPlanBeforeCommit(const QString &officialOutDir,
         return false;
     }
 
-    // Resume mode: verify every IntactAtStart / CorruptAtStart / EmptyCorruptAtStart slice still matches
-    // its startup snapshot before touching officialOutDir.
     if (snapshot.active && snapshot.priorLedgerValid) {
         for (const auto &[k, snap] : snapshot.slices) {
             const QString dst = sliceTiffPath(officialOutDir, filePrefix, k);
@@ -647,7 +428,6 @@ bool buildPublishPlanBeforeCommit(const QString &officialOutDir,
                 outCommitList->push_back(std::move(entry));
                 continue;
             }
-            // CorruptAtStart -> replace ONLY if evacuated backup matches exact corrupt-at-start SHA-256!
             entry.allowReplace = true;
             entry.verifyBackupRecord = true;
             entry.requireExistsForBackup = true;
@@ -689,28 +469,33 @@ bool verifyFinalPublishedDirectory(const QString &officialOutDir,
         return false;
     }
 
-    // 1. Ensure NO unauthorized same-prefix slice index (e.g. out-of-range tail slice_00006.tiff)
-    //    exists anywhere in officialOutDir (including concurrent drops during beforePhase1Hook).
-    const QRegularExpression rx = makeSliceIndexRegex(spec.filePrefix);
-    const QStringList entries = d.entryList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::System);
-    for (const QString &entryName : entries) {
-        const QRegularExpressionMatch m = rx.match(entryName);
-        if (!m.hasMatch()) continue;
-        bool okIdx = false;
-        const int idx = m.captured(1).toInt(&okIdx);
-        if (!okIdx || spec.allowedIndices.find(idx) == spec.allowedIndices.end()) {
+    // 1. Single canonical sequence audit: reject ANY non-canonical/duplicate filename or index outside allowedIndices.
+    std::vector<SequenceFileEntry> seqEntries;
+    enumeratePrefixSliceEntries(officialOutDir, spec.filePrefix, &seqEntries);
+    std::set<int> seenCanonical;
+    for (const auto &e : seqEntries) {
+        if (!e.indexValid || !e.isCanonicalName) {
             if (outError) {
                 *outError = QStringLiteral(
-                                "Final publish verification failed: unauthorized slice (%1, index %2) present "
+                                "Final publish verification failed: non-canonical slice filename (%1); "
+                                "rolling back to preserve external file")
+                                .arg(e.fullPath);
+            }
+            return false;
+        }
+        if (!seenCanonical.insert(e.index).second || spec.allowedIndices.find(e.index) == spec.allowedIndices.end()) {
+            if (outError) {
+                *outError = QStringLiteral(
+                                "Final publish verification failed: unauthorized or duplicate slice (%1, index %2) "
                                 "outside committed set; rolling back to preserve external file")
-                                .arg(d.filePath(entryName)).arg(idx);
+                                .arg(e.fullPath).arg(e.index);
             }
             return false;
         }
     }
 
-    // 2. Verify EVERY slice in allowedIndices exists as a regular file, matches TIFF dimensions/bitDepth/strips,
-    //    and matches the committed ledger SHA-256 on disk BEFORE _prev_backup/ is deleted!
+    // 2. Single-pass integrity check across EVERY allowed slice (both newly moved-in and resume-skipped):
+    //    regular file + TIFF dimensions/bit-depth/strips + exact committed ledger SHA-256.
     for (const int k : spec.allowedIndices) {
         const QString dst = sliceTiffPath(officialOutDir, spec.filePrefix, k);
         bool existsReg = false;

@@ -83,7 +83,8 @@ struct CommitEntry {
     bool requireExistsForBackup = false;
     helical::CommittedSliceRecord expectedBackupRecord;
     EmptyFileIdentity expectedBackupEmptyIdentity;
-    // Incoming content verification (Phase 3, before deleting _prev_backup/):
+    // Incoming content verification (used when finalVerify.enabled == false; when finalVerify.enabled == true,
+    // verifyFinalPublishedDirectory performs a single-pass check across all moved-in and skipped slices):
     bool verifyCommittedRecord = false;
     bool verifySliceTiffSpec = false;
     helical::CommittedSliceRecord expectedCommittedRecord;
@@ -97,9 +98,19 @@ struct EvictEntry {
     helical::CommittedSliceRecord expectedBackupRecord;
 };
 
+// Immutable metadata anchor captured during validateStagedOutputsBeforePublish so swapping
+// staged recon_metadata.json with another valid job's JSON before publish is rejected immediately.
+struct StagedMetadataAnchor {
+    bool valid = false;
+    helical::CommittedSliceRecord initialMetaRecord;
+    QString jobSignature;
+    QString projectionContentDigest;
+};
+
 // Authoritative post-move final directory verification contract executed in Phase 3 BEFORE
-// deleting stageDir/_prev_backup/. Ensures incoming files were not tampered after validation
-// and no unauthorized out-of-range same-prefix tail slices exist in officialOutDir.
+// deleting stageDir/_prev_backup/. Validates moved-in + resume-skipped slices in a single pass,
+// enforces canonical slice filenames (no duplicate/extra zero-padded variants), and pins published
+// recon_metadata.json identity (runGeneration, jobSignature, dimensions, and exact slice records).
 struct PublishFinalVerifySpec {
     bool enabled = false;
     QString filePrefix;
@@ -109,6 +120,15 @@ struct PublishFinalVerifySpec {
     OutputBitDepth expectedBitDepth = OutputBitDepth::UInt16;
     std::set<int> allowedIndices;
     helical::OfflineSlabLedger expectedLedger;
+    StagedMetadataAnchor metaAnchor;
+};
+
+struct SequenceFileEntry {
+    QString entryName;
+    QString fullPath;
+    int index = -1;
+    bool indexValid = false;
+    bool isCanonicalName = false;
 };
 
 // Verifies `path` is either absent or strictly a regular file (never directory/symlink/junction/device).
@@ -121,16 +141,22 @@ bool hasPriorOwnedArtifacts(const QString &outputDir, const QString &filePrefix)
 bool readLedgerFromFile(const QString &metaPath, helical::OfflineSlabLedger *outLedger);
 bool recordsEqual(const helical::CommittedSliceRecord &a, const helical::CommittedSliceRecord &b);
 
-// Rejects ANY same-prefix slice `<prefix>NNNNN.tiff` with index >= expectedNz (used by fresh
-// and resume modes so unauthorized extra tail files are preserved and never mixed into output).
+// Shared sequence enumerator for `<prefix><digits>.tiff`: flags any non-canonical zero-padding
+// (e.g. slice_000001.tiff when canonical is slice_00001.tiff; allows valid >=100000 such as
+// slice_100000.tiff) so fresh, resume, overwrite, and Phase 3 apply identical naming rules.
+void enumeratePrefixSliceEntries(const QString &dirPath,
+                                 const QString &filePrefix,
+                                 std::vector<SequenceFileEntry> *outEntries);
+
+// Rejects ANY non-canonical/duplicate same-prefix filename OR any canonical slice with index >= expectedNz.
 bool checkNoUnauthorizedTailSlices(const QString &officialOutDir,
                                    const QString &filePrefix,
                                    int expectedNz,
                                    QString *outError);
 
-// Collects ledger-owned stale tail slices (index >= expectedNz) for overwrite mode.
-// Rejects any extra tail file not provably matching `priorLedger` (or non-regular) and attaches
-// `expectedBackupRecord` so Phase 1 post-evacuation backup verification is TOCTOU-proof.
+// Collects ledger-owned canonical stale tail slices (index >= expectedNz) for overwrite mode.
+// Rejects any non-canonical/duplicate filename (never evicting unregistered copies even if bytes match)
+// and any extra tail not provably owned by `priorLedger`.
 bool collectStaleTailEvictionsForOverwrite(const QString &officialOutDir,
                                            const QString &filePrefix,
                                            int expectedNz,
@@ -165,8 +191,8 @@ bool stagePriorResumeFiles(const QString &officialOutDir,
                            QString *outError);
 
 // Validates staged outputs against the ALWAYS-ON staged recon_metadata.json ledger before
-// touching officialOutDir: enforces completeness, TIFF structure/dimensions/bit-depth, and
-// exact per-slice SHA-256 regardless of whether the user chose to retain JSON in officialOutDir.
+// touching officialOutDir: enforces completeness, TIFF structure/dimensions/bit-depth, metadata
+// dimensions, and exact per-slice SHA-256 regardless of whether the user chose to retain JSON.
 bool validateStagedOutputsBeforePublish(const QString &stageDir,
                                         const QString &filePrefix,
                                         bool resOk,
@@ -178,11 +204,12 @@ bool validateStagedOutputsBeforePublish(const QString &stageDir,
                                         helical::OfflineSlabLedger *outStagedLedger,
                                         std::vector<int> *outRequiredIndices,
                                         bool *outCanceled,
-                                        QString *outError);
+                                        QString *outError,
+                                        StagedMetadataAnchor *outMetaAnchor = nullptr);
 
 // Unified pre-commit target verification & commit/eviction planner shared across overwrite, fresh,
-// and resume: verifies tail files, checks startup snapshot targets, and binds BOTH expected backup
-// records AND expected incoming committed records onto CommitEntry.
+// and resume: verifies canonical slice naming/tails, checks startup snapshot targets, and binds
+// expected backup records and incoming records onto CommitEntry.
 bool buildPublishPlanBeforeCommit(const QString &officialOutDir,
                                   const QString &stageDir,
                                   const QString &filePrefix,
@@ -196,17 +223,19 @@ bool buildPublishPlanBeforeCommit(const QString &officialOutDir,
                                   std::vector<EvictEntry> *outStaleEvictions,
                                   QString *outError);
 
-// Verifies the final officialOutDir index set and slice integrity against `spec` BEFORE
-// deleting _prev_backup/. Rejects missing/tampered slices and any unauthorized extra index.
+// Single-pass final directory verification BEFORE deleting _prev_backup/: enforces canonical
+// filenames & exact allowedIndices set, and verifies every slice (moved-in and resume-skipped)
+// once for regular file, TIFF dimensions/bit-depth/strips, and committed ledger SHA-256.
 bool verifyFinalPublishedDirectory(const QString &officialOutDir,
                                    const PublishFinalVerifySpec &spec,
                                    QString *outError);
 
 // Atomically commits commitList + staleEvictions as a single reversible result set:
+//   - Pre-normalize: pins staged recon_metadata.json against finalVerify (and metaAnchor) before normalizing outputDir;
 //   - Phase 0: pre-flight type, permission, and startup target checks;
 //   - Phase 1: reversible evacuation into _prev_backup/ with post-move backup verification;
 //   - Phase 2: no-replace move of staged outputs into officialOutDir;
-//   - Phase 3: post-move incoming SHA-256/TIFF & final directory index-set check BEFORE deleting
+//   - Phase 3: single-pass final slice + canonical index set + published metadata check BEFORE deleting
 //     _prev_backup/ (rolls back completely on any mismatch, preserving prior volume & external files).
 bool publishStagedResultSetTransactionally(const QString &stageDir,
                                            const QString &officialOutDir,
