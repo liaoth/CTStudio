@@ -657,8 +657,9 @@ void HelicalReconStudioDialog::onStartBatchExport() {
             res.errorText = dfErr;
         } else {
             auto be = recon::createReconBackend(geom.modality, expOpts.backend);
-            res = be->reconstructVolumeBatch(info, geom, roi, dfCache.darkPixels, dfCache.airPixels,
-                                             expOpts, profile, overrides, cancel.get(), cb);
+            res = recon::reconstructNonV1VolumeWithIdentityGuard(
+                *be, inputRoot, info, geom, roi, dfCache.darkPixels, dfCache.airPixels,
+                expOpts, profile, overrides, expId, cancel.get(), cb, &identityMismatch);
         }
         postToStudioUi(alive, self, [res = std::move(res), coverageNote, identityMismatch, dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
                 if (dfUpdated) {

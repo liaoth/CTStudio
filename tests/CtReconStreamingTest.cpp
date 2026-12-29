@@ -9636,6 +9636,126 @@ TEST(CtReconStreaming, SessionV1ArchiveIdentitySwapAndBoundaryVZeroRaySliceGate)
                 plainTiffSlot, gMan, manualRoi, expMiss, HardwareProfile::CpuOnly, nullptr, nullptr, idA);
             EXPECT_FALSE(missRes.batchResult.ok);
             EXPECT_TRUE(missRes.archiveIdentityMismatch);
+
+            // 3g) Review 6547418046 Blocker: Deterministic mid-run TOCTOU matrix on ConfirmedNonV1 row!
+            //     Inject Complete TX v1 / Aborted TX v1 / Malformed scan_session.json at 3 exact points:
+            //       (0) Inside center-slice previewCb (after 40x40 preview finishes),
+            //       (1) On first itemUpdatedCb(state == Reconstructing),
+            //       (2) Mid-slab inside progressCb (after slab 1/2 finishes with overrideSlabNz=3).
+            //     In ALL 9 cases: failed row MUST be rejected with 0 TIFFs, 0 recon_metadata.json,
+            //     slicesWritten=0, totalSlices=0, while valid sibling row 1 MUST complete cleanly!
+            auto writePlainTiffCase = [&](const QString &dstDir) {
+                QDir(dstDir).removeRecursively();
+                QDir().mkpath(QDir(dstDir).filePath(QStringLiteral("Projections")));
+                QFile gf(QDir(dstDir).filePath(QStringLiteral("geometry.json")));
+                ASSERT_TRUE(gf.open(QIODevice::WriteOnly));
+                gf.write(QJsonDocument(gJson).toJson(QJsonDocument::Indented));
+                for (int i = 0; i < nViews; ++i) {
+                    std::vector<float> scaled(frameN, 0.0f);
+                    for (std::size_t k = 0; k < frameN; ++k) {
+                        scaled[k] = static_cast<float>(std::clamp(
+                            i0Val * std::exp(-static_cast<double>(fpCirc.projections[static_cast<std::size_t>(i) * frameN + k])),
+                            1.0, 65535.0));
+                    }
+                    ASSERT_TRUE(helical::saveSliceTiffUInt16(
+                        QDir(dstDir).filePath(QStringLiteral("Projections/P_%1.tif").arg(i + 1, 4, 10, QLatin1Char('0'))),
+                        scaled.data(), rawW, rawH, 1.0, 0.0f, 65535.0f));
+                }
+            };
+            auto injectSwapPayload = [&](const QString &dstDir, int payloadKind) {
+                if (payloadKind == 0) {
+                    // Complete TX v1 archive (all projections replaced + scan_session.json + Completed session_final.json)
+                    writeArchive(dstDir, QStringLiteral("toctou_complete_v1"), true, fpTx.projections, nViews, true);
+                } else if (payloadKind == 1) {
+                    // Aborted TX v1 archive (all projections replaced + scan_session.json + Aborted session_final.json)
+                    writeArchive(dstDir, QStringLiteral("toctou_aborted_v1"), true, fpTx.projections, nViews, true);
+                    QFile ff(QDir(dstDir).filePath(QStringLiteral("session_final.json")));
+                    ASSERT_TRUE(ff.open(QIODevice::ReadOnly));
+                    QJsonObject finObj = QJsonDocument::fromJson(ff.readAll()).object();
+                    ff.close();
+                    finObj.insert(QStringLiteral("status"), QStringLiteral("Aborted"));
+                    finObj.insert(QStringLiteral("publishable"), false);
+                    ASSERT_TRUE(ff.open(QIODevice::WriteOnly | QIODevice::Truncate));
+                    ff.write(QJsonDocument(finObj).toJson(QJsonDocument::Indented));
+                } else {
+                    // Malformed scan_session.json appearing on disk
+                    QFile mf(QDir(dstDir).filePath(QStringLiteral("scan_session.json")));
+                    ASSERT_TRUE(mf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+                    mf.write("{");
+                }
+            };
+
+            ReconGeometry gPlainMan = scanReconDataset(plainTiffSlot).detectedGeometry;
+            gPlainMan.centerPolicy = ReconCenterPolicy::ManualFixed;
+            gPlainMan.uCorPx = 40.25; gPlainMan.vCenterPx = 20.25;
+            gPlainMan.voxelWidthMm = 1.0; gPlainMan.voxelHeightMm = 1.0; // 40x40x6
+
+            for (int hookPoint = 0; hookPoint < 3; ++hookPoint) {
+                for (int payloadKind = 0; payloadKind < 3; ++payloadKind) {
+                    const QString caseSlot = workRoot.filePath(
+                        QStringLiteral("toctou_slot_h%1_p%2").arg(hookPoint).arg(payloadKind));
+                    writePlainTiffCase(caseSlot);
+
+                    QTemporaryDir outCase0, outCase1;
+                    ASSERT_TRUE(outCase0.isValid() && outCase1.isValid());
+                    BatchQueueItem it0;
+                    it0.inputDir = caseSlot; it0.displayName = QStringLiteral("toctou_plain");
+                    it0.outputDir = outCase0.path();
+                    it0.expectedDatasetKind = ExpectedDatasetKind::ConfirmedNonV1;
+                    it0.useCustomGeometry = true; it0.customGeometry = gPlainMan;
+                    it0.centerPolicy = ReconCenterPolicy::ManualFixed;
+                    it0.autoCor = false; it0.manualCorPx = 40.25;
+                    it0.autoRoi = false; it0.manualRoi = manualRoi;
+
+                    BatchQueueItem it1 = qSib;
+                    it1.outputDir = outCase1.path();
+
+                    BatchQueueOptions tOpts = qOpts;
+                    if (hookPoint == 2) {
+                        tOpts.hardwareOverrides.overrideSlabNz = true;
+                        tOpts.hardwareOverrides.slabNz = 3; // 6 slices -> 2 slabs!
+                    }
+                    bool injected = false;
+                    auto itemCb = [&](int idx, const BatchQueueItem &cur) {
+                        if (hookPoint == 1 && !injected && idx == 0 && cur.state == BatchQueueItemState::Reconstructing) {
+                            injected = true;
+                            injectSwapPayload(caseSlot, payloadKind);
+                        }
+                    };
+                    auto progCb = [&](const BatchQueueProgress &bp) {
+                        if (hookPoint == 2 && !injected && bp.currentIndex == 0 &&
+                            bp.itemState == BatchQueueItemState::Reconstructing && bp.itemProgress.completedSlabs >= 1) {
+                            injected = true;
+                            injectSwapPayload(caseSlot, payloadKind);
+                        }
+                    };
+                    auto prevCb = [&](int idx, const ReconSliceResult &sl, const OrthogonalScoutResult &, const ReconRoiBox &, double) {
+                        if (hookPoint == 0 && !injected && idx == 0 && sl.ok) {
+                            EXPECT_EQ(sl.width, 40);
+                            EXPECT_EQ(sl.height, 40);
+                            injected = true;
+                            injectSwapPayload(caseSlot, payloadKind);
+                        }
+                    };
+
+                    const BatchQueueSummary tSum = runReconBatchQueue({it0, it1}, tOpts, nullptr, itemCb, progCb, prevCb);
+                    const std::string tag = QStringLiteral("hook=%1 payload=%2").arg(hookPoint).arg(payloadKind).toStdString();
+                    EXPECT_TRUE(injected) << tag;
+                    EXPECT_EQ(tSum.failedItems, 1) << tag;
+                    EXPECT_EQ(tSum.completedItems, 1) << tag;
+                    ASSERT_EQ(tSum.items.size(), 2u) << tag;
+                    EXPECT_EQ(tSum.items[0].state, BatchQueueItemState::Failed) << tag;
+                    EXPECT_EQ(tSum.items[0].slicesWritten, 0) << tag;
+                    EXPECT_EQ(tSum.items[0].slicesSkipped, 0) << tag;
+                    EXPECT_EQ(tSum.items[0].totalSlices, 0) << tag;
+                    EXPECT_TRUE(QDir(outCase0.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty()) << tag;
+                    EXPECT_FALSE(QFileInfo::exists(QDir(outCase0.path()).filePath(QStringLiteral("recon_metadata.json")))) << tag;
+                    // Valid sibling row 1 MUST still complete cleanly!
+                    EXPECT_EQ(tSum.items[1].state, BatchQueueItemState::Completed) << tag;
+                    EXPECT_EQ(tSum.items[1].slicesWritten, 12) << tag;
+                    EXPECT_TRUE(QFileInfo::exists(QDir(outCase1.path()).filePath(QStringLiteral("recon_metadata.json")))) << tag;
+                }
+            }
         }
     }
 }

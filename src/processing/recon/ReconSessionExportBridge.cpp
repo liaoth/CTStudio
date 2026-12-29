@@ -2,9 +2,12 @@
 
 #include "processing/recon/HelicalIncrementalSession.h"
 #include "processing/recon/LeapIncrementalSession.h"
+#include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconProjectionSource.h"
 
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonObject>
 
@@ -34,44 +37,40 @@ bool checkHeaderAgainstExpectedIdentity(const ReconSessionHeader &hdr,
 }
 
 QString detectSessionV1RootDir(const QString &inputDir, const QString &scanDir) {
-    const QString cleanIn = QDir::cleanPath(inputDir.trimmed());
-    if (!cleanIn.isEmpty() && CommittedStreamProjectionSource::isSessionV1Directory(cleanIn)) {
-        return cleanIn;
-    }
-    const QString cleanScan = QDir::cleanPath(scanDir.trimmed());
-    if (!cleanScan.isEmpty()) {
-        if (CommittedStreamProjectionSource::isSessionV1Directory(cleanScan)) {
-            return cleanScan;
-        }
-        QDir up(cleanScan);
-        if (up.cdUp() && CommittedStreamProjectionSource::isSessionV1Directory(up.absolutePath())) {
-            return QDir::cleanPath(up.absolutePath());
-        }
-    }
-    if (!cleanIn.isEmpty()) {
-        // Mirror ReconDatasetIO::resolveProjectionDir: when inputDir directly holds projection files
-        // (e.g. <scan>/Projections), scan_session.json resides in its parent directory.
-        const QDir d(cleanIn);
-        const QStringList files = d.entryList(QDir::Files | QDir::Readable, QDir::NoSort);
-        bool hasDirectProj = false;
-        for (const QString &fn : files) {
-            const QString lo = fn.toLower();
-            if (lo.endsWith(QStringLiteral(".rvct")) || lo.endsWith(QStringLiteral(".tif")) ||
-                lo.endsWith(QStringLiteral(".tiff")) || lo.endsWith(QStringLiteral(".raw")) ||
-                lo.endsWith(QStringLiteral(".bin")) || lo.endsWith(QStringLiteral(".img")) ||
-                lo.endsWith(QStringLiteral(".dat"))) {
-                hasDirectProj = true;
-                break;
+    auto probeDirWithSharedResolver = [](const QString &rawDir) -> QString {
+        const QString clean = QDir::cleanPath(rawDir.trimmed());
+        if (clean.isEmpty()) return {};
+        if (CommittedStreamProjectionSource::isSessionV1Directory(clean)) return clean;
+        for (bool forceRaw : {false, true}) {
+            QString metaDir;
+            const QString projDir = resolveProjectionDir(clean, forceRaw, &metaDir);
+            if (!metaDir.isEmpty() && CommittedStreamProjectionSource::isSessionV1Directory(metaDir)) {
+                return QDir::cleanPath(metaDir);
+            }
+            if (!projDir.isEmpty() && CommittedStreamProjectionSource::isSessionV1Directory(projDir)) {
+                return QDir::cleanPath(projDir);
             }
         }
-        if (hasDirectProj) {
-            QDir up(cleanIn);
-            if (up.cdUp() && CommittedStreamProjectionSource::isSessionV1Directory(up.absolutePath())) {
-                return QDir::cleanPath(up.absolutePath());
-            }
-        }
+        return {};
+    };
+    if (const QString r = probeDirWithSharedResolver(inputDir); !r.isEmpty()) return r;
+    return probeDirWithSharedResolver(scanDir);
+}
+
+bool dirHasExistingReconArtifacts(const QString &outputDir) {
+    const QDir d(outputDir);
+    if (!d.exists()) return false;
+    if (QFileInfo::exists(d.filePath(QStringLiteral("recon_metadata.json")))) return true;
+    return !d.entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty();
+}
+
+void cleanupFreshReconArtifacts(const QString &outputDir) {
+    const QDir d(outputDir);
+    if (!d.exists()) return;
+    QFile::remove(d.filePath(QStringLiteral("recon_metadata.json")));
+    for (const QString &f : d.entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files)) {
+        QFile::remove(d.filePath(f));
     }
-    return {};
 }
 
 } // namespace
@@ -335,6 +334,67 @@ SessionV1ExportOutcome exportSessionV1OfficialVolume(
     out.batchResult.metadataJsonPath = fin.metadataJsonPath;
     emitProg(100, 100, QStringLiteral("Official v1 export verified & completed"));
     return out;
+}
+
+ReconBatchResult reconstructNonV1VolumeWithIdentityGuard(
+    IReconBackend &backend,
+    const QString &inputDir,
+    const ReconDatasetInfo &info,
+    const ReconGeometry &geom,
+    const ReconRoiBox &roi,
+    const std::vector<float> &darkField,
+    const std::vector<float> &airField,
+    const ReconExportOptions &exportOpts,
+    HardwareProfile profile,
+    const HardwareOverrides &overrides,
+    const SessionV1ExpectedIdentity &expectedIdentity,
+    const std::atomic<bool> *cancelFlag,
+    const ProgressCallback &progressCb,
+    bool *outIdentityMismatch) {
+    ReconBatchResult res;
+    res.outputDir = exportOpts.outputDir;
+    if (outIdentityMismatch) *outIdentityMismatch = false;
+
+    const SessionV1ExpectedIdentity effId =
+        expectedIdentity.hasExpectation()
+            ? expectedIdentity
+            : SessionV1ExpectedIdentity{QString(), QString(), ExpectedDatasetKind::ConfirmedNonV1};
+    QString idErr;
+    if (!verifyDatasetIdentityOnDisk(inputDir, info.directory, effId, &idErr)) {
+        res.ok = false;
+        res.errorText = idErr;
+        if (outIdentityMismatch) *outIdentityMismatch = true;
+        return res;
+    }
+
+    const bool hadPriorArtifacts = dirHasExistingReconArtifacts(exportOpts.outputDir);
+    bool midRunTypeSwap = false;
+    QString midRunErr;
+    auto guardedProgress = [&](const ReconProgress &p) {
+        if (!midRunTypeSwap && !verifyDatasetIdentityOnDisk(inputDir, info.directory, effId, &midRunErr)) {
+            midRunTypeSwap = true;
+        }
+        if (progressCb) progressCb(p);
+    };
+
+    res = backend.reconstructVolumeBatch(info, geom, roi, darkField, airField, exportOpts,
+                                         profile, overrides, cancelFlag, guardedProgress);
+
+    QString postErr;
+    if (midRunTypeSwap || !verifyDatasetIdentityOnDisk(inputDir, info.directory, effId, &postErr)) {
+        if (!hadPriorArtifacts) {
+            cleanupFreshReconArtifacts(exportOpts.outputDir);
+        }
+        res.ok = false;
+        res.canceled = false;
+        res.slicesWritten = 0;
+        res.slicesSkipped = 0;
+        res.totalSlices = 0;
+        res.metadataJsonPath.clear();
+        res.errorText = midRunTypeSwap ? midRunErr : postErr;
+        if (outIdentityMismatch) *outIdentityMismatch = true;
+    }
+    return res;
 }
 
 void applySharedTemplatePreservingScanHardware(const ReconGeometry &sharedTemplate,

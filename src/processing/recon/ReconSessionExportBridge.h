@@ -84,6 +84,26 @@ SessionV1ExportOutcome exportSessionV1OfficialVolume(
     const ProgressCallback &progressCb = nullptr,
     const SessionV1ExpectedIdentity &expectedIdentity = {});
 
+// Executes a non-v1 backend volume export with pre-read, mid-run progress, and post-run dataset
+// identity verification across both inputDir and resolved info.directory. If a v1 manifest
+// (complete, aborted, or malformed) appears before or during multi-slab reconstruction, fails
+// cleanly, rolls back freshly created TIFFs & recon_metadata.json, and emits 0 written slices.
+ReconBatchResult reconstructNonV1VolumeWithIdentityGuard(
+    IReconBackend &backend,
+    const QString &inputDir,
+    const ReconDatasetInfo &info,
+    const ReconGeometry &geom,
+    const ReconRoiBox &roi,
+    const std::vector<float> &darkField,
+    const std::vector<float> &airField,
+    const ReconExportOptions &exportOpts,
+    HardwareProfile profile,
+    const HardwareOverrides &overrides,
+    const SessionV1ExpectedIdentity &expectedIdentity,
+    const std::atomic<bool> *cancelFlag = nullptr,
+    const ProgressCallback &progressCb = nullptr,
+    bool *outIdentityMismatch = nullptr);
+
 // Preserves per-scan authoritative hardware geometry (measured TX offset, scan-kind offsetScan,
 // and immutable v1 archive physical detector/trajectory fields) when applying shared Studio
 // templates across mixed batch-queue rows.

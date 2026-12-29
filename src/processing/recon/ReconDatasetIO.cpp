@@ -318,6 +318,8 @@ bool parseCtStudioGeometryJson(const QString &jsonPath, ReconGeometry *g, bool *
     return gotAny;
 }
 
+} // namespace
+
 QString resolveProjectionDir(const QString &inputDir, bool forceRawBinary, QString *parentMetaDir) {
     const QDir root(inputDir);
     auto hasProjFiles = [forceRawBinary](const QDir &d) {
@@ -355,8 +357,6 @@ QString resolveProjectionDir(const QString &inputDir, bool forceRawBinary, QStri
     if (parentMetaDir) *parentMetaDir = root.absolutePath();
     return root.absolutePath();
 }
-
-} // namespace
 
 bool loadAnglesCsv(const QString &csvPath, std::vector<double> *outAnglesDeg, QString *error) {
     if (!outAnglesDeg) return false;

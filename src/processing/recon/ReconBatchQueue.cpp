@@ -659,7 +659,12 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
         item.volumeDimsText = QStringLiteral("%1×%2×%3").arg(nx).arg(ny).arg(nz);
 
         // Live center-slice preview callback for unattended operator inspection
-        if (previewCb && dfCache.key.valid) {
+        const SessionV1ExpectedIdentity activeNonV1Id =
+            confirmedId.hasExpectation()
+                ? confirmedId
+                : SessionV1ExpectedIdentity{QString(), QString(), ExpectedDatasetKind::ConfirmedNonV1};
+        if (previewCb && dfCache.key.valid &&
+            (info.isSessionV1Archive || verifyDatasetIdentityOnDisk(item.inputDir, info.directory, activeNonV1Id, nullptr))) {
             const ReconSliceResult centerSlice = backend->reconstructSingleSlice(
                 info, geom, finalRoi, dfCache.darkPixels, dfCache.airPixels,
                 corZMm, itemHwProfile, cancelFlag, nullptr);
@@ -712,15 +717,15 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             item.uncoveredSliceCount = v1Out.coverage.uncoveredSliceCount;
             item.coverageSummaryText = v1Out.coverageNote;
         } else {
-            batchRes = backend->reconstructVolumeBatch(
-                info, geom, finalRoi, dfCache.darkPixels, dfCache.airPixels, expOpts,
-                itemHwProfile, options.hardwareOverrides, cancelFlag,
+            batchRes = reconstructNonV1VolumeWithIdentityGuard(
+                *backend, item.inputDir, info, geom, finalRoi, dfCache.darkPixels, dfCache.airPixels, expOpts,
+                itemHwProfile, options.hardwareOverrides, confirmedId, cancelFlag,
                 [&](const ReconProgress &p) { emitProgress(BatchQueueItemState::Reconstructing, p.stageText, p); });
         }
 
         item.slicesWritten = batchRes.slicesWritten;
         item.slicesSkipped = batchRes.slicesSkipped;
-        item.totalSlices = batchRes.totalSlices > 0 ? batchRes.totalSlices : nz;
+        item.totalSlices = batchRes.ok ? (batchRes.totalSlices > 0 ? batchRes.totalSlices : nz) : batchRes.totalSlices;
         item.backendUsed = batchRes.backendUsed;
         item.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tItem0).count();
 

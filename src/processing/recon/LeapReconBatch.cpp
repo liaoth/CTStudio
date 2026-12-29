@@ -8,6 +8,7 @@
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconPhase2Helpers.h"
 #include "processing/recon/ReconScheduler.h"
+#include "processing/recon/ReconSessionExportBridge.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -279,6 +280,11 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
         !validateArtifactPipelineOptionsForModality(geom.modality, geom.artifacts, &out.errorText)) {
         return out;
     }
+    if (!info.isSessionV1Archive &&
+        !verifyDatasetIdentityOnDisk(info.directory, info.directory,
+                                     {QString(), QString(), ExpectedDatasetKind::ConfirmedNonV1}, &out.errorText)) {
+        return out;
+    }
 
     const HardwareCaps caps = probeUnifiedHardwareCaps();
     const ReconBackendKind reqBackend = forceCpu_ ? ReconBackendKind::LeapCpu : exportOpts.backend;
@@ -469,6 +475,15 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                 out.errorText = QStringLiteral("Canceled");
                 return out;
             }
+            if (!info.isSessionV1Archive &&
+                !verifyDatasetIdentityOnDisk(info.directory, info.directory,
+                                             {QString(), QString(), ExpectedDatasetKind::ConfirmedNonV1}, &out.errorText)) {
+                flushPendingWrite();
+                out.slicesWritten = 0;
+                out.slicesSkipped = 0;
+                out.totalSlices = 0;
+                return out;
+            }
             const int zStart = slabIdx * slabStep;
             const int slabNz = std::min(slabStep, totalNz - zStart);
 
@@ -655,6 +670,14 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
             }
         }
         if (!flushPendingWrite()) return out;
+        if (!info.isSessionV1Archive &&
+            !verifyDatasetIdentityOnDisk(info.directory, info.directory,
+                                         {QString(), QString(), ExpectedDatasetKind::ConfirmedNonV1}, &out.errorText)) {
+            out.slicesWritten = 0;
+            out.slicesSkipped = 0;
+            out.totalSlices = 0;
+            return out;
+        }
         out.ok = true;
         out.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     } catch (const std::bad_alloc &) {
