@@ -31,8 +31,12 @@ double estimateCoarseProjectionCor(const DatasetScanInfo &info,
                                   std::max(0, params.totalFrames - params.projsPerTurn));
     const int nSamples = 24;
     const int halfSamples = nSamples / 2;
-    const int r0 = std::max(0, params.detRows / 2 - 40);
-    const int r1 = std::min(params.detRows, params.detRows / 2 + 40);
+    const double rawMidRow = params.verticalFlip
+                                 ? (static_cast<double>(params.detRows - 1) - params.effectiveVCenterPx())
+                                 : params.effectiveVCenterPx();
+    const int vCenterRow = std::clamp(static_cast<int>(std::llround(rawMidRow)), 0, std::max(0, params.detRows - 1));
+    const int r0 = std::max(0, vCenterRow - 40);
+    const int r1 = std::min(params.detRows, vCenterRow + 40);
 
     std::vector<int> sampleIndices;
     sampleIndices.reserve(static_cast<std::size_t>(nSamples));
@@ -198,6 +202,7 @@ HelicalGeometryParams makeBinnedParams(const HelicalGeometryParams &p, int bin) 
     b.pixelSizeMm = p.pixelSizeMm * bin;
     b.voxelSizeMm = p.voxelSizeMm * bin;
     b.uCorPx = (p.uCorPx - 0.5 * (bin - 1)) / static_cast<double>(bin);
+    b.vCenterPx = (p.effectiveVCenterPx() - 0.5 * (bin - 1)) / static_cast<double>(bin);
     b.rebinRows = std::clamp(p.rebinRows / bin, 128, 1024);
     b.airBorderWidthPx = std::max(8, p.airBorderWidthPx / bin);
     return b;

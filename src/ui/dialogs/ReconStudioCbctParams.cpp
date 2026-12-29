@@ -133,7 +133,6 @@ void HelicalReconStudioDialog::buildCbctGeometrySection(QFormLayout *fGeom) {
     cf->setRowWrapPolicy(QFormLayout::DontWrapRows);
     cf->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
 
-    vCenterSpin_ = makeCbctDblSpin(0.0, 16384.0, 511.5, 2, 0.5, QStringLiteral(" px"));
     detTiltSpin_ = makeCbctDblSpin(-45.0, 45.0, 0.0, 3, 0.05, QStringLiteral(" deg"));
     startAngleSpin_ = makeCbctDblSpin(-3600.0, 3600.0, 0.0, 2, 1.0, QStringLiteral(" deg"));
     angularSpanSpin_ = makeCbctDblSpin(1.0, 3600.0, 360.0, 2, 1.0, QStringLiteral(" deg"));
@@ -173,7 +172,6 @@ void HelicalReconStudioDialog::buildCbctGeometrySection(QFormLayout *fGeom) {
     projectorModelCombo_->addItem(ct::i18n::tr("Voxel-Driven"),
                                   static_cast<int>(recon::ProjectorModel::VoxelDriven));
 
-    cf->addRow(ct::i18n::tr("Detector Center (v)"), vCenterSpin_);
     cf->addRow(ct::i18n::tr("Detector Tilt"), detTiltSpin_);
     cf->addRow(ct::i18n::tr("Start Angle"), startAngleSpin_);
     cf->addRow(ct::i18n::tr("Angular Span"), angularSpanSpin_);

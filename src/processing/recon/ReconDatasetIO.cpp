@@ -45,17 +45,24 @@ bool parseRvctHeaderModality(const QString &rvctPath, ReconGeometry *g, bool *ha
     const QByteArray hdr = f.read(256);
     if (hdr.size() < 256) return false;
 
-    std::uint32_t cols = 0, rows = 0, totalFrames = 0, projsPerTurn = 0;
+    std::uint32_t cols = 0, rows = 0, fullRows = 0, totalFrames = 0, projsPerTurn = 0;
     float sod = 0.0f, sdd = 0.0f, vox = 0.0f, psize = 0.0f, pitch = 0.0f, turns = 0.0f;
-    float corOffset = 0.0f;
+    float cropTop = 0.0f, cropBottom = 0.0f, fullCenterY = 0.0f, corOffset = 0.0f;
+    float topHalfMm = 0.0f, botHalfMm = 0.0f;
     readF32LE(hdr, 17, &sod);
     readF32LE(hdr, 18, &sdd);
     readF32LE(hdr, 20, &vox);
     readF32LE(hdr, 21, &psize);
     readU32LE(hdr, 22, &cols);
     readU32LE(hdr, 23, &rows);
+    readF32LE(hdr, 26, &cropTop);
+    readF32LE(hdr, 27, &cropBottom);
+    readU32LE(hdr, 29, &fullRows);
+    readF32LE(hdr, 33, &fullCenterY);
     readF32LE(hdr, 34, &corOffset);
     readU32LE(hdr, 37, &totalFrames);
+    readF32LE(hdr, 41, &topHalfMm);
+    readF32LE(hdr, 42, &botHalfMm);
     readF32LE(hdr, 48, &pitch);
     readF32LE(hdr, 49, &turns);
     readU32LE(hdr, 51, &projsPerTurn);
@@ -79,12 +86,24 @@ bool parseRvctHeaderModality(const QString &rvctPath, ReconGeometry *g, bool *ha
         g->voxelWidthMm = g->pixelWidthMm / (g->sddMm / g->sodMm);
         g->voxelHeightMm = g->voxelWidthMm;
     }
+    // NOTE: In .rvct headers, idx34 (corOffset) is already measured relative to the cropped
+    // horizontal image midpoint 0.5*(detCols-1), even when horizontal cropL != cropR.
+    // Vertically, however, asymmetric top/bottom cropping (idx26=cropTop, idx27=cropBottom,
+    // idx29=fullDetRows, idx33=fullCenterY, cross-checked by idx41/idx42) shifts the optical
+    // midplane row away from 0.5*(detRows-1); failing to honor it causes severe cone-beam
+    // double-edge ghosting on off-axis features.
     g->uCorPx = 0.5 * static_cast<double>(g->detCols - 1);
-    g->vCenterPx = 0.5 * static_cast<double>(g->detRows - 1);
     if (std::isfinite(corOffset) && std::abs(corOffset) > 1e-4f &&
         std::abs(corOffset) < 0.25f * static_cast<float>(g->detCols)) {
         g->uCorPx += static_cast<double>(corOffset);
     }
+
+    double parsedVc = -1.0;
+    g->vCenterPx = helical::resolveVerticalCenterFromCrop(
+                       g->detRows, g->verticalFlip, cropTop, cropBottom, static_cast<int>(fullRows),
+                       fullCenterY, topHalfMm, botHalfMm, g->voxelHeightMm, &parsedVc)
+                       ? parsedVc
+                       : 0.5 * static_cast<double>(g->detRows - 1);
 
     const bool helical = (pitch > 1e-3f && pitch < 2000.0f) && (turns > 0.0f && turns < 200.0f);
     if (hasHelicalPitch) *hasHelicalPitch = helical;
@@ -211,6 +230,35 @@ bool parseCtStudioGeometryJson(const QString &jsonPath, ReconGeometry *g, bool *
             gotAny = true;
         }
     }
+    if (o.contains(QStringLiteral("principalPointPx")) && o.value(QStringLiteral("principalPointPx")).isArray()) {
+        const QJsonArray pp = o.value(QStringLiteral("principalPointPx")).toArray();
+        if (pp.size() >= 2) {
+            g->uCorPx = pp[0].toDouble(g->uCorPx);
+            const double rawCy = pp[1].toDouble(-1.0);
+            if (rawCy >= 0.0 && rawCy < static_cast<double>(std::max(1, g->detRows))) {
+                g->vCenterPx = g->verticalFlip ? (static_cast<double>(std::max(1, g->detRows) - 1) - rawCy) : rawCy;
+            }
+            gotAny = true;
+        }
+    }
+    {
+        double directVc = -1.0;
+        if (readPos({QStringLiteral("vCenterPx"), QStringLiteral("centerRow"), QStringLiteral("detectorCenterV")},
+                    &directVc, 0.0, static_cast<double>(std::max(1, g->detRows)))) {
+            g->vCenterPx = directVc;
+        } else if (o.contains(QStringLiteral("cropTop")) && o.contains(QStringLiteral("cropBottom")) &&
+                   o.contains(QStringLiteral("fullHeight"))) {
+            const double cT = o.value(QStringLiteral("cropTop")).toDouble(-1.0);
+            const double cB = o.value(QStringLiteral("cropBottom")).toDouble(-1.0);
+            const int fH = o.value(QStringLiteral("fullHeight")).toInt(0);
+            const double fCy = o.value(QStringLiteral("fullCenterY")).toDouble(0.5 * static_cast<double>(fH));
+            double parsedVc = -1.0;
+            if (helical::resolveVerticalCenterFromCrop(g->detRows, g->verticalFlip, cT, cB, fH, fCy, 0.0, 0.0, 0.0, &parsedVc)) {
+                g->vCenterPx = parsedVc;
+                gotAny = true;
+            }
+        }
+    }
 
     double pitch = 0.0;
     readPos({QStringLiteral("pitchMmPerTurn"), QStringLiteral("pitch_mm_per_turn")}, &pitch, 0.001, 2000.0);
@@ -335,7 +383,9 @@ ReconDatasetInfo scanReconDataset(const QString &directory, bool forceRawBinary)
     geom.forceRawBinary = forceRawBinary;
     geom.totalFrames = out.framePaths.size();
     geom.projsPerTurn = out.framePaths.size();
-    geom.vCenterPx = 0.5 * static_cast<double>(std::max(1, geom.detRows) - 1);
+    if (geom.vCenterPx < 0.0 || geom.vCenterPx >= static_cast<double>(std::max(1, geom.detRows))) {
+        geom.vCenterPx = 0.5 * static_cast<double>(std::max(1, geom.detRows) - 1);
+    }
 
     bool hasHelicalPitch = false;
     bool hasPcaLaminography = false;
@@ -420,13 +470,16 @@ ReconDatasetInfo scanReconDataset(const QString &directory, bool forceRawBinary)
     } else {
         const double mag = std::max(1e-6, geom.magnification());
         const double halfXY = 0.45 * static_cast<double>(geom.detCols) * geom.pixelWidthMm / mag;
-        const double halfZ = 0.45 * static_cast<double>(geom.detRows) * geom.pixelHeightMm / mag;
+        const double isoZ = geom.pixelHeightMm / mag;
+        const double zBotIso = (-0.5 - geom.vCenterPx) * isoZ;
+        const double zTopIso = (static_cast<double>(std::max(1, geom.detRows)) - 0.5 - geom.vCenterPx) * isoZ;
+        const double zInset = 0.05 * (zTopIso - zBotIso);
         out.suggestedRoi.xMinMm = -halfXY;
         out.suggestedRoi.xMaxMm = +halfXY;
         out.suggestedRoi.yMinMm = -halfXY;
         out.suggestedRoi.yMaxMm = +halfXY;
-        out.suggestedRoi.zMinMm = -halfZ;
-        out.suggestedRoi.zMaxMm = +halfZ;
+        out.suggestedRoi.zMinMm = zBotIso + zInset;
+        out.suggestedRoi.zMaxMm = zTopIso - zInset;
     }
     return out;
 }

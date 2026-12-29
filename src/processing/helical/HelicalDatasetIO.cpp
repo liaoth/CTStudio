@@ -45,18 +45,17 @@ bool parseRvctHeaderFile(const QString &path, HelicalGeometryParams *p, QString 
     const QByteArray hdr = f.read(256);
     if (hdr.size() < 256) return false;
 
-    std::uint32_t cols = 0, rows = 0, totalFrames = 0, projsPerTurn = 0;
+    std::uint32_t cols = 0, rows = 0, fullRows = 0, totalFrames = 0, projsPerTurn = 0;
     float sod = 0.0f, sdd = 0.0f, vox = 0.0f, psize = 0.0f, pitch = 0.0f, turns = 0.0f;
-    readF32LE(hdr, 17, &sod);
-    readF32LE(hdr, 18, &sdd);
-    readF32LE(hdr, 20, &vox);
-    readF32LE(hdr, 21, &psize);
-    readU32LE(hdr, 22, &cols);
-    readU32LE(hdr, 23, &rows);
+    float cropT = 0.0f, cropB = 0.0f, fullCy = 0.0f, topMm = 0.0f, botMm = 0.0f;
+    readF32LE(hdr, 17, &sod); readF32LE(hdr, 18, &sdd);
+    readF32LE(hdr, 20, &vox); readF32LE(hdr, 21, &psize);
+    readU32LE(hdr, 22, &cols); readU32LE(hdr, 23, &rows);
+    readF32LE(hdr, 26, &cropT); readF32LE(hdr, 27, &cropB);
+    readU32LE(hdr, 29, &fullRows); readF32LE(hdr, 33, &fullCy);
     readU32LE(hdr, 37, &totalFrames);
-    readF32LE(hdr, 48, &pitch);
-    readF32LE(hdr, 49, &turns);
-    readU32LE(hdr, 51, &projsPerTurn);
+    readF32LE(hdr, 41, &topMm); readF32LE(hdr, 42, &botMm);
+    readF32LE(hdr, 48, &pitch); readF32LE(hdr, 49, &turns); readU32LE(hdr, 51, &projsPerTurn);
 
     const qint64 payloadBytes = f.size() - 256;
     const bool dimsMatch = cols > 0 && rows > 0 &&
@@ -78,6 +77,11 @@ bool parseRvctHeaderFile(const QString &path, HelicalGeometryParams *p, QString 
     if (projsPerTurn >= 16 && projsPerTurn <= 20000) p->projsPerTurn = static_cast<int>(projsPerTurn);
     if (totalFrames > 0) p->totalFrames = static_cast<int>(totalFrames);
     p->uCorPx = 0.5 * static_cast<double>(p->detCols - 1);
+    double parsedVc = -1.0;
+    p->vCenterPx = resolveVerticalCenterFromCrop(p->detRows, p->verticalFlip, cropT, cropB, static_cast<int>(fullRows),
+                                                 fullCy, topMm, botMm, p->voxelSizeMm, &parsedVc)
+                       ? parsedVc
+                       : 0.5 * static_cast<double>(p->detRows - 1);
     if (summary) *summary = QStringLiteral(".rvct 256B header");
     return true;
 }
@@ -100,12 +104,14 @@ bool parseHeaderIni(const QString &iniPath, HelicalGeometryParams *p, QString *s
     readDouble(QStringLiteral("Reconstruction/fVoxelSize"), &p->voxelSizeMm, 0.0001, 10.0);
     readDouble(QStringLiteral("Reconstruction/fPlxelSize"), &p->pixelSizeMm, 0.001, 10.0);
     readDouble(QStringLiteral("Reconstruction/fPixelSize"), &p->pixelSizeMm, 0.001, 10.0);
+    double iniCy = -1.0;
+    readDouble(QStringLiteral("Reconstruction/fCenterY"), &iniCy, 0.0, 65536.0);
+    readDouble(QStringLiteral("Reconstruction/fVCenter"), &iniCy, 0.0, 65536.0);
+    if (iniCy >= 0.0 && iniCy < static_cast<double>(std::max(1, p->detRows)))
+        p->vCenterPx = p->verticalFlip ? (static_cast<double>(p->detRows - 1) - iniCy) : iniCy;
     if (ini.contains(QStringLiteral("CTScan/nTotalFrames"))) {
         const int n = ini.value(QStringLiteral("CTScan/nTotalFrames")).toInt();
-        if (n > 0) {
-            p->totalFrames = n;
-            gotAny = true;
-        }
+        if (n > 0) { p->totalFrames = n; gotAny = true; }
     }
     if (gotAny && summary) {
         if (!summary->isEmpty()) *summary += QStringLiteral(" + ");
@@ -123,14 +129,9 @@ bool parseGeometryJson(const QString &jsonPath, HelicalGeometryParams *p, QStrin
     bool gotAny = false;
     auto pick = [&](const QStringList &keys, double *dst, double lo, double hi) {
         for (const auto &k : keys) {
-            if (o.contains(k)) {
-                const double v = o.value(k).toDouble(0.0);
-                if (v > lo && v < hi) {
-                    *dst = v;
-                    gotAny = true;
-                    return;
-                }
-            }
+            if (!o.contains(k)) continue;
+            const double v = o.value(k).toDouble(0.0);
+            if (v > lo && v < hi) { *dst = v; gotAny = true; return; }
         }
     };
     pick({QStringLiteral("sodMm"), QStringLiteral("SOD"), QStringLiteral("fFOD")}, &p->sodMm, 1.0, 10000.0);
@@ -139,12 +140,12 @@ bool parseGeometryJson(const QString &jsonPath, HelicalGeometryParams *p, QStrin
     pick({QStringLiteral("voxelSizeMm"), QStringLiteral("voxel_size_mm")}, &p->voxelSizeMm, 0.0001, 10.0);
     pick({QStringLiteral("pitchMmPerTurn"), QStringLiteral("pitch_mm_per_turn")}, &p->pitchMmPerTurn, 0.01, 2000.0);
     pick({QStringLiteral("turns")}, &p->turns, 0.1, 200.0);
+    double jsonVc = -1.0;
+    pick({QStringLiteral("vCenterPx"), QStringLiteral("centerRow"), QStringLiteral("detectorCenterV")}, &jsonVc, 0.0, 65536.0);
+    if (jsonVc >= 0.0) p->vCenterPx = jsonVc;
     if (o.contains(QStringLiteral("projsPerTurn"))) {
         const int n = o.value(QStringLiteral("projsPerTurn")).toInt();
-        if (n >= 16) {
-            p->projsPerTurn = n;
-            gotAny = true;
-        }
+        if (n >= 16) { p->projsPerTurn = n; gotAny = true; }
     }
     if (gotAny && summary) {
         if (!summary->isEmpty()) *summary += QStringLiteral(" + ");

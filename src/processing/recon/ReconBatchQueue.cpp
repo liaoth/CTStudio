@@ -6,6 +6,7 @@
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconRouter.h"
 #include "processing/recon/ReconScheduler.h"
+#include "processing/recon/ReconVCenterCalibrator.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -86,13 +87,16 @@ ReconRoiBox computeGeometryFullFovRoi(const ReconGeometry &geom) {
         r.zMaxMm = +halfTotalZ - piMarginMm;
     } else {
         const double halfXY = 0.45 * detWidthIso;
-        const double halfZ = 0.48 * detHeightIso;
+        const double isoZ = geom.pixelHeightMm / mag;
+        const double zBotIso = (-0.5 - geom.vCenterPx) * isoZ;
+        const double zTopIso = (static_cast<double>(std::max(1, geom.detRows)) - 0.5 - geom.vCenterPx) * isoZ;
+        const double zInset = 0.02 * (zTopIso - zBotIso);
         r.xMinMm = -halfXY;
         r.xMaxMm = +halfXY;
         r.yMinMm = -halfXY;
         r.yMaxMm = +halfXY;
-        r.zMinMm = -halfZ;
-        r.zMaxMm = +halfZ;
+        r.zMinMm = zBotIso + zInset;
+        r.zMaxMm = zTopIso - zInset;
     }
     return r;
 }
@@ -442,16 +446,57 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             }
         }
 
-        // 4) COR stage: either high-accuracy two-stage auto COR or locked manual COR
+        // 4) Joint calibration stage: high-accuracy multi-Z vertical center (vCenterPx) -> horizontal COR
         item.corZMm = corZMm;
         if (item.autoCor) {
             item.state = BatchQueueItemState::CalibratingCor;
             if (itemUpdatedCb) itemUpdatedCb(idx, item);
-            emitProgress(BatchQueueItemState::CalibratingCor, QStringLiteral("High-accuracy two-stage COR calibration..."));
+            emitProgress(BatchQueueItemState::CalibratingCor,
+                         QStringLiteral("High-accuracy multi-Z vertical center (vCenterPx) calibration..."));
 
+            VCenterSearchOptions vOpts;
+            vOpts.allowProjectionSeed = true;
+            vOpts.fullResolutionFinePass = options.useHighestAccuracyCor;
+            const VCenterSearchResult vRes = calibrateVerticalCenter(
+                *backend, info, geom, corSearchRoi, dfCache.darkPixels, dfCache.airPixels, vOpts,
+                itemHwProfile, cancelFlag,
+                [&](const ReconProgress &p) { emitProgress(BatchQueueItemState::CalibratingCor, p.stageText, p); });
+
+            if (cancelFlag && cancelFlag->load()) {
+                item.state = BatchQueueItemState::Canceled;
+                item.errorText = QStringLiteral("Canceled");
+                summary.canceled = true;
+                item.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tItem0).count();
+                if (itemUpdatedCb) itemUpdatedCb(idx, item);
+                helical::clearHelicalProjectionCache();
+                continue;
+            }
+            if (vRes.ok && vRes.applied && std::isfinite(vRes.bestVCenterPx)) {
+                const double oldV = geom.vCenterPx;
+                const double dz = vCenterDeltaZMm(geom, oldV, vRes.bestVCenterPx);
+                geom.vCenterPx = vRes.bestVCenterPx;
+                corZMm += dz;
+                item.corZMm = corZMm;
+                corSearchRoi.zMinMm += dz;
+                corSearchRoi.zMaxMm += dz;
+                fullFovRoi = computeGeometryFullFovRoi(geom);
+                if (!item.autoRoi) {
+                    item.manualRoi.zMinMm += dz;
+                    item.manualRoi.zMaxMm += dz;
+                }
+                if (std::abs(vRes.bestVCenterPx - oldV) >= 0.5 && (item.autoRoi || static_cast<bool>(previewCb))) {
+                    scouts = backend->buildOrthogonalScouts(info, geom, dfCache.darkPixels, dfCache.airPixels, cancelFlag);
+                }
+            }
+
+            emitProgress(BatchQueueItemState::CalibratingCor, QStringLiteral("High-accuracy two-stage COR calibration..."));
             CorSearchOptions corOpts = options.corTemplate;
             corOpts.zMm = corZMm;
-            corOpts.manualCenterPx = geom.uCorPx;
+            corOpts.manualCenterPx =
+                (vRes.ok && std::abs(geom.txOffset.effectiveTauMm()) < 1e-3 &&
+                 std::abs(vRes.coarseUCorUsedPx - geom.uCorPx) > 15.0)
+                    ? vRes.coarseUCorUsedPx
+                    : geom.uCorPx;
             if (options.useHighestAccuracyCor) {
                 corOpts.useProjectionCoarseInit = true;
                 const double safeMaxHalf = std::max(4.0, 0.20 * static_cast<double>(geom.detCols));

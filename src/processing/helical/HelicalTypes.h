@@ -101,6 +101,7 @@ struct HelicalGeometryParams {
     int detRows = 3031;
     int detCols = 2023;
     double uCorPx = 1011.0; // Rotation axis column in detector pixel coordinates
+    double vCenterPx = -1.0; // Vertical optical center row (<0 defaults to 0.5*(detRows-1))
     RotationDirection rotationDir = RotationDirection::Clockwise;
     HelicalDirection helicalDir = HelicalDirection::Upward;
     bool verticalFlip = true; // True when image row 0 is +Z (top)
@@ -137,7 +138,46 @@ struct HelicalGeometryParams {
     double dzPerFrameMm() const noexcept {
         return projsPerTurn > 0 ? (pitchMmPerTurn / static_cast<double>(projsPerTurn)) : 0.0;
     }
+    double effectiveVCenterPx() const noexcept {
+        if (vCenterPx >= 0.0 && vCenterPx < static_cast<double>(std::max(1, detRows))) return vCenterPx;
+        return 0.5 * static_cast<double>(std::max(1, detRows) - 1);
+    }
 };
+
+// Shared asymmetric vertical crop -> vCenterPx resolver for .rvct / metadata headers.
+inline bool resolveVerticalCenterFromCrop(int detRows,
+                                          bool verticalFlip,
+                                          double cropTopPx,
+                                          double cropBottomPx,
+                                          int fullRows,
+                                          double fullCenterY,
+                                          double topHalfMm,
+                                          double botHalfMm,
+                                          double voxelMm,
+                                          double *outVCenterPx) {
+    if (!outVCenterPx || detRows <= 0) return false;
+    double rawCy = -1.0;
+    if (fullRows >= detRows && fullRows <= 65536 &&
+        std::isfinite(cropTopPx) && std::isfinite(cropBottomPx) &&
+        cropTopPx >= 0.0 && cropBottomPx >= 0.0 &&
+        std::abs(cropTopPx + cropBottomPx + static_cast<double>(detRows) - static_cast<double>(fullRows)) <= 1.5 &&
+        std::isfinite(fullCenterY) && fullCenterY > 0.5 && fullCenterY < static_cast<double>(fullRows)) {
+        const double cand = (fullCenterY - 0.5) - cropTopPx;
+        if (cand >= 0.0 && cand <= static_cast<double>(detRows - 1)) rawCy = cand;
+    }
+    if (rawCy < 0.0 && voxelMm > 1e-5 &&
+        std::isfinite(topHalfMm) && std::isfinite(botHalfMm) && topHalfMm > 0.0 && botHalfMm > 0.0) {
+        const double topPx = topHalfMm / voxelMm;
+        const double botPx = botHalfMm / voxelMm;
+        if (std::abs((topPx + botPx) - static_cast<double>(detRows)) <= 1.5) {
+            const double cand = topPx - 0.5;
+            if (cand >= 0.0 && cand <= static_cast<double>(detRows - 1)) rawCy = cand;
+        }
+    }
+    if (rawCy < 0.0) return false;
+    *outVCenterPx = verticalFlip ? (static_cast<double>(detRows - 1) - rawCy) : rawCy;
+    return true;
+}
 
 struct HelicalRoiBox {
     double xMinMm = -34.0;

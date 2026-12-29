@@ -333,3 +333,7 @@ CtMigration.LiveRibbonFontAndLocalizedSettings 切换中英文及 100% → 125% 
   - `OnlinePriorityPreemptionMultiPauseCrashRecoveryAndNonInterruptible`：验证“离线 A 执行中 → 在线 B 到达 → A 按安全边界暂停让出 GPU → B 隔离运行发布 → A 多次暂停恢复 / 异常退出检查点恢复 / 参数变更拒绝 / 不可中断体数据阶段明确上报 `StageRestart`”，最终切片与不中断基线一致（`relL2 < 1e-4`）。
   - `SamePixelsPoseTrustMatrixPreviewAllowedButNonMeasuredNeverPublishes`：验证同像素输入分别带实测可信（`HardwareExposureSync`）、插值（`Interpolated`）、时间源缺失/`HostReceipt` 与螺旋 `SZ/DZ` 双轴同步超差时，后三类均允许独立临时预览/回放但无论帧数是否齐全均严禁发布正式切片（`publishable=false, exportedSlices=0`）。
   - `CpuOnlyRegressionOffsetHalfFanOnlineOfflineAndTxParity`：显式在 `HardwareProfile::CpuOnly` 路径验证 TX 偏置/Half-Fan 正投影、离线 FDK 与在线分批增量重建一致性（`relL2 < 0.02, pearson > 0.999`）及偏心针体模重建对比度，并额外在独立 `LEAP_GPU=None` 无 CUDA 构建树上全量验证 `CtReconTest` 与 `CtHelicalReconTest`。
+  - **全格式与全模态纵向主点（`vCenterPx`）及宽范围水平 COR 回归（2026-12-29，新增于 `tests/CtReconTest.cpp`）**：
+    - `RvctAsymmetricVerticalCropParsesVCenterAndReconstructsAccurately`：验证非对称上下裁剪 `.rvct` 解析真实纵向主点 `vCenterPx`、四角度 Scout/ROI Z 锚定及 CBCT 离轴切片无重影精确重建。
+    - `HeaderlessCroppedTiffCalibratesVCenterAndWideCor`：验证无元数据非对称裁剪 TIFF 投影在未知 `vCenterPx` 与大偏移水平 COR 下通过联合高精度标定自动收敛并恢复真实重建锐度。
+    - `HelicalKatsevichHonorsAsymmetricVCenterAndAllFormats`：验证螺旋 Katsevich CPU/CUDA、四角度 Scout、`header.ini`/`geometry.json`/Phoenix `.pca`（含 `verticalFlip` 镜像）及续传签名对非对称 `vCenterPx` 的全链路一致性。

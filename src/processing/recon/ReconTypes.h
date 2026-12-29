@@ -311,6 +311,7 @@ struct ReconGeometry {
         h.detRows = detRows;
         h.detCols = detCols;
         h.uCorPx = uCorPx;
+        h.vCenterPx = vCenterPx;
         h.rotationDir = rotationDir;
         h.helicalDir = helicalDir;
         h.verticalFlip = verticalFlip;
@@ -354,7 +355,7 @@ struct ReconGeometry {
         g.detCols = h.detCols;
         g.totalFrames = h.totalFrames;
         g.uCorPx = h.uCorPx;
-        g.vCenterPx = 0.5 * static_cast<double>(std::max(1, h.detRows) - 1);
+        g.vCenterPx = h.effectiveVCenterPx();
         g.rotationDir = h.rotationDir;
         g.verticalFlip = h.verticalFlip;
         g.pitchMmPerTurn = h.pitchMmPerTurn;

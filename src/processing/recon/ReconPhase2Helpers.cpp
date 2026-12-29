@@ -521,11 +521,13 @@ bool parsePhoenixPcaGeometry(const QString &pcaPath,
     if (pxX > 1e-5) geom->pixelWidthMm = pxX;
     if (pxY > 1e-5) geom->pixelHeightMm = pxY;
     const double effCx = (cx >= 0.0) ? (cx + calibVal) : -1.0;
-    if (effCx >= 0.0 && effCx < static_cast<double>(std::max(1, geom->detCols))) geom->uCorPx = effCx;
-    if (cy >= 0.0 && cy < static_cast<double>(std::max(1, geom->detRows))) geom->vCenterPx = cy;
     geom->angularSpanDeg = rotSector;
     geom->verticalFlip = true;
     geom->rotationDir = RotationDirection::Clockwise;
+    if (effCx >= 0.0 && effCx < static_cast<double>(std::max(1, geom->detCols))) geom->uCorPx = effCx;
+    if (cy >= 0.0 && cy < static_cast<double>(std::max(1, geom->detRows))) {
+        geom->vCenterPx = geom->verticalFlip ? (static_cast<double>(std::max(1, geom->detRows) - 1) - cy) : cy;
+    }
     const double nomVox = geom->pixelWidthMm / std::max(1e-6, geom->magnification());
     geom->voxelWidthMm = nomVox;
     geom->voxelHeightMm = nomVox;

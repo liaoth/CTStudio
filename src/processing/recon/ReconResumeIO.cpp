@@ -648,9 +648,10 @@ QString computeReconOptionsDigestSha256(const ReconSessionHeader &header,
                                         const IncrementalSessionOptions &opts) {
     const ReconGeometry g = header.toBaseReconGeometry();
     QCryptographicHash h(QCryptographicHash::Sha256);
-    hashStr(h, QStringLiteral("ctstudio-incremental-options-digest/v5"));
+    hashStr(h, QStringLiteral("ctstudio-incremental-options-digest/v6"));
     hashStr(h, QStringLiteral("recon-coord-mapping/v2-helical-ccw-grid-anchored"));
     hashStr(h, QStringLiteral("cbct-weighting/v3-view1-seam-provenance"));
+    hashStr(h, QStringLiteral("helical-vcenter/v1-principal-point-y"));
     hashStr(h, header.runId);
     hashStr(h, header.rawSessionSha256.trimmed().toLower());
     hashStr(h, header.geomCalibVersion);
@@ -662,6 +663,7 @@ QString computeReconOptionsDigestSha256(const ReconSessionHeader &header,
         hashI64(h, static_cast<int>(header.helical.helicalDir));
         hashI64(h, static_cast<int>(header.helical.zReferenceConvention));
         hashI64(h, header.helical.szToObjectZSign);
+        hashF64Bits(h, header.detector.principalPointOutputY);
     }
     hashStr(h, makeReconRoiSignature(roi, g));
     hashF64Bits(h, header.txOffset.effectiveTauMm());

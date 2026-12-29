@@ -94,6 +94,7 @@ bool HelicalIncrementalReconSession::open(std::shared_ptr<IProjectionSource> sou
     hParams_.turns = header_.helical.plannedTurns;
     hParams_.helicalDir = header_.helical.helicalDir;
     hParams_.uCorPx = header_.detector.effectiveCenterColPx();
+    hParams_.vCenterPx = header_.detector.principalPointOutputY;
     hParams_.verticalFlip = false;
     hParams_.bhcEnabled = options_.artifacts.bhc.enabled &&
                           (options_.artifacts.bhc.method == BeamHardeningMethod::SingleMaterialPoly ||

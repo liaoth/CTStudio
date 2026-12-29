@@ -132,6 +132,7 @@ void HelicalReconStudioDialog::buildParameterTabs() {
 
     vFlipCheck_ = new QCheckBox(ct::i18n::tr("Vertical Flip (Row 0 = +Z Top)"));
     vFlipCheck_->setChecked(true);
+    vCenterSpin_ = makeDblSpin(0.0, 16384.0, 511.5, 2, 0.5, QStringLiteral(" px"));
     rawForceBinaryCheck_ = new QCheckBox(ct::i18n::tr("Force RAW Binary Read"));
     rawHeaderBytesSpin_ = makeIntSpin(0, 1048576, 256, QStringLiteral(" B"));
     rawPixelTypeCombo_ = makeSafeCombo();
@@ -152,6 +153,7 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     fGeom->addRow(ct::i18n::tr("Total Frames"), totalFramesSpin_);
     fGeom->addRow(ct::i18n::tr("Detector Rows (H)"), detRowsSpin_);
     fGeom->addRow(ct::i18n::tr("Detector Cols (W)"), detColsSpin_);
+    fGeom->addRow(ct::i18n::tr("Detector Center (v)"), vCenterSpin_);
     fGeom->addRow(ct::i18n::tr("Rotation Direction"), rotDirCombo_);
     fGeom->addRow(vFlipCheck_);
     fGeom->addRow(ui::createDividerLine(paramTabs_));
@@ -446,6 +448,16 @@ void HelicalReconStudioDialog::buildParameterTabs() {
     connect(corSpin_, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [this](double cor) {
         if (front0Canvas_) front0Canvas_->setCurrentCorPx(cor);
         if (side90Canvas_) side90Canvas_->setCurrentCorPx(cor);
+    });
+    connect(vFlipCheck_, &QCheckBox::toggled, this, [this](bool) {
+        if (syncingUi_ || !vCenterSpin_ || !detRowsSpin_) return;
+        const int rows = detRowsSpin_->value();
+        if (rows > 1) {
+            const double mirrored = static_cast<double>(rows - 1) - vCenterSpin_->value();
+            if (mirrored >= 0.0 && mirrored <= static_cast<double>(rows - 1)) {
+                vCenterSpin_->setValue(mirrored);
+            }
+        }
     });
 
     const auto schedChanged = [this]() { refreshScheduleSummary(); };

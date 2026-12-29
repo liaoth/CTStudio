@@ -75,26 +75,67 @@ double estimateCoarseCorByConjugatePair(const std::vector<float> &projSlab,
     const float *row1 = projSlab.data() + static_cast<std::size_t>(oppIdx) * viewStride +
                         static_cast<std::size_t>(rMid) * detCols;
 
-    const double maxShift = std::min(60.0, 0.2 * static_cast<double>(detCols));
+    // 1. Global attenuation center-of-mass midpoint across full detector width [0..detCols-1]
+    //    so severely cropped headerless TIFF/RAW projections (>60 px horizontal offset) are caught.
+    auto rowCom = [&](const float *row, double *outCom) -> bool {
+        double maxAtt = 0.0;
+        for (int c = 0; c < detCols; ++c) maxAtt = std::max(maxAtt, static_cast<double>(row[c]));
+        if (maxAtt < 0.06) return false;
+        const int bw = std::min(8, std::max(2, detCols / 100));
+        double edgeMax = 0.0;
+        for (int c = 0; c < bw; ++c) {
+            edgeMax = std::max(edgeMax, static_cast<double>(row[c]));
+            edgeMax = std::max(edgeMax, static_cast<double>(row[detCols - 1 - c]));
+        }
+        if (edgeMax > 0.35 * maxAtt) return false; // Skip laterally truncated view
+        const double thresh = std::max(0.05, 0.15 * maxAtt);
+        double wSum = 0.0, xwSum = 0.0;
+        for (int c = 0; c < detCols; ++c) {
+            const double a = static_cast<double>(row[c]);
+            if (a > thresh) {
+                wSum += a;
+                xwSum += a * static_cast<double>(c);
+            }
+        }
+        if (wSum <= 1e-4) return false;
+        *outCom = xwSum / wSum;
+        return true;
+    };
+
+    std::vector<double> anchors;
+    anchors.push_back(initialCenterPx);
+    double c0 = 0.0, c1 = 0.0;
+    if (rowCom(row0, &c0) && rowCom(row1, &c1)) {
+        const double comMid = 0.5 * (c0 + c1);
+        if (comMid >= 0.10 * detCols && comMid <= 0.90 * detCols) {
+            anchors.push_back(comMid);
+        }
+    }
+
+    const double maxShift = std::min(80.0, 0.25 * static_cast<double>(detCols));
     double bestCor = initialCenterPx;
     double bestErr = 1e30;
-    for (double cand = initialCenterPx - maxShift; cand <= initialCenterPx + maxShift; cand += 1.0) {
-        double errSum = 0.0;
-        int cnt = 0;
-        const int cLo = detCols / 10;
-        const int cHi = detCols - cLo;
-        for (int c = cLo; c < cHi; c += 2) {
-            const int m = static_cast<int>(std::llround(2.0 * cand - static_cast<double>(c)));
-            if (m < 0 || m >= detCols) continue;
-            const double d = static_cast<double>(row0[c]) - static_cast<double>(row1[m]);
-            errSum += d * d;
-            ++cnt;
-        }
-        if (cnt > 16) {
-            const double mse = errSum / static_cast<double>(cnt);
-            if (mse < bestErr) {
-                bestErr = mse;
-                bestCor = cand;
+    const int cLo = std::max(2, detCols / 16);
+    const int cHi = detCols - cLo;
+    for (double anchor : anchors) {
+        const double lo = std::max(0.10 * detCols, anchor - maxShift);
+        const double hi = std::min(0.90 * detCols, anchor + maxShift);
+        for (double cand = lo; cand <= hi; cand += 1.0) {
+            double errSum = 0.0;
+            int cnt = 0;
+            for (int c = cLo; c < cHi; c += 2) {
+                const int m = static_cast<int>(std::llround(2.0 * cand - static_cast<double>(c)));
+                if (m < 0 || m >= detCols) continue;
+                const double d = static_cast<double>(row0[c]) - static_cast<double>(row1[m]);
+                errSum += d * d;
+                ++cnt;
+            }
+            if (cnt > std::max(16, detCols / 8)) {
+                const double mse = errSum / static_cast<double>(cnt);
+                if (mse < bestErr) {
+                    bestErr = mse;
+                    bestCor = cand;
+                }
             }
         }
     }

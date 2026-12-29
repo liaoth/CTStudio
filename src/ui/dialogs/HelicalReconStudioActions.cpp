@@ -6,6 +6,7 @@
 #include "processing/helical/HelicalDatasetIO.h"
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconRouter.h"
+#include "processing/recon/ReconVCenterCalibrator.h"
 #include "ui/components/ImageCanvas.h"
 #include "ui/components/UiPrimitives.h"
 
@@ -243,8 +244,8 @@ void HelicalReconStudioDialog::onRunAutoCor() {
     progressBar_->setRange(0, 0);
 
     const auto info = scanInfo_;
-    const auto geom = readGeometryFromUi();
-    const auto roi = readRoiFromUi();
+    recon::ReconGeometry geom = readGeometryFromUi();
+    recon::ReconRoiBox roi = readRoiFromUi();
     const auto dfSnap = darkFlatCache_;
     const auto profile = readHardwareProfile();
     const auto reqBackend = readBackendFromUi();
@@ -267,21 +268,90 @@ void HelicalReconStudioDialog::onRunAutoCor() {
             postToStudioUi(alive, self, [p](HelicalReconStudioDialog *dlg) { dlg->updateStatusTelemetry(p); });
         };
         recon::CorSearchResult res;
+        recon::VCenterSearchResult vRes;
+        recon::OrthogonalScoutResult updatedScouts;
+        double finalVCenterPx = geom.vCenterPx;
+        double appliedDeltaZMm = 0.0;
         bool dfUpdated = false;
         QString dfErr;
         if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
             res.errorText = dfErr;
         } else {
             auto be = recon::createReconBackend(geom.modality, reqBackend);
-            res = be->calibrateCor(info, geom, roi, dfCache.darkPixels, dfCache.airPixels, opts, profile, cancel.get(), cb);
+            // Stage A: High-accuracy full-resolution multi-Z vertical optical center (vCenterPx) calibration
+            // across ALL formats & 3D modalities before horizontal COR refinement.
+            recon::VCenterSearchOptions vOpts;
+            vOpts.allowProjectionSeed = opts.useProjectionCoarseInit;
+            vOpts.fullResolutionFinePass = true;
+            vRes = recon::calibrateVerticalCenter(
+                *be, info, geom, roi, dfCache.darkPixels, dfCache.airPixels, vOpts, profile, cancel.get(), cb);
+            if (!(cancel && cancel->load())) {
+                if (vRes.ok && vRes.applied && std::isfinite(vRes.bestVCenterPx)) {
+                    const double oldV = geom.vCenterPx;
+                    appliedDeltaZMm = recon::vCenterDeltaZMm(geom, oldV, vRes.bestVCenterPx);
+                    geom.vCenterPx = vRes.bestVCenterPx;
+                    finalVCenterPx = vRes.bestVCenterPx;
+                    roi.zMinMm += appliedDeltaZMm;
+                    roi.zMaxMm += appliedDeltaZMm;
+                    opts.zMm += appliedDeltaZMm;
+                    if (std::abs(vRes.bestVCenterPx - oldV) >= 0.5) {
+                        updatedScouts = be->buildOrthogonalScouts(info, geom, dfCache.darkPixels, dfCache.airPixels, cancel.get());
+                    }
+                }
+                if (vRes.ok && opts.useProjectionCoarseInit &&
+                    std::abs(geom.txOffset.effectiveTauMm()) < 1e-3 &&
+                    std::abs(vRes.coarseUCorUsedPx - opts.manualCenterPx) > 15.0) {
+                    opts.manualCenterPx = vRes.coarseUCorUsedPx;
+                }
+                // Stage B: Full horizontal COR calibration using the newly calibrated vCenterPx
+                res = be->calibrateCor(info, geom, roi, dfCache.darkPixels, dfCache.airPixels, opts, profile, cancel.get(), cb);
+            } else {
+                res.errorText = QStringLiteral("Canceled");
+            }
         }
-        postToStudioUi(alive, self, [res = std::move(res), corZ = opts.zMm, dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
+        postToStudioUi(alive, self, [res = std::move(res), vRes = std::move(vRes), updatedScouts = std::move(updatedScouts),
+                                     finalVCenterPx, appliedDeltaZMm, corZ = opts.zMm,
+                                     dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
                 if (dfUpdated) {
                     dlg->darkFlatCache_ = std::move(dfCache);
                     dlg->airSummaryLabel_->setText(dlg->darkFlatCache_.summary);
                 }
                 dlg->progressBar_->setRange(0, 100);
                 dlg->progressBar_->setValue(res.ok ? 100 : 0);
+                if (vRes.ok && vRes.applied) {
+                    dlg->syncingUi_ = true;
+                    if (dlg->vCenterSpin_) dlg->vCenterSpin_->setValue(finalVCenterPx);
+                    if (std::abs(appliedDeltaZMm) > 1e-4) {
+                        dlg->zMinSpin_->setValue(dlg->zMinSpin_->value() + appliedDeltaZMm);
+                        dlg->zMaxSpin_->setValue(dlg->zMaxSpin_->value() + appliedDeltaZMm);
+                    }
+                    dlg->syncingUi_ = false;
+                    if (updatedScouts.ok) {
+                        dlg->lastScouts_ = std::move(updatedScouts);
+                        const double s0 = dlg->lastScouts_.effectiveShiftSignFront();
+                        const double s180 = dlg->lastScouts_.effectiveShiftSignBack();
+                        const double s90 = dlg->lastScouts_.effectiveShiftSignSidePrimary();
+                        const double s270 = dlg->lastScouts_.effectiveShiftSignSideOpposite();
+                        dlg->front0Canvas_->setDualScoutData(
+                            dlg->lastScouts_.front0Deg, dlg->lastScouts_.back180Deg,
+                            dlg->lastScouts_.width, dlg->lastScouts_.height,
+                            dlg->lastScouts_.uMinMm, dlg->lastScouts_.uMaxMm,
+                            dlg->lastScouts_.zMinMm, dlg->lastScouts_.zMaxMm,
+                            dlg->lastScouts_.validZMinMm, dlg->lastScouts_.validZMaxMm,
+                            dlg->lastScouts_.baseCorPx, dlg->lastScouts_.isoMmPerDetPx, s0, s180,
+                            dlg->lastScouts_.frontPrimaryAngleDeg, dlg->lastScouts_.frontOppositeAngleDeg);
+                        dlg->side90Canvas_->setDualScoutData(
+                            dlg->lastScouts_.side90Deg, dlg->lastScouts_.side270Deg,
+                            dlg->lastScouts_.width, dlg->lastScouts_.height,
+                            dlg->lastScouts_.uMinMm, dlg->lastScouts_.uMaxMm,
+                            dlg->lastScouts_.zMinMm, dlg->lastScouts_.zMaxMm,
+                            dlg->lastScouts_.validZMinMm, dlg->lastScouts_.validZMaxMm,
+                            dlg->lastScouts_.baseCorPx, dlg->lastScouts_.isoMmPerDetPx, s90, s270,
+                            dlg->lastScouts_.sidePrimaryAngleDeg, dlg->lastScouts_.sideOppositeAngleDeg);
+                    }
+                    dlg->syncRoiToCanvases();
+                    dlg->syncPreviewZUi(corZ);
+                }
                 if (res.ok) {
                     dlg->corSpin_->setValue(res.bestCorPx);
                     dlg->lastCorCandidates_ = std::move(res.fineCandidates);
@@ -298,9 +368,12 @@ void HelicalReconStudioDialog::onRunAutoCor() {
                         }
                     }
                     dlg->showCorCandidateInCanvas(bestIdx, /*preserveZoom=*/false);
-                    dlg->corResultLabel_->setText(res.summary);
+                    const QString fullSummary = vRes.ok && !vRes.summary.isEmpty()
+                                                    ? QStringLiteral("%1 · %2").arg(vRes.summary, res.summary)
+                                                    : res.summary;
+                    dlg->corResultLabel_->setText(fullSummary);
                     dlg->telemetryLabel_->setText(
-                        ct::i18n::tr("COR calibrated: %1 · Click tiles below to zoom-compare edges").arg(res.summary));
+                        ct::i18n::tr("COR calibrated: %1 · Click tiles below to zoom-compare edges").arg(fullSummary));
                     dlg->setBusyState(false, ct::i18n::tr("COR Ready"));
                 } else {
                     dlg->corResultLabel_->setText(res.errorText);
@@ -319,8 +392,8 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
     progressBar_->setValue(0);
 
     const auto info = scanInfo_;
-    const auto geom = readGeometryFromUi();
-    const auto roi = readRoiFromUi();
+    recon::ReconGeometry geom = readGeometryFromUi();
+    recon::ReconRoiBox roi = readRoiFromUi();
     const auto dfSnap = darkFlatCache_;
     const double zMm = previewZSpin_->value();
     const auto profile = readHardwareProfile();
@@ -429,8 +502,8 @@ void HelicalReconStudioDialog::onStartBatchExport() {
     }
 
     const auto info = scanInfo_;
-    const auto geom = readGeometryFromUi();
-    const auto roi = readRoiFromUi();
+    recon::ReconGeometry geom = readGeometryFromUi();
+    recon::ReconRoiBox roi = readRoiFromUi();
     const auto dfSnap = darkFlatCache_;
     const auto profile = readHardwareProfile();
     const auto overrides = readHardwareOverrides();

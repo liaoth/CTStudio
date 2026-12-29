@@ -234,6 +234,7 @@ QString computeReconJobSignatureFromDigest(const DatasetScanInfo &info, const He
     addInt(params.projsPerTurn);
     addInt(params.totalFrames);
     addDbl(params.uCorPx);
+    addDbl(params.effectiveVCenterPx());
     addInt(static_cast<int>(params.rotationDir));
     addInt(static_cast<int>(params.helicalDir));
     addInt(params.verticalFlip ? 1 : 0);
@@ -563,7 +564,7 @@ OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
         outImg.assign(static_cast<std::size_t>(res.width) * res.height, 0.0f);
         if (frames.empty()) return;
         const double corCol = flipCor ? (static_cast<double>(params.detCols - 1) - params.uCorPx) : params.uCorPx;
-        const double midRow = 0.5 * static_cast<double>(params.detRows - 1);
+        const double midRow = params.effectiveVCenterPx();
 
         for (int iy = 0; iy < res.height; ++iy) {
             const double zMm = res.zMaxMm - (static_cast<double>(iy) + 0.5) * res.mmPerPxZ;
@@ -750,6 +751,7 @@ QJsonObject buildReconMetadataJsonObject(const DatasetScanInfo &info, const Heli
     obj.insert(QStringLiteral("projsPerTurn"), params.projsPerTurn);
     obj.insert(QStringLiteral("totalFrames"), params.totalFrames);
     obj.insert(QStringLiteral("uCorPx"), params.uCorPx);
+    obj.insert(QStringLiteral("vCenterPx"), params.effectiveVCenterPx());
     obj.insert(QStringLiteral("rotationClockwise"), params.rotationDir == RotationDirection::Clockwise);
     obj.insert(QStringLiteral("helicalUpward"), params.helicalDir == HelicalDirection::Upward);
     obj.insert(QStringLiteral("verticalFlip"), params.verticalFlip);

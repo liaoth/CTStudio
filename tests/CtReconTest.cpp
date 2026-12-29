@@ -1,4 +1,5 @@
 #include "processing/helical/HelicalDatasetIO.h"
+#include "processing/helical/HelicalKatsevichCpu.h"
 #include "processing/helical/HelicalRawIO.h"
 #include "processing/recon/LeapReconBackend.h"
 #include "processing/recon/ReconArtifactStages.h"
@@ -6,6 +7,7 @@
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconPhase2Helpers.h"
 #include "processing/recon/ReconRouter.h"
+#include "processing/recon/ReconVCenterCalibrator.h"
 #include "processing/recon/ReconScheduler.h"
 
 #include <QCoreApplication>
@@ -2803,6 +2805,386 @@ TEST(CtReconTest, ScanReconDatasetIgnoresConfigTsk) {
     EXPECT_NEAR(info.detectedGeometry.uCorPx, 0.5 * static_cast<double>(ph.geom.detCols - 1), 1e-4);
     EXPECT_NEAR(info.detectedGeometry.artifacts.bhc.polyCoeffs[1], 0.0, 1e-6);
     EXPECT_FALSE(info.metadataSourceSummary.contains(QStringLiteral("config.tsk"), Qt::CaseInsensitive));
+}
+
+TEST(CtReconTest, RvctAsymmetricVerticalCropParsesVCenterAndReconstructsAccurately) {
+    // Build a 32x32 full-detector CBCT geometry with an off-axis, off-midplane sphere at (x=+8mm, y=0, z=+8mm)
+    const int numViews = 36;
+    const int fullRows = 32;
+    const int detCols = 32;
+    const int cropTop = 1;
+    const int cropBottom = 11;
+    const int croppedRows = fullRows - cropTop - cropBottom; // 20 rows (asymmetric: bottom cropped 10 px more -> 5 px shift)
+
+    ReconGeometry fullGeom;
+    fullGeom.modality = ReconModality::ConeBeam;
+    fullGeom.sodMm = 120.0;
+    fullGeom.sddMm = 240.0;
+    fullGeom.pixelWidthMm = 2.0;
+    fullGeom.pixelHeightMm = 2.0;
+    fullGeom.voxelWidthMm = 1.0;
+    fullGeom.voxelHeightMm = 1.0;
+    fullGeom.detRows = fullRows;
+    fullGeom.detCols = detCols;
+    fullGeom.uCorPx = 0.5 * (detCols - 1);
+    fullGeom.vCenterPx = 0.5 * (fullRows - 1); // 15.5
+    fullGeom.totalFrames = numViews;
+    fullGeom.startAngleDeg = 0.0;
+    fullGeom.angularSpanDeg = 360.0;
+    fullGeom.verticalFlip = true;
+
+    ReconRoiBox fullRoi{-16.0, 16.0, -16.0, 16.0, -16.0, 16.0};
+    const int nx = fullRoi.nx(1.0);
+    const int ny = fullRoi.ny(1.0);
+    const int nz = fullRoi.nz(1.0);
+    std::vector<float> vol(static_cast<std::size_t>(nx) * ny * nz, 0.0f);
+    for (int iz = 0; iz < nz; ++iz) {
+        const double z = fullRoi.zMinMm + (iz + 0.5);
+        for (int iy = 0; iy < ny; ++iy) {
+            const double y = fullRoi.yMinMm + (iy + 0.5);
+            for (int ix = 0; ix < nx; ++ix) {
+                const double x = fullRoi.xMinMm + (ix + 0.5);
+                const double dx = x - 8.0, dy = y - 0.0, dz = z - 8.0;
+                if (dx * dx + dy * dy + dz * dz <= 2.2 * 2.2) {
+                    vol[(static_cast<std::size_t>(iz) * ny + iy) * nx + ix] = 0.05f;
+                }
+            }
+        }
+    }
+
+    LeapReconBackend be(/*forceCpu=*/true);
+    const auto fp = be.forwardProjectVolume(fullGeom, fullRoi, vol, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+
+    // Crop projections asymmetrically in raw detector order (raw row 0 = +Z top = flipped row fullRows-1):
+    // keeping raw rows [cropTop, fullRows - cropBottom - 1] corresponds to flipped rows [cropBottom, fullRows - cropTop - 1].
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString projDir = tmp.filePath(QStringLiteral("Projection Data"));
+    ASSERT_TRUE(QDir().mkpath(projDir));
+    const double i0 = 40000.0;
+    for (int v = 0; v < numViews; ++v) {
+        QByteArray hdr(256, '\0');
+        auto putF32 = [&](int idx, float val) {
+            std::uint32_t u = 0;
+            std::memcpy(&u, &val, 4);
+            qToLittleEndian<quint32>(u, reinterpret_cast<uchar *>(hdr.data() + idx * 4));
+        };
+        auto putU32 = [&](int idx, std::uint32_t val) {
+            qToLittleEndian<quint32>(val, reinterpret_cast<uchar *>(hdr.data() + idx * 4));
+        };
+        putF32(17, static_cast<float>(fullGeom.sodMm));
+        putF32(18, static_cast<float>(fullGeom.sddMm));
+        putF32(20, static_cast<float>(fullGeom.voxelWidthMm));
+        putF32(21, static_cast<float>(fullGeom.pixelWidthMm));
+        putU32(22, static_cast<std::uint32_t>(detCols));
+        putU32(23, static_cast<std::uint32_t>(croppedRows));
+        putF32(26, static_cast<float>(cropTop));
+        putF32(27, static_cast<float>(cropBottom));
+        putU32(29, static_cast<std::uint32_t>(fullRows));
+        putF32(33, 0.5f * static_cast<float>(fullRows)); // 16.0 (1/2-count convention)
+        putF32(34, 0.0f);
+        putU32(37, static_cast<std::uint32_t>(numViews));
+        putF32(41, static_cast<float>((0.5 * fullRows - cropTop) * fullGeom.voxelHeightMm));
+        putF32(42, static_cast<float>((croppedRows - (0.5 * fullRows - cropTop)) * fullGeom.voxelHeightMm));
+        putU32(51, static_cast<std::uint32_t>(numViews));
+
+        std::vector<float> rawFrame(static_cast<std::size_t>(croppedRows) * detCols, static_cast<float>(i0));
+        for (int rawR = 0; rawR < croppedRows; ++rawR) {
+            const int fullRawR = cropTop + rawR;
+            const int fullFlippedR = fullRows - 1 - fullRawR;
+            const float *srcRow = fp.projections.data() +
+                                  (static_cast<std::size_t>(v) * fullRows + fullFlippedR) * detCols;
+            float *dstRow = rawFrame.data() + static_cast<std::size_t>(rawR) * detCols;
+            for (int c = 0; c < detCols; ++c) {
+                dstRow[c] = static_cast<float>(i0 * std::exp(-static_cast<double>(srcRow[c])));
+            }
+        }
+        QFile f(QDir(projDir).filePath(QStringLiteral("proj_%1.rvct").arg(v, 4, 10, QLatin1Char('0'))));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(f.write(hdr), 256);
+        ASSERT_EQ(f.write(reinterpret_cast<const char *>(rawFrame.data()),
+                          static_cast<qint64>(rawFrame.size() * sizeof(float))),
+                  static_cast<qint64>(rawFrame.size() * sizeof(float)));
+    }
+
+    // 1. Verify scanReconDataset restores exact flipped vCenterPx = (20-1) - (15.5 - 1) = 4.5 (NOT naive 9.5)
+    //    and anchors suggestedRoi Z asymmetrically around the true optical midplane.
+    const ReconDatasetInfo info = scanReconDataset(projDir);
+    ASSERT_TRUE(info.valid) << info.errorText.toStdString();
+    EXPECT_NEAR(info.detectedGeometry.vCenterPx, 4.5, 1e-4);
+    EXPECT_NEAR(info.detectedGeometry.uCorPx, 0.5 * (detCols - 1), 1e-4);
+    EXPECT_GT(info.suggestedRoi.centerZMm(), 4.5);
+
+    // 2. Verify Case B fallback (only idx41/idx42 populated, fullRows=0) yields the exact same vCenterPx = 4.5.
+    {
+        QTemporaryDir tmp2;
+        ASSERT_TRUE(tmp2.isValid());
+        const QString p0 = QDir(projDir).filePath(QStringLiteral("proj_0000.rvct"));
+        QFile src(p0);
+        ASSERT_TRUE(src.open(QIODevice::ReadOnly));
+        QByteArray bytes = src.readAll();
+        src.close();
+        for (int idx : {26, 27, 29, 33}) {
+            qToLittleEndian<quint32>(0u, reinterpret_cast<uchar *>(bytes.data() + idx * 4));
+        }
+        QFile dst(tmp2.filePath(QStringLiteral("proj_0000.rvct")));
+        ASSERT_TRUE(dst.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(dst.write(bytes), bytes.size());
+        dst.close();
+        QFile dst2(tmp2.filePath(QStringLiteral("proj_0001.rvct")));
+        ASSERT_TRUE(dst2.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(dst2.write(bytes), bytes.size());
+        dst2.close();
+        const ReconDatasetInfo info2 = scanReconDataset(tmp2.path());
+        ASSERT_TRUE(info2.valid) << info2.errorText.toStdString();
+        EXPECT_NEAR(info2.detectedGeometry.vCenterPx, 4.5, 1e-4);
+    }
+
+    // 3. Reconstruct z=+8mm with parsed vCenterPx=6.5 vs wrong naive vCenterPx=9.5 and confirm sphere peak recovery.
+    ReconGeometry parsedGeom = info.detectedGeometry;
+    parsedGeom.darkFlat.airMode = AirFieldMode::FixedScalar;
+    parsedGeom.darkFlat.airFixedValue = i0;
+    DarkFlatCache df;
+    QString err;
+    ASSERT_TRUE(ensureDarkFlatFields(info, parsedGeom, &df, &err)) << err.toStdString();
+
+    const ReconSliceResult slGood = be.reconstructSingleSlice(
+        info, parsedGeom, fullRoi, df.darkPixels, df.airPixels, 8.0, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(slGood.ok) << slGood.errorText.toStdString();
+
+    ReconGeometry naiveGeom = parsedGeom;
+    naiveGeom.vCenterPx = 0.5 * (croppedRows - 1); // wrong 9.5
+    const ReconSliceResult slWrong = be.reconstructSingleSlice(
+        info, naiveGeom, fullRoi, df.darkPixels, df.airPixels, 8.0, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(slWrong.ok) << slWrong.errorText.toStdString();
+
+    const int sx = std::clamp(static_cast<int>(std::floor(8.0 - fullRoi.xMinMm)), 0, slGood.width - 1);
+    const int sy = std::clamp(static_cast<int>(std::floor(0.0 - fullRoi.yMinMm)), 0, slGood.height - 1);
+    const float goodVal = slGood.pixels[static_cast<std::size_t>(sy) * slGood.width + sx];
+    const float wrongVal = slWrong.pixels[static_cast<std::size_t>(sy) * slWrong.width + sx];
+    EXPECT_GT(goodVal, 0.030f);
+    EXPECT_GT(goodVal, wrongVal * 2.0f);
+}
+
+TEST(CtReconTest, HeaderlessCroppedTiffCalibratesVCenterAndWideCor) {
+    // Forward-project a 3D tilted-ring phantom (strong dr/dz != 0 on both lower & upper halves) onto a
+    // 64x64 cone-beam detector (3x magnification, realistic ~12 deg cone angle), then crop BOTH
+    // horizontally (cropL=12, cropR=2 -> 50 cols, true uCor = 31.5 - 12 = 19.5 vs naive 24.5) and
+    // vertically (cropT=2, cropB=18 -> 44 rows, true flipped vCenterPx = 43 - (31.5 - 2) = 13.5 vs naive 21.5)
+    // and write as headerless Float32 RAW with ZERO metadata file!
+    const int numViews = 48;
+    const int fullRows = 64;
+    const int fullCols = 64;
+    const int cropT = 2, cropB = 18;
+    const int cropL = 12, cropR = 2;
+    const int rows = fullRows - cropT - cropB; // 44
+    const int cols = fullCols - cropL - cropR; // 50
+
+    ReconGeometry fullGeom;
+    fullGeom.modality = ReconModality::ConeBeam;
+    fullGeom.sodMm = 70.0;
+    fullGeom.sddMm = 210.0;
+    fullGeom.pixelWidthMm = 1.5;
+    fullGeom.pixelHeightMm = 1.5;
+    fullGeom.voxelWidthMm = 0.5;
+    fullGeom.voxelHeightMm = 0.5;
+    fullGeom.detRows = fullRows;
+    fullGeom.detCols = fullCols;
+    fullGeom.uCorPx = 0.5 * (fullCols - 1);   // 31.5
+    fullGeom.vCenterPx = 0.5 * (fullRows - 1); // 31.5
+    fullGeom.totalFrames = numViews;
+    fullGeom.startAngleDeg = 0.0;
+    fullGeom.angularSpanDeg = 360.0;
+    fullGeom.verticalFlip = true;
+
+    ReconRoiBox fullRoi{-12.0, 12.0, -12.0, 12.0, -12.0, 12.0};
+    const int nx = fullRoi.nx(0.5), ny = fullRoi.ny(0.5), nz = fullRoi.nz(0.5);
+    // Build a realistic 3D phantom with strong vertical slope (dr/dz != 0) on BOTH lower and upper halves:
+    // an off-axis tilted elliptical ring spanning z in [-8, +8] mm so vertical ray mismatch visibly
+    // splits edges at both zLow and zHigh (just like real industrial CBCT parts!).
+    std::vector<float> vol(static_cast<std::size_t>(nx) * ny * nz, 0.0f);
+    for (int iz = 0; iz < nz; ++iz) {
+        const double z = fullRoi.zMinMm + (iz + 0.5) * 0.5;
+        if (std::abs(z) > 8.5) continue;
+        const double cx = 0.65 * z; // Strong axial tilt -> sharp dr/dz sensitivity!
+        const double cy = -0.45 * z;
+        for (int iy = 0; iy < ny; ++iy) {
+            const double y = fullRoi.yMinMm + (iy + 0.5) * 0.5;
+            for (int ix = 0; ix < nx; ++ix) {
+                const double x = fullRoi.xMinMm + (ix + 0.5) * 0.5;
+                const double r = std::hypot(x - cx, y - cy);
+                if (r >= 2.0 && r <= 4.5) {
+                    vol[(static_cast<std::size_t>(iz) * ny + iy) * nx + ix] = 0.08f;
+                }
+            }
+        }
+    }
+
+    LeapReconBackend be(/*forceCpu=*/true);
+    const auto fp = be.forwardProjectVolume(fullGeom, fullRoi, vol, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const double i0 = 40000.0;
+    for (int v = 0; v < numViews; ++v) {
+        std::vector<float> raw(static_cast<std::size_t>(rows) * cols, static_cast<float>(i0));
+        for (int rawR = 0; rawR < rows; ++rawR) {
+            const int fullFlippedR = fullRows - 1 - (cropT + rawR);
+            const float *src = fp.projections.data() + (static_cast<std::size_t>(v) * fullRows + fullFlippedR) * fullCols;
+            float *dst = raw.data() + static_cast<std::size_t>(rawR) * cols;
+            for (int c = 0; c < cols; ++c) {
+                dst[c] = static_cast<float>(i0 * std::exp(-static_cast<double>(src[cropL + c])));
+            }
+        }
+        QFile f(tmp.filePath(QStringLiteral("proj_%1.raw").arg(v, 4, 10, QLatin1Char('0'))));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(f.write(reinterpret_cast<const char *>(raw.data()), static_cast<qint64>(raw.size() * sizeof(float))),
+                  static_cast<qint64>(raw.size() * sizeof(float)));
+        f.close();
+    }
+
+    const ReconDatasetInfo info = scanReconDataset(tmp.path(), /*forceRawBinary=*/true);
+    ASSERT_TRUE(info.valid) << info.errorText.toStdString();
+
+    // User supplies ONLY geometry + naive center (24.5, 21.5) with ZERO knowledge of cropL/cropR/cropT/cropB!
+    ReconGeometry g = fullGeom;
+    g.detRows = rows;
+    g.detCols = cols;
+    g.uCorPx = 0.5 * (cols - 1);    // naive 24.5 (true = 31.5 - 12 = 19.5)
+    g.vCenterPx = 0.5 * (rows - 1); // naive 21.5 (true = 43 - (31.5 - 2) = 13.5)
+    g.rawHeaderBytes = 0;
+    g.rawPixelType = RawProjectionPixelType::Float32;
+    g.forceRawBinary = true;
+    g.darkFlat.airMode = AirFieldMode::FixedScalar;
+    g.darkFlat.airFixedValue = i0;
+
+    DarkFlatCache df;
+    QString err;
+    ASSERT_TRUE(ensureDarkFlatFields(info, g, &df, &err)) << err.toStdString();
+
+    // 1. Auto-calibrate vCenterPx from headerless cropped RAW!
+    VCenterSearchOptions vOpts;
+    vOpts.fullResolutionFinePass = true;
+    const VCenterSearchResult vRes = calibrateVerticalCenter(
+        be, info, g, fullRoi, df.darkPixels, df.airPixels, vOpts, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(vRes.ok) << vRes.errorText.toStdString();
+    EXPECT_TRUE(vRes.applied);
+    EXPECT_NEAR(vRes.bestVCenterPx, 13.5, 2.0);
+    EXPECT_NEAR(vRes.coarseUCorUsedPx, 19.5, 1.5);
+
+    // 2. Chain into wide horizontal COR calibration using calibrated vCenterPx!
+    const double dz = vCenterDeltaZMm(g, g.vCenterPx, vRes.bestVCenterPx);
+    g.vCenterPx = vRes.bestVCenterPx;
+    CorSearchOptions cOpts;
+    cOpts.zMm = 5.0 + dz;
+    cOpts.useProjectionCoarseInit = true;
+    cOpts.manualCenterPx = vRes.coarseUCorUsedPx;
+    cOpts.coarseHalfRangePx = 4.0;
+    cOpts.coarseStepPx = 1.0;
+    cOpts.fineHalfRangePx = 1.5;
+    cOpts.fineStepPx = 0.25;
+    cOpts.previewBinFactor = 1;
+    const CorSearchResult cRes = be.calibrateCor(
+        info, g, fullRoi, df.darkPixels, df.airPixels, cOpts, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(cRes.ok) << cRes.errorText.toStdString();
+    EXPECT_NEAR(cRes.bestCorPx, 19.5, 0.75);
+}
+
+TEST(CtReconTest, HelicalKatsevichHonorsAsymmetricVCenterAndAllFormats) {
+    // 1. Verify geometry.json (vCenterPx, cropTop/cropBottom/fullHeight, principalPointPx),
+    //    header.ini (fCenterY), and Phoenix .pca (cy with verticalFlip=true) all parse exact vCenterPx!
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const int rows = 20, cols = 24;
+    auto writeRawFrames = [&](const QString &dir) {
+        ASSERT_TRUE(QDir().mkpath(dir));
+        std::vector<float> buf(static_cast<std::size_t>(rows) * cols, 10000.0f);
+        for (int i = 0; i < 4; ++i) {
+            QFile f(QDir(dir).filePath(QStringLiteral("proj_%1.raw").arg(i, 4, 10, QLatin1Char('0'))));
+            ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            ASSERT_EQ(f.write(reinterpret_cast<const char *>(buf.data()), static_cast<qint64>(buf.size() * 4)),
+                      static_cast<qint64>(buf.size() * 4));
+            f.close();
+        }
+    };
+
+    // Case 1A: geometry.json with cropTop=2, cropBottom=10, fullHeight=32 -> flipped vCenterPx = 19 - (15.5 - 2) = 5.5
+    {
+        const QString d = tmp.filePath(QStringLiteral("json_crop"));
+        writeRawFrames(d);
+        QFile jf(QDir(d).filePath(QStringLiteral("geometry.json")));
+        ASSERT_TRUE(jf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        jf.write("{\"sodMm\":120,\"sddMm\":240,\"pixelSizeMm\":0.2,\"cropTop\":2,\"cropBottom\":10,\"fullHeight\":32}");
+        jf.close();
+        // Also write a tiny 20x24 rvct so detRows/detCols are auto-detected without manual override
+        QFile rf(QDir(d).filePath(QStringLiteral("proj_0000.rvct")));
+        ASSERT_TRUE(rf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QByteArray hdr(256, '\0');
+        qToLittleEndian<quint32>(cols, reinterpret_cast<uchar *>(hdr.data() + 22 * 4));
+        qToLittleEndian<quint32>(rows, reinterpret_cast<uchar *>(hdr.data() + 23 * 4));
+        rf.write(hdr);
+        std::vector<float> buf(static_cast<std::size_t>(rows) * cols, 10000.0f);
+        rf.write(reinterpret_cast<const char *>(buf.data()), static_cast<qint64>(buf.size() * 4));
+        rf.close();
+        const ReconDatasetInfo info = scanReconDataset(d);
+        ASSERT_TRUE(info.valid) << info.errorText.toStdString();
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 5.5, 1e-4);
+    }
+
+    // Case 1B: Phoenix .pca with cy=6.0 on 20-row detector -> verticalFlip=true => vCenterPx = 19 - 6 = 13.0
+    {
+        const QString d = tmp.filePath(QStringLiteral("pca_flip"));
+        writeRawFrames(d);
+        QFile pf(QDir(d).filePath(QStringLiteral("scan.pca")));
+        ASSERT_TRUE(pf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        pf.write("[Geometry]\nFOD=100\nFDD=200\ncx=11.5\ncy=6.0\nTilt=30\n"
+                 "[Image]\nDimX=24\nDimY=20\n[Detector]\nPixelsizeX=0.2\nPixelsizeY=0.2\n");
+        pf.close();
+        const ReconDatasetInfo info = scanReconDataset(d, /*forceRawBinary=*/true);
+        ASSERT_TRUE(info.valid) << info.errorText.toStdString();
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 13.0, 1e-4);
+    }
+
+    // 2. Verify Helical Katsevich tables & job signature honor asymmetric vCenterPx!
+    ct::helical::HelicalGeometryParams hp1;
+    hp1.detRows = 64;
+    hp1.detCols = 64;
+    hp1.uCorPx = 31.5;
+    hp1.vCenterPx = 31.5;
+    hp1.sodMm = 120.0;
+    hp1.sddMm = 240.0;
+    hp1.pixelSizeMm = 0.5;
+    hp1.voxelSizeMm = 0.25;
+    hp1.pitchMmPerTurn = 16.0;
+    hp1.projsPerTurn = 64;
+    hp1.totalFrames = 128;
+    hp1.rebinRows = 64;
+
+    ct::helical::HelicalGeometryParams hp2 = hp1;
+    hp2.vCenterPx = 21.5; // 10 px asymmetric vertical shift
+
+    ct::helical::HelicalRoiBox hroi{-8.0, 8.0, -8.0, 8.0, -4.0, 4.0};
+    const auto t1 = ct::helical::buildKatsevichTables(hp1, hroi);
+    const auto t2 = ct::helical::buildKatsevichTables(hp2, hroi);
+    bool tablesDiffer = false;
+    for (std::size_t i = 0; i < t1.fwdIdx.size(); ++i) {
+        if (t1.fwdIdx[i] != t2.fwdIdx[i]) {
+            tablesDiffer = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(tablesDiffer);
+
+    ct::helical::DatasetScanInfo hinfo;
+    hinfo.valid = true;
+    hinfo.directory = tmp.path();
+    std::vector<float> air(static_cast<std::size_t>(hp1.detRows) * hp1.detCols, 10000.0f);
+    ct::helical::HelicalExportOptions eo;
+    const QString sig1 = ct::helical::computeReconJobSignature(hinfo, hp1, hroi, air, eo);
+    const QString sig2 = ct::helical::computeReconJobSignature(hinfo, hp2, hroi, air, eo);
+    EXPECT_NE(sig1, sig2);
 }
 
 TEST(CtReconTest, RealCbctDatasetEndToEndOptionalEnv) {

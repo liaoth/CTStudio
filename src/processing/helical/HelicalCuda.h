@@ -26,6 +26,7 @@ struct CudaHelicalConfig {
     double sodMm = 237.9147;
     double sddMm = 907.2879;
     double pixelSizeMm = 0.139;
+    double vCenterPx = -1.0;
     double deltaS = 0.0;
     int projsPerTurn = 1440;
     bool verticalFlip = true;

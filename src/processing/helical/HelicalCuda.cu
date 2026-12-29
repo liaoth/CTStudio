@@ -202,7 +202,7 @@ __global__ void kFusedBackprojectSlab(const float * __restrict__ filtProj,
                                       float sdd,
                                       float invPsize,
                                       float invProjs,
-                                      float uCor,
+                                      float uCor, float vCenterPx,
                                       float cosT,
                                       float sinT,
                                       float sourceZ) {
@@ -226,7 +226,6 @@ __global__ void kFusedBackprojectSlab(const float * __restrict__ filtProj,
     const float omCf = 1.0f - cf;
     const float scale = invDenom * invProjs;
     const float sddInvDenomInvPs = sdd * invDenom * invPsize;
-    const float halfRows = 0.5f * static_cast<float>(detRows - 1);
     const float maxRow = static_cast<float>(detRows - 1) - 1e-4f;
 
     const int zTile = 16;
@@ -237,7 +236,7 @@ __global__ void kFusedBackprojectSlab(const float * __restrict__ filtProj,
 
     for (int iz = z0; iz < z1; ++iz) {
         const float Z = zMin + (static_cast<float>(iz) + 0.5f) * voxMm;
-        const float rowF = (Z - sourceZ) * sddInvDenomInvPs + halfRows;
+        const float rowF = (Z - sourceZ) * sddInvDenomInvPs + vCenterPx;
         if (rowF < 0.0f || rowF >= maxRow) continue;
         const int r0 = static_cast<int>(rowF);
         const float rf = rowF - static_cast<float>(r0);
@@ -265,7 +264,7 @@ __global__ void kFusedBackprojectMultiCor(const float * __restrict__ filtProj,
                                           float sod,
                                           float sdd,
                                           float invPsize,
-                                          float invProjs,
+                                          float invProjs, float vCenterPx,
                                           float cosT,
                                           float sinT,
                                           float sourceZ) {
@@ -281,8 +280,7 @@ __global__ void kFusedBackprojectMultiCor(const float * __restrict__ filtProj,
 
     const float invDenom = 1.0f / denom;
     const float sddInvDenomInvPs = sdd * invDenom * invPsize;
-    const float halfRows = 0.5f * static_cast<float>(detRows - 1);
-    const float rowF = (zMm - sourceZ) * sddInvDenomInvPs + halfRows;
+    const float rowF = (zMm - sourceZ) * sddInvDenomInvPs + vCenterPx;
     const float maxRow = static_cast<float>(detRows - 1) - 1e-4f;
     if (rowF < 0.0f || rowF >= maxRow) return;
 
@@ -684,13 +682,15 @@ bool HelicalCudaSession::filterAndBackprojectSlab(int prevSlot,
     const dim3 blk(32, 8, 1);
     const int zTiles = (impl_->nz + 15) / 16;
     const dim3 grd((impl_->nx + 31) / 32, (impl_->ny + 7) / 8, zTiles);
+    const float vCenter = (impl_->cfg.vCenterPx >= 0.0) ? static_cast<float>(impl_->cfg.vCenterPx)
+                                                        : (0.5f * static_cast<float>(impl_->detRows - 1));
     kFusedBackprojectSlab<<<grd, blk, 0, impl_->stream>>>(
         impl_->dFilt, impl_->dRec, impl_->detRows, impl_->detCols, impl_->nx, impl_->ny, impl_->nz,
         static_cast<float>(xMinMm), static_cast<float>(yMinMm), static_cast<float>(zMinMm),
         static_cast<float>(voxMm), static_cast<float>(impl_->cfg.sodMm),
         static_cast<float>(impl_->cfg.sddMm), static_cast<float>(1.0 / impl_->cfg.pixelSizeMm),
         static_cast<float>(1.0 / static_cast<double>(std::max(1, impl_->cfg.projsPerTurn))),
-        static_cast<float>(uCorPx), static_cast<float>(std::cos(angleRad)),
+        static_cast<float>(uCorPx), vCenter, static_cast<float>(std::cos(angleRad)),
         static_cast<float>(std::sin(angleRad)), static_cast<float>(sourceZMm));
 
     const cudaError_t e = cudaGetLastError();
@@ -739,12 +739,14 @@ bool HelicalCudaSession::filterAndBackprojectMultiCor(int prevSlot,
 
     const dim3 blk(32, 8, 1);
     const dim3 grd((impl_->nx + 31) / 32, (impl_->ny + 7) / 8, mCount);
+    const float vCenter = (impl_->cfg.vCenterPx >= 0.0) ? static_cast<float>(impl_->cfg.vCenterPx)
+                                                        : (0.5f * static_cast<float>(impl_->detRows - 1));
     kFusedBackprojectMultiCor<<<grd, blk, 0, impl_->stream>>>(
         impl_->dFilt, impl_->dRec, impl_->dCors, mCount, impl_->detRows, impl_->detCols, impl_->nx, impl_->ny,
         static_cast<float>(xMinMm), static_cast<float>(yMinMm), static_cast<float>(zMm),
         static_cast<float>(voxMm), static_cast<float>(impl_->cfg.sodMm),
         static_cast<float>(impl_->cfg.sddMm), static_cast<float>(1.0 / impl_->cfg.pixelSizeMm),
-        static_cast<float>(1.0 / static_cast<double>(std::max(1, impl_->cfg.projsPerTurn))),
+        static_cast<float>(1.0 / static_cast<double>(std::max(1, impl_->cfg.projsPerTurn))), vCenter,
         static_cast<float>(std::cos(angleRad)), static_cast<float>(std::sin(angleRad)),
         static_cast<float>(sourceZMm));
 
