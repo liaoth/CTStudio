@@ -205,6 +205,10 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
     h.plannedProjectionCount = traj.value(QStringLiteral("plannedProjectionCount")).toInt(0);
     h.projsPerTurn = traj.value(QStringLiteral("projsPerTurn")).toInt(h.plannedProjectionCount);
     h.plannedStartAngleDeg = traj.value(QStringLiteral("plannedStartAngleDeg")).toDouble(0.0);
+    if (traj.contains(QStringLiteral("plannedAngularSpanDeg")) && !traj.value(QStringLiteral("plannedAngularSpanDeg")).isDouble()) {
+        if (error) *error = QStringLiteral("scan_session.json plannedAngularSpanDeg must be a finite non-zero number");
+        return false;
+    }
     h.plannedAngularSpanDeg = traj.value(QStringLiteral("plannedAngularSpanDeg")).toDouble(360.0);
     h.rotationDir = (traj.value(QStringLiteral("rotationDir")).toString().compare(QStringLiteral("CCW"), Qt::CaseInsensitive) == 0)
                         ? RotationDirection::CounterClockwise
@@ -227,17 +231,11 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
     h.helical.szToObjectZSign = (hel.value(QStringLiteral("szToObjectZSign")).toInt(1) < 0) ? -1 : 1;
 
     const QJsonObject geomObj = root.value(QStringLiteral("geometry")).toObject();
-    if (root.contains(QStringLiteral("stationCalibrated"))) {
-        const QJsonValue v = root.value(QStringLiteral("stationCalibrated"));
+    const bool hasRootCal = root.contains(QStringLiteral("stationCalibrated"));
+    if (hasRootCal || geomObj.contains(QStringLiteral("stationCalibrated"))) {
+        const QJsonValue v = (hasRootCal ? root : geomObj).value(QStringLiteral("stationCalibrated"));
         if (!v.isBool()) {
             if (error) *error = QStringLiteral("scan_session.json stationCalibrated must be a boolean");
-            return false;
-        }
-        h.stationCalibrated = v.toBool();
-    } else if (geomObj.contains(QStringLiteral("stationCalibrated"))) {
-        const QJsonValue v = geomObj.value(QStringLiteral("stationCalibrated"));
-        if (!v.isBool()) {
-            if (error) *error = QStringLiteral("scan_session.json geometry.stationCalibrated must be a boolean");
             return false;
         }
         h.stationCalibrated = v.toBool();
@@ -248,8 +246,9 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
     h.sodMm = geomObj.value(QStringLiteral("sodMm")).toDouble(0.0);
     h.sddMm = geomObj.value(QStringLiteral("sddMm")).toDouble(0.0);
     h.declaredMagnification = geomObj.value(QStringLiteral("declaredMagnification")).toDouble(0.0);
-    if (h.plannedProjectionCount < 2 || h.sodMm <= 0.0 || h.sddMm <= h.sodMm) {
-        if (error) *error = QStringLiteral("Invalid plannedProjectionCount (< 2) / SOD / SDD in scan_session.json");
+    if (h.plannedProjectionCount < 2 || h.sodMm <= 0.0 || h.sddMm <= h.sodMm ||
+        !std::isfinite(h.plannedAngularSpanDeg) || std::abs(h.plannedAngularSpanDeg) < 1.0) {
+        if (error) *error = QStringLiteral("Invalid plannedProjectionCount (< 2) / plannedAngularSpanDeg / SOD / SDD in scan_session.json");
         return false;
     }
 

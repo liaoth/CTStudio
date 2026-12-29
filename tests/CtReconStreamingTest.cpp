@@ -7469,4 +7469,255 @@ TEST(CtReconStreaming, CbctStartTurnAlignmentSpanMismatchSingleFrameAndClosedSea
     }
 }
 
+TEST(CtReconStreaming, CbctV4CheckpointZeroSpanAndRobustSeamClassification) {
+    // PR #21 review 6538677281:
+    // 1) Legacy (pre-v4) short-scan checkpoints (partial@45, all-accumulated@60, mid-export@6/12)
+    //    MUST return Conflict (never reuse all-black/partial legacy slabs or TIFFs), while same-version
+    //    v4 resume & clean recompute match bit-identically and produce non-zero TIFFs;
+    // 2) plannedAngularSpanDeg = 0 / near-zero / non-numeric MUST be rejected at entry & finalize;
+    // 3) Tiny 0.0001 deg jitter on view #2 (6.0504 -> 6.0505) MUST NOT flip open/closed-360 seam
+    //    classification for either open (6k) or closed (360k/59) scans across Circular and TX!
+    ReconGeometry gBase;
+    gBase.modality = ReconModality::ConeBeam;
+    gBase.sodMm = 200.0; gBase.sddMm = 400.0;
+    gBase.detCols = 80; gBase.detRows = 48;
+    gBase.pixelWidthMm = 1.0; gBase.pixelHeightMm = 1.0;
+    gBase.voxelWidthMm = 0.5; gBase.voxelHeightMm = 0.5;
+    gBase.uCorPx = 39.5; gBase.vCenterPx = 23.5;
+    gBase.totalFrames = 60; gBase.projsPerTurn = 60;
+    const ReconRoiBox roi{-20.0, 20.0, -20.0, 20.0, -3.0, 3.0};
+    const int nx = roi.nx(gBase.voxelWidthMm), ny = roi.ny(gBase.voxelWidthMm), nz = roi.nz(gBase.voxelHeightMm);
+    const std::size_t frameN = static_cast<std::size_t>(gBase.detRows) * gBase.detCols;
+    const std::vector<float> phantom = makeCylinderPinPhantom(nx, ny, nz, roi.xMinMm, roi.yMinMm, roi.zMinMm,
+                                                              gBase.voxelWidthMm, gBase.voxelHeightMm, 12.0, 5.0, -3.0);
+    LeapReconBackend leap;
+
+    auto writeRun = [&](const QString &dir, const QString &runId, bool txOn,
+                        const QString &rotStr, int projsPerTurn, double spanDeg,
+                        const std::vector<double> &anglesDeg, const std::vector<float> &projs,
+                        bool nullSpan = false) {
+        ReconGeometry g = gBase;
+        g.projsPerTurn = projsPerTurn;
+        if (txOn) {
+            g.txOffset.enabled = true; g.txOffset.txCenterMm = 120.0; g.txOffset.txActualMm = 130.0;
+            g.txOffset.txSignToDetectorU = 1; g.offsetScan = true;
+        }
+        SessionWriterHelper w{dir};
+        QJsonObject sj = buildCbctSessionJson(runId, g, 60, projsPerTurn, spanDeg, false, 0, 0, 1.0);
+        QJsonObject traj = sj.value(QStringLiteral("plannedTrajectory")).toObject();
+        traj.insert(QStringLiteral("rotationDir"), rotStr);
+        if (nullSpan) traj.insert(QStringLiteral("plannedAngularSpanDeg"), QJsonValue::Null);
+        sj.insert(QStringLiteral("plannedTrajectory"), traj);
+        QJsonObject gm = sj.value(QStringLiteral("geometry")).toObject();
+        QJsonObject dm = gm.value(QStringLiteral("detector")).toObject();
+        dm.insert(QStringLiteral("corInitMode"), QStringLiteral("LockedManual"));
+        gm.insert(QStringLiteral("detector"), dm);
+        sj.insert(QStringLiteral("geometry"), gm);
+        sj.insert(QStringLiteral("validationPolicy"), QJsonObject{{QStringLiteral("maxAllowedAngularGapDeg"), 18.0}});
+        w.writeSessionJson(sj);
+        for (int i = 0; i < 60; ++i) {
+            std::vector<float> f(projs.begin() + static_cast<std::size_t>(i) * frameN,
+                                 projs.begin() + static_cast<std::size_t>(i + 1) * frameN);
+            w.appendProjectionFloat32Raw(i + 1, f, g.detCols, g.detRows, anglesDeg[static_cast<std::size_t>(i)],
+                                         0.0, 0.0, txOn ? 130.0 : 120.0);
+        }
+        w.writeFinalJson(QStringLiteral("Completed"), 60, true);
+    };
+
+    // --- 1) Legacy (pre-v4) short-scan (+360 shift) checkpoint rejection across 3 phases + v4 resume ---
+    {
+        std::vector<double> ang360(60);
+        for (int i = 0; i < 60; ++i) ang360[static_cast<std::size_t>(i)] = 360.0 + 220.0 * static_cast<double>(i) / 60.0;
+        ReconGeometry gSim = gBase;
+        gSim.projsPerTurn = 98; gSim.angularSpanDeg = 220.0; gSim.anglesDeg = ang360; gSim.uCorPx = 40.5;
+        const ForwardProjectResult fp = leap.forwardProjectVolume(gSim, roi, phantom, HardwareProfile::CpuOnly);
+        ASSERT_TRUE(fp.ok);
+
+        QTemporaryDir runDir, freshOut;
+        ASSERT_TRUE(runDir.isValid() && freshOut.isValid());
+        writeRun(runDir.path(), QStringLiteral("short_v4_01"), false, QStringLiteral("CW"), 98, 220.0, ang360, fp.projections);
+
+        // Fresh v4 recompute reference
+        std::vector<float> vFresh;
+        {
+            IncrementalSessionOptions opts;
+            opts.hardwareProfile = HardwareProfile::CpuOnly;
+            opts.exportOpts.outputDir = freshOut.path();
+            opts.exportOpts.filePrefix = QStringLiteral("fresh");
+            auto src = std::make_shared<OfflineDatasetProjectionSource>();
+            QString err;
+            ASSERT_TRUE(src->open(runDir.path(), &err));
+            LeapIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, roi, opts, &err));
+            const auto fin = s.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            vFresh = extractFullVolume(s);
+            const float peak = *std::max_element(vFresh.begin(), vFresh.end());
+            EXPECT_GT(peak, 0.03f);
+        }
+
+        auto srcHdr = std::make_shared<CommittedStreamProjectionSource>();
+        QString err;
+        ASSERT_TRUE(srcHdr->open(runDir.path(), &err));
+        const ReconSessionHeader hdr = srcHdr->header();
+        const std::vector<float> zeroLegacySlab(static_cast<std::size_t>(nz) * ny * nx, 0.0f);
+
+        auto checkLegacyPhaseRejected = [&](SessionExecutionPhase phase, int processed, int exported, const char *label) {
+            QTemporaryDir legOut;
+            ASSERT_TRUE(legOut.isValid());
+            IncrementalSessionOptions opts;
+            opts.hardwareProfile = HardwareProfile::CpuOnly;
+            opts.exportOpts.outputDir = legOut.path();
+            opts.exportOpts.filePrefix = QStringLiteral("leg");
+            const QString ckDir = resolveTaskCheckpointDir(opts, hdr.runId);
+
+            QString prefSha;
+            ASSERT_TRUE(computeConsumedProjectionPrefixSha256(srcHdr.get(), processed, &prefSha, &err));
+            SessionCheckpointData meta;
+            meta.taskId = hdr.runId; meta.runId = hdr.runId;
+            meta.geomCalibVersion = hdr.geomCalibVersion;
+            meta.scanSessionSha256 = hdr.rawSessionSha256;
+            meta.roiSignature = makeReconRoiSignature(roi, hdr.toBaseReconGeometry());
+            // Legacy v3 digest (before v4 cbct-weighting tag)
+            meta.paramDigestSha256 = QString(64, QLatin1Char('b'));
+            meta.state = SessionRunState::Paused;
+            meta.parkedPhase = phase;
+            meta.resumeGranularity = ResumeGranularity::InPlaceViewBatch;
+            meta.processedUpToIndex = processed;
+            meta.reusableOfficialViewsCommitted = processed;
+            meta.exportedSliceCount = exported;
+            meta.consumedProjectionCount = processed;
+            meta.consumedPrefixSha256 = prefSha;
+            meta.activeUCorPx = 40.5;
+            meta.layout.modality = ReconModality::ConeBeam;
+            meta.layout.nx = nx; meta.layout.ny = ny; meta.layout.totalNz = nz;
+            meta.layout.plannedProjectionCount = 60;
+            meta.layout.slabs.push_back(CheckpointSlabLayoutEntry{0, 0, nz, true, phase == SessionExecutionPhase::FinalExport});
+            meta.savedSlabIndices.push_back(0);
+
+            std::vector<std::pair<int, const std::vector<float> *>> slabs{{0, &zeroLegacySlab}};
+            ASSERT_TRUE(saveSessionCheckpointAtomic(ckDir, meta, slabs, &err)) << label;
+
+            auto srcNew = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(srcNew->open(runDir.path(), &err));
+            LeapIncrementalReconSession sNew;
+            QString openErr;
+            EXPECT_FALSE(sNew.open(srcNew, roi, opts, &openErr)) << label;
+            EXPECT_EQ(sNew.state(), SessionRunState::Conflict) << label;
+            EXPECT_FALSE(QFileInfo::exists(QDir(legOut.path()).filePath(QStringLiteral("recon_metadata.json")))) << label;
+        };
+
+        checkLegacyPhaseRejected(SessionExecutionPhase::IncrementalBatch, 44, 0, "legacy_v3_partial_44");
+        checkLegacyPhaseRejected(SessionExecutionPhase::IncrementalBatch, 60, 0, "legacy_v3_accum_60");
+        checkLegacyPhaseRejected(SessionExecutionPhase::FinalExport, 60, 6, "legacy_v3_mid_export");
+
+        // Same-version v4 pause@45 -> resume MUST match fresh volume bit-identically!
+        QTemporaryDir svOut;
+        ASSERT_TRUE(svOut.isValid());
+        IncrementalSessionOptions svOpts;
+        svOpts.hardwareProfile = HardwareProfile::CpuOnly;
+        svOpts.maxViewsPerIncrementalUnit = 45;
+        svOpts.exportOpts.outputDir = svOut.path();
+        svOpts.exportOpts.filePrefix = QStringLiteral("v4res");
+        {
+            auto s1Src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(s1Src->open(runDir.path(), &err));
+            LeapIncrementalReconSession s1;
+            ASSERT_TRUE(s1.open(s1Src, roi, svOpts, &err));
+            ASSERT_TRUE(s1.stepIncremental().ok);
+            s1.requestPause(QStringLiteral("v4-pause"));
+            ASSERT_TRUE(s1.stepIncremental().ok);
+            EXPECT_EQ(s1.state(), SessionRunState::Paused);
+        }
+        {
+            auto s2Src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(s2Src->open(runDir.path(), &err));
+            LeapIncrementalReconSession s2;
+            ASSERT_TRUE(s2.open(s2Src, roi, svOpts, &err));
+            const auto fin = s2.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            const std::vector<float> vRes = extractFullVolume(s2);
+            double maxD = 0.0;
+            for (std::size_t i = 0; i < vFresh.size(); ++i) {
+                maxD = std::max(maxD, std::abs(static_cast<double>(vRes[i]) - static_cast<double>(vFresh[i])));
+            }
+            EXPECT_LT(maxD, 1e-6);
+        }
+    }
+
+    // --- 2) plannedAngularSpanDeg = 0 / near-zero / null MUST be rejected at entry (online & offline) ---
+    {
+        std::vector<double> a6(60);
+        for (int i = 0; i < 60; ++i) a6[static_cast<std::size_t>(i)] = 6.0 * i;
+        const std::vector<float> dummyProjs(static_cast<std::size_t>(60) * frameN, 0.1f);
+        for (const bool txOn : {false, true}) {
+            QTemporaryDir dZero, dNearZero, dNull;
+            ASSERT_TRUE(dZero.isValid() && dNearZero.isValid() && dNull.isValid());
+            writeRun(dZero.path(), QStringLiteral("span_zero"), txOn, QStringLiteral("CW"), 60, 0.0, a6, dummyProjs);
+            writeRun(dNearZero.path(), QStringLiteral("span_tiny"), txOn, QStringLiteral("CW"), 60, 0.0005, a6, dummyProjs);
+            writeRun(dNull.path(), QStringLiteral("span_null"), txOn, QStringLiteral("CW"), 60, 360.0, a6, dummyProjs, true);
+            for (const QString &p : {dZero.path(), dNearZero.path(), dNull.path()}) {
+                QString err;
+                CommittedStreamProjectionSource onSrc;
+                EXPECT_FALSE(onSrc.open(p, &err)) << p.toStdString();
+                EXPECT_TRUE(err.contains(QStringLiteral("plannedAngularSpanDeg"))) << err.toStdString();
+                OfflineDatasetProjectionSource offSrc;
+                EXPECT_FALSE(offSrc.open(p, &err)) << p.toStdString();
+            }
+        }
+    }
+
+    // --- 3) Tiny 0.0001 deg jitter on view #2 (6.0504 vs 6.0505) MUST NOT jump weights on open or closed 360 ---
+    for (const bool txOn : {false, true}) {
+        for (const bool closedRef : {false, true}) {
+            std::vector<double> aLo(60), aHi(60);
+            for (int i = 0; i < 60; ++i) {
+                const double base = closedRef ? (360.0 * static_cast<double>(i) / 59.0) : (6.0 * static_cast<double>(i));
+                aLo[static_cast<std::size_t>(i)] = base;
+                aHi[static_cast<std::size_t>(i)] = base;
+            }
+            aLo[1] = 6.0504;
+            aHi[1] = 6.0505;
+
+            ReconGeometry gSim = gBase;
+            gSim.angularSpanDeg = 360.0; gSim.anglesDeg = aLo; gSim.uCorPx = 40.5;
+            if (txOn) {
+                gSim.txOffset.enabled = true; gSim.txOffset.txCenterMm = 120.0; gSim.txOffset.txActualMm = 130.0;
+                gSim.txOffset.txSignToDetectorU = 1; gSim.offsetScan = true;
+            }
+            const ForwardProjectResult fp = leap.forwardProjectVolume(gSim, roi, phantom, HardwareProfile::CpuOnly);
+            ASSERT_TRUE(fp.ok);
+
+            QTemporaryDir dLo, dHi, oLo, oHi;
+            ASSERT_TRUE(dLo.isValid() && dHi.isValid() && oLo.isValid() && oHi.isValid());
+            writeRun(dLo.path(), QStringLiteral("seam_lo"), txOn, QStringLiteral("CW"), 60, 360.0, aLo, fp.projections);
+            writeRun(dHi.path(), QStringLiteral("seam_hi"), txOn, QStringLiteral("CW"), 60, 360.0, aHi, fp.projections);
+
+            auto reconVol = [&](const QString &dir, const QString &out) {
+                IncrementalSessionOptions opts;
+                opts.hardwareProfile = HardwareProfile::CpuOnly;
+                opts.exportOpts.outputDir = out;
+                opts.exportOpts.filePrefix = QStringLiteral("s");
+                auto src = std::make_shared<OfflineDatasetProjectionSource>();
+                QString err;
+                EXPECT_TRUE(src->open(dir, &err)) << err.toStdString();
+                LeapIncrementalReconSession s;
+                EXPECT_TRUE(s.open(src, roi, opts, &err)) << err.toStdString();
+                const auto fin = s.finalizeAndVerify();
+                EXPECT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+                return extractFullVolume(s);
+            };
+
+            const std::vector<float> vLo = reconVol(dLo.path(), oLo.path());
+            const std::vector<float> vHi = reconVol(dHi.path(), oHi.path());
+            ASSERT_EQ(vLo.size(), vHi.size());
+            double maxD = 0.0;
+            for (std::size_t i = 0; i < vLo.size(); ++i) {
+                maxD = std::max(maxD, std::abs(static_cast<double>(vLo[i]) - static_cast<double>(vHi[i])));
+            }
+            EXPECT_LT(maxD, 1e-5) << "tx=" << txOn << " closed=" << closedRef << " maxD=" << maxD;
+        }
+    }
+}
+
 } // namespace ct::recon

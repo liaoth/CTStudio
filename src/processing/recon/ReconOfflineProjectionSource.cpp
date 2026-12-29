@@ -639,8 +639,14 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
         }
 
         const double plannedSpanAbs = std::abs(evalHeader.plannedAngularSpanDeg);
-        const double nominalStepDeg =
-            (plannedSpanAbs > 1e-3) ? (plannedSpanAbs / static_cast<double>(std::max(1, evalHeader.plannedProjectionCount))) : 1.0;
+        if (!std::isfinite(plannedSpanAbs) || plannedSpanAbs < 1.0) {
+            const QString msg = QStringLiteral(
+                "Invalid zero, near-zero, or non-finite plannedAngularSpanDeg (%1 deg) for official publish")
+                                    .arg(evalHeader.plannedAngularSpanDeg, 0, 'f', 4);
+            cov.warnings.push_back(msg);
+            return finishFail(msg);
+        }
+        const double nominalStepDeg = plannedSpanAbs / static_cast<double>(std::max(1, evalHeader.plannedProjectionCount));
 
         // 1) First-frame start-angle circular consistency (allows exact full-turn equivalents +-360k, rejects real drift)
         const double startAngleDiffDeg = shortestCircularAngleDiffDeg(angles.front(), evalHeader.plannedStartAngleDeg);

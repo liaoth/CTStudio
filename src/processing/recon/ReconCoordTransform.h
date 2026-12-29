@@ -23,6 +23,30 @@ inline double alignStartAngleToFirstMeasuredTurnDeg(double plannedStartDeg, doub
     return plannedStartDeg + turns * 360.0;
 }
 
+// Robustly determines closed-360 endpoint sampling (theta[N-1] == theta[0] +- 360 deg) vs
+// open-360 sampling (theta[N-1] == theta[0] +- (360 - step)) using full-scan unwrapped span
+// and robust mean step rather than a single adjacent step (immune to tiny single-frame jitter).
+inline bool isClosed360SeamFromAngles(int nPlanned,
+                                      double plannedSpanDeg,
+                                      double firstAngleDeg,
+                                      double lastAvailableAngleDeg,
+                                      int lastAvailableIndex1Based) noexcept {
+    if (nPlanned < 3 || std::abs(std::abs(plannedSpanDeg) - 360.0) > 0.5 || lastAvailableIndex1Based < 2) {
+        return false;
+    }
+    const double spanSoFar = std::abs(lastAvailableAngleDeg - firstAngleDeg);
+    if (!std::isfinite(spanSoFar) || spanSoFar <= 1e-6) return false;
+    const double meanStep = spanSoFar / static_cast<double>(lastAvailableIndex1Based - 1);
+    if (lastAvailableIndex1Based >= nPlanned) {
+        const double errClosed = std::abs(spanSoFar - 360.0);
+        const double errOpen = std::abs(spanSoFar - (360.0 - meanStep));
+        return errClosed < errOpen;
+    }
+    const double errClosed = std::abs(meanStep * static_cast<double>(nPlanned - 1) - 360.0);
+    const double errOpen = std::abs(meanStep * static_cast<double>(nPlanned) - 360.0);
+    return errClosed < errOpen;
+}
+
 struct HelicalBackprojectGridMapping {
     bool ccw = false;
     double bpYMinMm = 0.0;

@@ -229,21 +229,28 @@ bool LeapIncrementalReconSession::accumulateViewBatchIntoSlabs(int firstIdx1Base
             alignStartAngleToFirstMeasuredTurnDeg(header_.plannedStartAngleDeg, firstCommittedRec.cumulativeAngleDeg);
     }
 
-    if (!closed360Seam_ && nPlanned >= 3 &&
-        std::abs(std::abs(header_.plannedAngularSpanDeg) - 360.0) <= 0.5) {
-        CommittedProjectionRecord r1, r2;
-        const bool havePair = (firstIdx1Based == 1 && batchCount >= 2)
-                                  ? ((r1 = recs[0]), (r2 = recs[1]), true)
-                                  : (source_->readProjectionRecord(1, &r1, nullptr) &&
-                                     source_->readProjectionRecord(2, &r2, nullptr));
-        if (havePair) {
-            const double step01 = std::abs(r2.cumulativeAngleDeg - r1.cumulativeAngleDeg);
-            if (step01 > 1e-6) {
-                const double errClosed = std::abs(step01 * static_cast<double>(nPlanned - 1) - 360.0);
-                const double errOpen = std::abs(step01 * static_cast<double>(nPlanned) - 360.0);
-                if (errClosed < errOpen) {
-                    closed360Seam_ = true;
-                    plannedStepDeg_ = 360.0 / static_cast<double>(std::max(1, nPlanned - 1));
+    if (nPlanned >= 3 && std::abs(std::abs(header_.plannedAngularSpanDeg) - 360.0) <= 0.5 &&
+        !(header_.projsPerTurn > 0 && nPlanned == header_.projsPerTurn + 1)) {
+        const ProjectionSourceWatermark wmNow = source_->watermark();
+        const int avail = std::clamp(std::max(lastIdx1Based, wmNow.committedContiguousCount), 0, nPlanned);
+        CommittedProjectionRecord rFirst, rLast;
+        if (avail >= 2 &&
+            source_->readProjectionRecord(1, &rFirst, nullptr) &&
+            source_->readProjectionRecord(avail, &rLast, nullptr)) {
+            if (firstIdx1Based == 1 || avail >= nPlanned) {
+                closed360Seam_ = isClosed360SeamFromAngles(
+                    nPlanned, header_.plannedAngularSpanDeg,
+                    rFirst.cumulativeAngleDeg, rLast.cumulativeAngleDeg, avail);
+                plannedStepDeg_ = closed360Seam_ ? (360.0 / static_cast<double>(nPlanned - 1))
+                                                 : (360.0 / static_cast<double>(nPlanned));
+            } else if (firstIdx1Based >= 3) {
+                CommittedProjectionRecord rPref;
+                if (source_->readProjectionRecord(firstIdx1Based - 1, &rPref, nullptr)) {
+                    closed360Seam_ = isClosed360SeamFromAngles(
+                        nPlanned, header_.plannedAngularSpanDeg,
+                        rFirst.cumulativeAngleDeg, rPref.cumulativeAngleDeg, firstIdx1Based - 1);
+                    plannedStepDeg_ = closed360Seam_ ? (360.0 / static_cast<double>(nPlanned - 1))
+                                                     : (360.0 / static_cast<double>(nPlanned));
                 }
             }
         }
