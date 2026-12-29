@@ -144,8 +144,7 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
         if (bit.centerPolicy == recon::ReconCenterPolicy::ManualFixed && bit.manualCorPx > 0.01) {
             targetBatchGeom.uCorPx = bit.manualCorPx;
         }
-        targetBatchId.runId = bit.expectedSessionV1RunId;
-        targetBatchId.scanSessionSha256 = bit.expectedSessionV1Sha256;
+        targetBatchId = bit.expectedIdentity();
     }
 
     if (!sameDir) {
@@ -329,6 +328,12 @@ void HelicalReconStudioDialog::onRunAutoCor() {
     progressBar_->setRange(0, 0);
 
     const auto info = scanInfo_;
+    const QString inputRoot = scanInputRootDir_.isEmpty() ? info.directory : scanInputRootDir_;
+    const recon::SessionV1ExpectedIdentity expId =
+        info.isSessionV1Archive
+            ? recon::SessionV1ExpectedIdentity{info.sessionV1RunId, info.sessionV1Sha256,
+                                               recon::ExpectedDatasetKind::ConfirmedSessionV1}
+            : recon::SessionV1ExpectedIdentity{QString(), QString(), recon::ExpectedDatasetKind::ConfirmedNonV1};
     recon::ReconGeometry geom = readGeometryFromUi();
     recon::ReconRoiBox roi = readRoiFromUi();
     const auto dfSnap = darkFlatCache_;
@@ -348,7 +353,7 @@ void HelicalReconStudioDialog::onRunAutoCor() {
     auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([alive, self, info, geom, roi, dfCache = dfSnap, opts, profile, reqBackend, cancel]() mutable {
+    QThreadPool::globalInstance()->start([alive, self, info, inputRoot, expId, geom, roi, dfCache = dfSnap, opts, profile, reqBackend, cancel]() mutable {
         auto cb = [alive, self](const recon::ReconProgress &p) {
             postToStudioUi(alive, self, [p](HelicalReconStudioDialog *dlg) { dlg->updateStatusTelemetry(p); });
         };
@@ -360,8 +365,8 @@ void HelicalReconStudioDialog::onRunAutoCor() {
         bool dfUpdated = false;
         bool identityMismatch = false;
         QString dfErr;
-        if (info.isSessionV1Archive &&
-            !recon::verifySessionV1IdentityOnDisk(info.sessionV1RootDir, {info.sessionV1RunId, info.sessionV1Sha256}, &dfErr)) {
+        if (!recon::verifyDatasetIdentityOnDisk(
+                info.isSessionV1Archive ? info.sessionV1RootDir : inputRoot, info.directory, expId, &dfErr)) {
             identityMismatch = true;
             res.errorText = dfErr;
         } else if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
@@ -466,6 +471,12 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
         return;
     }
     const auto info = scanInfo_;
+    const QString inputRoot = scanInputRootDir_.isEmpty() ? info.directory : scanInputRootDir_;
+    const recon::SessionV1ExpectedIdentity expId =
+        info.isSessionV1Archive
+            ? recon::SessionV1ExpectedIdentity{info.sessionV1RunId, info.sessionV1Sha256,
+                                               recon::ExpectedDatasetKind::ConfirmedSessionV1}
+            : recon::SessionV1ExpectedIdentity{QString(), QString(), recon::ExpectedDatasetKind::ConfirmedNonV1};
     recon::ReconGeometry geom = readGeometryFromUi();
     if (geom.centerPolicy == recon::ReconCenterPolicy::AcquisitionGeometryDirect) {
         double acqU = 0.0, acqV = 0.0;
@@ -493,7 +504,7 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
     auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([alive, self, info, geom, roi, dfCache = dfSnap, zMm, profile, reqBackend, cancel]() mutable {
+    QThreadPool::globalInstance()->start([alive, self, info, inputRoot, expId, geom, roi, dfCache = dfSnap, zMm, profile, reqBackend, cancel]() mutable {
         auto cb = [alive, self](const recon::ReconProgress &p) {
             postToStudioUi(alive, self, [p](HelicalReconStudioDialog *dlg) { dlg->updateStatusTelemetry(p); });
         };
@@ -501,8 +512,8 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
         bool dfUpdated = false;
         bool identityMismatch = false;
         QString dfErr;
-        if (info.isSessionV1Archive &&
-            !recon::verifySessionV1IdentityOnDisk(info.sessionV1RootDir, {info.sessionV1RunId, info.sessionV1Sha256}, &dfErr)) {
+        if (!recon::verifyDatasetIdentityOnDisk(
+                info.isSessionV1Archive ? info.sessionV1RootDir : inputRoot, info.directory, expId, &dfErr)) {
             identityMismatch = true;
             res.errorText = dfErr;
         } else if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
@@ -590,6 +601,12 @@ void HelicalReconStudioDialog::onStartBatchExport() {
     }
 
     const auto info = scanInfo_;
+    const QString inputRoot = scanInputRootDir_.isEmpty() ? info.directory : scanInputRootDir_;
+    const recon::SessionV1ExpectedIdentity expId =
+        info.isSessionV1Archive
+            ? recon::SessionV1ExpectedIdentity{info.sessionV1RunId, info.sessionV1Sha256,
+                                               recon::ExpectedDatasetKind::ConfirmedSessionV1}
+            : recon::SessionV1ExpectedIdentity{QString(), QString(), recon::ExpectedDatasetKind::ConfirmedNonV1};
     recon::ReconGeometry geom = readGeometryFromUi();
     if (geom.centerPolicy == recon::ReconCenterPolicy::AcquisitionGeometryDirect) {
         double acqU = 0.0, acqV = 0.0;
@@ -616,7 +633,7 @@ void HelicalReconStudioDialog::onStartBatchExport() {
     auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([alive, self, info, geom, roi, dfCache = dfSnap, expOpts, profile, overrides, cancel]() mutable {
+    QThreadPool::globalInstance()->start([alive, self, info, inputRoot, expId, geom, roi, dfCache = dfSnap, expOpts, profile, overrides, cancel]() mutable {
         auto cb = [alive, self](const recon::ReconProgress &p) {
             postToStudioUi(alive, self, [p](HelicalReconStudioDialog *dlg) { dlg->updateStatusTelemetry(p); });
         };
@@ -628,12 +645,14 @@ void HelicalReconStudioDialog::onStartBatchExport() {
         if (info.isSessionV1Archive) {
             // ctstudio-recon-session/v1 official export MUST go through standard session finalization
             // AND verify the on-disk archive still matches the loaded (runId, scanSessionSha256)!
-            const recon::SessionV1ExpectedIdentity expId{info.sessionV1RunId, info.sessionV1Sha256};
             const auto v1Out = recon::exportSessionV1OfficialVolume(
                 info.sessionV1RootDir, geom, roi, expOpts, profile, cancel.get(), cb, expId);
             res = v1Out.batchResult;
             coverageNote = v1Out.coverageNote;
             identityMismatch = v1Out.archiveIdentityMismatch;
+        } else if (!recon::verifyDatasetIdentityOnDisk(inputRoot, info.directory, expId, &dfErr)) {
+            identityMismatch = true;
+            res.errorText = dfErr;
         } else if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
             res.errorText = dfErr;
         } else {

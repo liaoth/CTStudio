@@ -258,8 +258,17 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             progressCb(bp);
         };
 
-        // 1) Scan metadata & resolve geometry (per-item custom snapshot vs auto-scanned + shared templates)
+        // 1) Enforce confirmed dataset kind / v1 archive identity BEFORE scanning or exporting
+        //    (catches v1->non-v1, non-v1->v1 Complete/Aborted/Malformed, and v1->swapped v1 uniformly).
         emitProgress(BatchQueueItemState::Scanning, QStringLiteral("Scanning metadata & air field..."));
+        const SessionV1ExpectedIdentity confirmedId = item.expectedIdentity();
+        if (QString idErr; !verifyDatasetIdentityOnDisk(item.inputDir, QString(), confirmedId, &idErr)) {
+            item.state = BatchQueueItemState::Failed; item.errorText = idErr;
+            item.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tItem0).count();
+            ++summary.failedItems; ++processedEnabled;
+            if (itemUpdatedCb) itemUpdatedCb(idx, item);
+            continue;
+        }
         const bool forceRaw = item.useCustomGeometry && item.customGeometry.forceRawBinary;
         const ReconDatasetInfo info = scanReconDataset(item.inputDir, forceRaw);
         if (!info.valid) {
@@ -272,8 +281,6 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             continue;
         }
 
-        // Enforce confirmed v1 archive identity BEFORE using any scanned geometry or exporting:
-        const SessionV1ExpectedIdentity confirmedId{item.expectedSessionV1RunId, item.expectedSessionV1Sha256};
         if (QString idErr; !verifyScannedDatasetV1Identity(info, confirmedId, &idErr)) {
             item.state = BatchQueueItemState::Failed; item.errorText = idErr;
             item.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tItem0).count();

@@ -33,12 +33,53 @@ bool checkHeaderAgainstExpectedIdentity(const ReconSessionHeader &hdr,
     return false;
 }
 
+QString detectSessionV1RootDir(const QString &inputDir, const QString &scanDir) {
+    const QString cleanIn = QDir::cleanPath(inputDir.trimmed());
+    if (!cleanIn.isEmpty() && CommittedStreamProjectionSource::isSessionV1Directory(cleanIn)) {
+        return cleanIn;
+    }
+    const QString cleanScan = QDir::cleanPath(scanDir.trimmed());
+    if (!cleanScan.isEmpty()) {
+        if (CommittedStreamProjectionSource::isSessionV1Directory(cleanScan)) {
+            return cleanScan;
+        }
+        QDir up(cleanScan);
+        if (up.cdUp() && CommittedStreamProjectionSource::isSessionV1Directory(up.absolutePath())) {
+            return QDir::cleanPath(up.absolutePath());
+        }
+    }
+    if (!cleanIn.isEmpty()) {
+        // Mirror ReconDatasetIO::resolveProjectionDir: when inputDir directly holds projection files
+        // (e.g. <scan>/Projections), scan_session.json resides in its parent directory.
+        const QDir d(cleanIn);
+        const QStringList files = d.entryList(QDir::Files | QDir::Readable, QDir::NoSort);
+        bool hasDirectProj = false;
+        for (const QString &fn : files) {
+            const QString lo = fn.toLower();
+            if (lo.endsWith(QStringLiteral(".rvct")) || lo.endsWith(QStringLiteral(".tif")) ||
+                lo.endsWith(QStringLiteral(".tiff")) || lo.endsWith(QStringLiteral(".raw")) ||
+                lo.endsWith(QStringLiteral(".bin")) || lo.endsWith(QStringLiteral(".img")) ||
+                lo.endsWith(QStringLiteral(".dat"))) {
+                hasDirectProj = true;
+                break;
+            }
+        }
+        if (hasDirectProj) {
+            QDir up(cleanIn);
+            if (up.cdUp() && CommittedStreamProjectionSource::isSessionV1Directory(up.absolutePath())) {
+                return QDir::cleanPath(up.absolutePath());
+            }
+        }
+    }
+    return {};
+}
+
 } // namespace
 
 bool verifySessionV1IdentityOnDisk(const QString &sessionRootDir,
                                    const SessionV1ExpectedIdentity &expectedIdentity,
                                    QString *outError) {
-    if (!expectedIdentity.hasExpectation()) return true;
+    if (expectedIdentity.effectiveKind() != ExpectedDatasetKind::ConfirmedSessionV1) return true;
     auto src = std::make_shared<CommittedStreamProjectionSource>(
         PrincipalPointResolutionMode::AllowRawSizeMidpointFallback);
     QString err;
@@ -51,10 +92,58 @@ bool verifySessionV1IdentityOnDisk(const QString &sessionRootDir,
     return checkHeaderAgainstExpectedIdentity(src->header(), expectedIdentity, outError);
 }
 
+bool verifyDatasetIdentityOnDisk(const QString &inputDir,
+                                 const QString &scanDir,
+                                 const SessionV1ExpectedIdentity &expectedIdentity,
+                                 QString *outError) {
+    const ExpectedDatasetKind kind = expectedIdentity.effectiveKind();
+    if (kind == ExpectedDatasetKind::Unconfirmed) return true;
+
+    const QString v1Root = detectSessionV1RootDir(inputDir, scanDir);
+    if (kind == ExpectedDatasetKind::ConfirmedNonV1) {
+        if (!v1Root.isEmpty()) {
+            if (outError) {
+                *outError = QStringLiteral(
+                    "Dataset on disk changed from non-v1 to a ctstudio-recon-session/v1 manifest (%1); "
+                    "refusing stale operation — please reload and re-confirm")
+                                .arg(v1Root);
+            }
+            return false;
+        }
+        return true;
+    }
+
+    // ConfirmedSessionV1
+    if (v1Root.isEmpty()) {
+        if (outError) {
+            *outError = QStringLiteral(
+                "Loaded v1 archive manifest scan_session.json is missing on disk (%1); "
+                "refusing stale operation — please reload")
+                            .arg(inputDir);
+        }
+        return false;
+    }
+    return verifySessionV1IdentityOnDisk(v1Root, expectedIdentity, outError);
+}
+
 bool verifyScannedDatasetV1Identity(const ReconDatasetInfo &scannedInfo,
                                     const SessionV1ExpectedIdentity &expectedIdentity,
                                     QString *outError) {
-    if (!expectedIdentity.hasExpectation()) return true;
+    const ExpectedDatasetKind kind = expectedIdentity.effectiveKind();
+    if (kind == ExpectedDatasetKind::Unconfirmed) return true;
+    if (kind == ExpectedDatasetKind::ConfirmedNonV1) {
+        if (scannedInfo.isSessionV1Archive) {
+            if (outError) {
+                *outError = QStringLiteral(
+                    "Queued non-v1 dataset changed on disk to v1 archive (runId='%1'); "
+                    "reload and re-confirm ROI")
+                                .arg(scannedInfo.sessionV1RunId);
+            }
+            return false;
+        }
+        return true;
+    }
+
     const bool runMismatch = !expectedIdentity.runId.trimmed().isEmpty() &&
                              (!scannedInfo.isSessionV1Archive || scannedInfo.sessionV1RunId != expectedIdentity.runId);
     const bool shaMismatch = !expectedIdentity.scanSessionSha256.trimmed().isEmpty() &&
@@ -102,6 +191,9 @@ SessionV1ExportOutcome exportSessionV1OfficialVolume(
     auto src = std::make_shared<CommittedStreamProjectionSource>(ppMode);
     QString err;
     if (!src->open(sessionRootDir, &err)) {
+        if (expectedIdentity.hasExpectation()) {
+            out.archiveIdentityMismatch = true;
+        }
         out.batchResult.ok = false;
         out.batchResult.errorText = err.isEmpty() ? QStringLiteral("Failed to open v1 scan session") : err;
         out.batchResult.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

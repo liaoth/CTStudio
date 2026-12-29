@@ -9588,6 +9588,54 @@ TEST(CtReconStreaming, SessionV1ArchiveIdentitySwapAndBoundaryVZeroRaySliceGate)
             EXPECT_EQ(sumV1ToPlain.items[0].totalSlices, 0);
             EXPECT_TRUE(QDir(outPlainSwap.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
             EXPECT_FALSE(QFileInfo::exists(QDir(outPlainSwap.path()).filePath(QStringLiteral("recon_metadata.json"))));
+
+            // 3f) Review 6546607978 Blocker: ConfirmedNonV1 row replaced on disk by Complete v1, Aborted v1,
+            //     or Malformed scan_session.json (both at root and parent of Projections/) MUST be rejected
+            //     with 0 files & 0 slicesWritten, AND exportSessionV1OfficialVolume MUST set archiveIdentityMismatch
+            //     when scan_session.json disappears!
+            BatchQueueItem qNonV1;
+            qNonV1.expectedDatasetKind = ExpectedDatasetKind::ConfirmedNonV1;
+            qNonV1.centerPolicy = ReconCenterPolicy::ManualFixed;
+            qNonV1.autoCor = false; qNonV1.manualCorPx = 39.5;
+            qNonV1.autoRoi = false; qNonV1.manualRoi = manualRoi;
+
+            // Plain TIFF (confirmed non-v1) -> Complete v1 at root AND at parent of Projections/
+            QTemporaryDir outNonV1ToV1Root, outNonV1ToV1Sub, outNonV1ToMal;
+            ASSERT_TRUE(outNonV1ToV1Root.isValid() && outNonV1ToV1Sub.isValid() && outNonV1ToMal.isValid());
+            qNonV1.inputDir = siblingPath; qNonV1.outputDir = outNonV1ToV1Root.path();
+            const BatchQueueSummary sumNV1Root = runReconBatchQueue({qNonV1}, qOpts);
+            EXPECT_EQ(sumNV1Root.failedItems, 1);
+            EXPECT_EQ(sumNV1Root.items[0].slicesWritten, 0);
+            EXPECT_TRUE(QDir(outNonV1ToV1Root.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+
+            qNonV1.inputDir = QDir(siblingPath).filePath(QStringLiteral("Projections"));
+            qNonV1.outputDir = outNonV1ToV1Sub.path();
+            const BatchQueueSummary sumNV1Sub = runReconBatchQueue({qNonV1}, qOpts);
+            EXPECT_EQ(sumNV1Sub.failedItems, 1);
+            EXPECT_EQ(sumNV1Sub.items[0].slicesWritten, 0);
+            EXPECT_TRUE(QDir(outNonV1ToV1Sub.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+
+            // Plain TIFF -> Malformed scan_session.json
+            {
+                QFile mf(QDir(plainTiffSlot).filePath(QStringLiteral("scan_session.json")));
+                ASSERT_TRUE(mf.open(QIODevice::WriteOnly));
+                mf.write("{");
+            }
+            qNonV1.inputDir = plainTiffSlot; qNonV1.outputDir = outNonV1ToMal.path();
+            const BatchQueueSummary sumNV1Mal = runReconBatchQueue({qNonV1}, qOpts);
+            EXPECT_EQ(sumNV1Mal.failedItems, 1);
+            EXPECT_EQ(sumNV1Mal.items[0].slicesWritten, 0);
+            EXPECT_TRUE(QDir(outNonV1ToMal.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+            QFile::remove(QDir(plainTiffSlot).filePath(QStringLiteral("scan_session.json")));
+
+            // Missing scan_session.json when expectedIdentity is set MUST set archiveIdentityMismatch=true!
+            QTemporaryDir outMissingV1; ASSERT_TRUE(outMissingV1.isValid());
+            ReconExportOptions expMiss = exp;
+            expMiss.outputDir = outMissingV1.path();
+            const auto missRes = exportSessionV1OfficialVolume(
+                plainTiffSlot, gMan, manualRoi, expMiss, HardwareProfile::CpuOnly, nullptr, nullptr, idA);
+            EXPECT_FALSE(missRes.batchResult.ok);
+            EXPECT_TRUE(missRes.archiveIdentityMismatch);
         }
     }
 }

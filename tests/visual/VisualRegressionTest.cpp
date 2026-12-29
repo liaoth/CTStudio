@@ -3186,6 +3186,210 @@ TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
                         EXPECT_EQ(readAllTiffBytes(qSubOut), baseTiffs)
                             << "Batch queue output after v1->TIFF re-confirm must match standalone plain TIFF B bit-for-bit";
                     }
+
+                    // Review 6546607978 Medium #2: First-click order matrix when v1 scan_session.json disappears
+                    // (replaced by plain TIFF): Export-first, Preview-first, and AutoCOR-first MUST ALL
+                    // clear scanInfo_.valid, scouts, slice canvas, Open-in-Main-Window, Export/Preview buttons, and TX!
+                    for (int firstOp = 0; firstOp < 3; ++firstOp) {
+                        const QString orderSlot = txTmp.filePath(QStringLiteral("v1_order_slot_%1").arg(firstOp));
+                        makeV1Dir(orderSlot, true, false, QStringLiteral("order_v1_A_%1").arg(firstOp));
+                        studioDlg->loadDirectory(orderSlot);
+                        waitStudio();
+                        studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+                        studioDlg->setVoxelSizeInUi(1.0);
+                        studioDlg->applyRoiToUi(testRoi);
+                        studioDlg->triggerPreviewSliceInUi();
+                        waitStudio();
+                        ASSERT_TRUE(studioDlg->isDatasetLoadedInUi());
+                        ASSERT_TRUE(studioDlg->hasScoutCanvasImageInUi());
+                        ASSERT_TRUE(studioDlg->hasSliceCanvasImageInUi());
+                        ASSERT_TRUE(studioDlg->isOpenInMainWindowEnabled());
+                        ASSERT_TRUE(studioDlg->isExportButtonEnabled());
+
+                        // Replace with plain circular TIFF so scan_session.json disappears!
+                        makePlainCircularTiffDir(orderSlot);
+                        if (firstOp == 0) {
+                            const QString ordExpOut = txTmp.filePath(QStringLiteral("v1_order_exp_out"));
+                            QDir().mkpath(ordExpOut);
+                            studioDlg->startStudioExportToDir(ordExpOut);
+                            waitStudio();
+                            EXPECT_TRUE(QDir(ordExpOut).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                            EXPECT_FALSE(QFileInfo::exists(QDir(ordExpOut).filePath(QStringLiteral("recon_metadata.json"))));
+                        } else if (firstOp == 1) {
+                            studioDlg->triggerPreviewSliceInUi();
+                            waitStudio();
+                        } else {
+                            studioDlg->triggerAutoCorInUi();
+                            waitStudio();
+                        }
+                        EXPECT_FALSE(studioDlg->isDatasetLoadedInUi()) << "firstOp=" << firstOp;
+                        EXPECT_FALSE(studioDlg->hasScoutCanvasImageInUi()) << "firstOp=" << firstOp;
+                        EXPECT_FALSE(studioDlg->hasSliceCanvasImageInUi()) << "firstOp=" << firstOp;
+                        EXPECT_FALSE(studioDlg->isOpenInMainWindowEnabled()) << "firstOp=" << firstOp;
+                        EXPECT_FALSE(studioDlg->isExportButtonEnabled()) << "firstOp=" << firstOp;
+                        EXPECT_FALSE(studioDlg->isPreviewButtonEnabled()) << "firstOp=" << firstOp;
+                        EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 0.0, 1e-6) << "firstOp=" << firstOp;
+                    }
+
+                    // Review 6546607978 Blocker: Reverse mixed-format replacement — Confirmed plain circular TIFF ->
+                    //   (1) Aborted TX v1, (2) Malformed scan_session.json, (3) Complete TX v1 archive-A.
+                    // Pre-confirmation BOTH Studio & Batch Queue MUST produce 0 official files; after explicit reload
+                    // & re-confirm, Complete TX v1 matches standalone A baseline bit-for-bit, while Aborted stays blocked!
+                    const QString baseV1ADir = txTmp.filePath(QStringLiteral("v1_rev_base_A"));
+                    makeV1Dir(baseV1ADir, true, false, QStringLiteral("rev_v1_A"));
+                    studioDlg->loadDirectory(baseV1ADir);
+                    waitStudio();
+                    studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+                    studioDlg->setVoxelSizeInUi(1.0);
+                    studioDlg->setUCorInUi(40.25);
+                    studioDlg->setVCenterInUi(20.25);
+                    studioDlg->applyRoiToUi(testRoi);
+                    const QString baseV1AOut = txTmp.filePath(QStringLiteral("v1_rev_base_A_out"));
+                    QDir().mkpath(baseV1AOut);
+                    studioDlg->startStudioExportToDir(baseV1AOut);
+                    waitStudio();
+                    const auto baseV1ATiffs = readAllTiffBytes(baseV1AOut);
+                    ASSERT_EQ(baseV1ATiffs.size(), 6u);
+
+                    const QString revSlotDir = txTmp.filePath(QStringLiteral("v1_rev_slot"));
+                    auto loadAndConfirmPlainBInSlot = [&]() {
+                        makePlainCircularTiffDir(revSlotDir);
+                        studioDlg->loadDirectory(revSlotDir);
+                        waitStudio();
+                        ASSERT_TRUE(studioDlg->isDatasetLoadedInUi());
+                        ASSERT_TRUE(studioDlg->loadedV1RunIdInUi().isEmpty());
+                        studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+                        studioDlg->setVoxelSizeInUi(1.0);
+                        studioDlg->setUCorInUi(40.25);
+                        studioDlg->setVCenterInUi(20.25);
+                        studioDlg->applyRoiToUi(testRoi);
+                        ct::recon::BatchQueueItem revRow;
+                        revRow.inputDir = revSlotDir; revRow.displayName = QStringLiteral("rev_slot");
+                        revRow.autoRoi = false; revRow.manualRoi = testRoi;
+                        studioDlg->setBatchQueueItems({revRow}, 0);
+                        studioDlg->saveConfigToBatchRow();
+                        ASSERT_EQ(studioDlg->batchQueueItems()[0].expectedDatasetKind, ct::recon::ExpectedDatasetKind::ConfirmedNonV1);
+                    };
+
+                    // (1) Plain TIFF -> Aborted TX v1
+                    loadAndConfirmPlainBInSlot();
+                    makeV1Dir(revSlotDir, true, true, QStringLiteral("rev_v1_aborted"));
+                    {
+                        const QString rAbQ1 = txTmp.filePath(QStringLiteral("v1_rev_ab_q1"));
+                        const QString rAbS1 = txTmp.filePath(QStringLiteral("v1_rev_ab_s1"));
+                        QDir().mkpath(rAbQ1); QDir().mkpath(rAbS1);
+                        studioDlg->startBatchQueueToRootInUi(rAbQ1, false);
+                        waitStudio();
+                        QFile sf(QDir(rAbQ1).filePath(QStringLiteral("batch_recon_summary.json")));
+                        ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+                        EXPECT_EQ(QJsonDocument::fromJson(sf.readAll()).object().value(QStringLiteral("failedItems")).toInt(), 1);
+                        studioDlg->startStudioExportToDir(rAbS1);
+                        waitStudio();
+                        EXPECT_TRUE(QDir(rAbS1).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                        EXPECT_FALSE(QFileInfo::exists(QDir(rAbS1).filePath(QStringLiteral("recon_metadata.json"))));
+                        EXPECT_FALSE(studioDlg->isDatasetLoadedInUi());
+                        EXPECT_FALSE(studioDlg->isExportButtonEnabled());
+                        // Reload & re-confirm Aborted v1 -> STILL unpublishable in BOTH Studio & Queue!
+                        studioDlg->loadBatchRowForEditingInUi(0);
+                        waitStudio();
+                        EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("rev_v1_aborted"));
+                        studioDlg->saveConfigToBatchRow();
+                        const QString rAbQ2 = txTmp.filePath(QStringLiteral("v1_rev_ab_q2"));
+                        const QString rAbS2 = txTmp.filePath(QStringLiteral("v1_rev_ab_s2"));
+                        QDir().mkpath(rAbQ2); QDir().mkpath(rAbS2);
+                        studioDlg->startStudioExportToDir(rAbS2);
+                        waitStudio();
+                        EXPECT_TRUE(QDir(rAbS2).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                        EXPECT_FALSE(QFileInfo::exists(QDir(rAbS2).filePath(QStringLiteral("recon_metadata.json"))));
+                        studioDlg->startBatchQueueToRootInUi(rAbQ2, false);
+                        waitStudio();
+                        QFile sf2(QDir(rAbQ2).filePath(QStringLiteral("batch_recon_summary.json")));
+                        ASSERT_TRUE(sf2.open(QIODevice::ReadOnly));
+                        EXPECT_EQ(QJsonDocument::fromJson(sf2.readAll()).object().value(QStringLiteral("failedItems")).toInt(), 1);
+                    }
+
+                    // (2) Plain TIFF -> Malformed scan_session.json
+                    loadAndConfirmPlainBInSlot();
+                    {
+                        QFile mf(QDir(revSlotDir).filePath(QStringLiteral("scan_session.json")));
+                        ASSERT_TRUE(mf.open(QIODevice::WriteOnly));
+                        mf.write("{");
+                    }
+                    {
+                        const QString rMalQ = txTmp.filePath(QStringLiteral("v1_rev_mal_q"));
+                        const QString rMalS = txTmp.filePath(QStringLiteral("v1_rev_mal_s"));
+                        QDir().mkpath(rMalQ); QDir().mkpath(rMalS);
+                        studioDlg->startBatchQueueToRootInUi(rMalQ, false);
+                        waitStudio();
+                        QFile sf(QDir(rMalQ).filePath(QStringLiteral("batch_recon_summary.json")));
+                        ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+                        EXPECT_EQ(QJsonDocument::fromJson(sf.readAll()).object().value(QStringLiteral("failedItems")).toInt(), 1);
+                        studioDlg->startStudioExportToDir(rMalS);
+                        waitStudio();
+                        EXPECT_TRUE(QDir(rMalS).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                        EXPECT_FALSE(QFileInfo::exists(QDir(rMalS).filePath(QStringLiteral("recon_metadata.json"))));
+                        EXPECT_FALSE(studioDlg->isDatasetLoadedInUi());
+                    }
+
+                    // (3) Plain TIFF -> Complete TX v1 archive-A
+                    loadAndConfirmPlainBInSlot();
+                    makeV1Dir(revSlotDir, true, false, QStringLiteral("rev_v1_A"));
+                    {
+                        // Pre-reload: BOTH Batch Queue AND Studio Export MUST refuse with 0 official files!
+                        const QString rCompQ1 = txTmp.filePath(QStringLiteral("v1_rev_comp_q1"));
+                        const QString rCompS1 = txTmp.filePath(QStringLiteral("v1_rev_comp_s1"));
+                        QDir().mkpath(rCompQ1); QDir().mkpath(rCompS1);
+                        studioDlg->startBatchQueueToRootInUi(rCompQ1, false);
+                        waitStudio();
+                        {
+                            QFile sf(QDir(rCompQ1).filePath(QStringLiteral("batch_recon_summary.json")));
+                            ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+                            const QJsonObject root = QJsonDocument::fromJson(sf.readAll()).object();
+                            EXPECT_EQ(root.value(QStringLiteral("failedItems")).toInt(), 1);
+                            const QJsonObject itObj = root.value(QStringLiteral("items")).toArray().at(0).toObject();
+                            EXPECT_EQ(itObj.value(QStringLiteral("slicesWritten")).toInt(), 0);
+                            EXPECT_EQ(itObj.value(QStringLiteral("totalSlices")).toInt(), 0);
+                        }
+                        studioDlg->startStudioExportToDir(rCompS1);
+                        waitStudio();
+                        EXPECT_TRUE(QDir(rCompS1).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                        EXPECT_FALSE(QFileInfo::exists(QDir(rCompS1).filePath(QStringLiteral("recon_metadata.json"))));
+                        EXPECT_FALSE(studioDlg->isDatasetLoadedInUi());
+                        EXPECT_FALSE(studioDlg->isExportButtonEnabled());
+
+                        // Reload swapped row -> adopts A's fresh TX tau=10 / offsetScan=true / default voxel=0.5 (NOT old plain TIFF recipe)
+                        studioDlg->loadBatchRowForEditingInUi(0);
+                        waitStudio();
+                        EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("rev_v1_A"));
+                        EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 10.0, 1e-6);
+                        EXPECT_TRUE(studioDlg->readGeometryFromUi().offsetScan);
+                        EXPECT_NEAR(studioDlg->readGeometryFromUi().voxelWidthMm, 0.5, 1e-6);
+                        EXPECT_EQ(studioDlg->batchQueueItems()[0].expectedDatasetKind, ct::recon::ExpectedDatasetKind::ConfirmedNonV1);
+
+                        // Re-confirm & save with ManualFixed 40.25/20.25, voxel=1.0, testRoi ->
+                        // BOTH Studio Export AND Batch Queue match standalone TX v1 A baseline bit-for-bit!
+                        studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+                        studioDlg->setVoxelSizeInUi(1.0);
+                        studioDlg->setUCorInUi(40.25);
+                        studioDlg->setVCenterInUi(20.25);
+                        studioDlg->applyRoiToUi(testRoi);
+                        studioDlg->saveConfigToBatchRow();
+                        EXPECT_EQ(studioDlg->batchQueueItems()[0].expectedDatasetKind, ct::recon::ExpectedDatasetKind::ConfirmedSessionV1);
+                        EXPECT_EQ(studioDlg->batchQueueItems()[0].expectedSessionV1RunId, QStringLiteral("rev_v1_A"));
+
+                        const QString rCompS2 = txTmp.filePath(QStringLiteral("v1_rev_comp_s2"));
+                        const QString rCompQ2 = txTmp.filePath(QStringLiteral("v1_rev_comp_q2"));
+                        QDir().mkpath(rCompS2); QDir().mkpath(rCompQ2);
+                        studioDlg->startStudioExportToDir(rCompS2);
+                        waitStudio();
+                        EXPECT_EQ(readAllTiffBytes(rCompS2), baseV1ATiffs)
+                            << "Studio export after plain TIFF -> TX v1 re-confirm must match standalone A bit-for-bit";
+                        studioDlg->startBatchQueueToRootInUi(rCompQ2, false);
+                        waitStudio();
+                        const QString qSubA = studioDlg->batchQueueItems()[0].outputDir;
+                        EXPECT_EQ(readAllTiffBytes(qSubA), baseV1ATiffs)
+                            << "Batch queue export after plain TIFF -> TX v1 re-confirm must match standalone A bit-for-bit";
+                    }
                 }
             }
             studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);

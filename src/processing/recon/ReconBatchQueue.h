@@ -3,6 +3,7 @@
 // Widget-free automated multi-scan CT batch reconstruction queue (Helical & CBCT).
 // Strictly Qt6::Core / Qt6::Gui only (NO QWidget, NO LEAP headers).
 
+#include "processing/recon/ReconSessionExportBridge.h"
 #include "processing/recon/ReconTypes.h"
 
 #include <QJsonObject>
@@ -48,9 +49,14 @@ struct BatchQueueItem {
     bool autoRoi = true;            // False -> use `manualRoi` directly without 4-angle auto ROI
     ReconRoiBox manualRoi;
 
-    // Immutable ctstudio-recon-session/v1 archive identity confirmed when item was queued/saved.
+    // Confirmed dataset kind & immutable ctstudio-recon-session/v1 archive identity.
+    ExpectedDatasetKind expectedDatasetKind = ExpectedDatasetKind::Unconfirmed;
     QString expectedSessionV1RunId;
     QString expectedSessionV1Sha256;
+
+    SessionV1ExpectedIdentity expectedIdentity() const {
+        return {expectedSessionV1RunId, expectedSessionV1Sha256, expectedDatasetKind};
+    }
 
     ReconModality inferredModality = ReconModality::Helical;
     int frameCount = 0;

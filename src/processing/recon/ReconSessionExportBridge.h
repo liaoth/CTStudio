@@ -13,12 +13,27 @@
 
 namespace ct::recon {
 
+enum class ExpectedDatasetKind {
+    Unconfirmed = 0,        // Newly created / unconfirmed row without a bound dataset kind
+    ConfirmedNonV1 = 1,     // Explicitly confirmed non-v1 dataset (plain TIFF / RAW / RVCT; no scan_session.json)
+    ConfirmedSessionV1 = 2  // Explicitly confirmed ctstudio-recon-session/v1 archive with (runId, scanSessionSha256)
+};
+
 struct SessionV1ExpectedIdentity {
     QString runId;
     QString scanSessionSha256;
+    ExpectedDatasetKind kind = ExpectedDatasetKind::Unconfirmed;
+
+    ExpectedDatasetKind effectiveKind() const noexcept {
+        if (kind != ExpectedDatasetKind::Unconfirmed) return kind;
+        if (!runId.trimmed().isEmpty() || !scanSessionSha256.trimmed().isEmpty()) {
+            return ExpectedDatasetKind::ConfirmedSessionV1;
+        }
+        return ExpectedDatasetKind::Unconfirmed;
+    }
 
     bool hasExpectation() const noexcept {
-        return !runId.trimmed().isEmpty() || !scanSessionSha256.trimmed().isEmpty();
+        return effectiveKind() != ExpectedDatasetKind::Unconfirmed;
     }
 };
 
@@ -41,6 +56,16 @@ struct SessionV1ExportOutcome {
 bool verifySessionV1IdentityOnDisk(const QString &sessionRootDir,
                                    const SessionV1ExpectedIdentity &expectedIdentity,
                                    QString *outError = nullptr);
+
+// Shared input-kind & identity guard across Studio (Preview / COR / Export) and Batch Queue.
+// Uses the same directory + parent-directory scan_session.json probe rule as scanReconDataset():
+//   - ConfirmedNonV1: fails immediately if scan_session.json (complete, aborted, or malformed) appears.
+//   - ConfirmedSessionV1: fails if scan_session.json disappears, is unreadable, or changes (runId, sha256).
+//   - Unconfirmed: allows proceeding to initial scan.
+bool verifyDatasetIdentityOnDisk(const QString &inputDir,
+                                 const QString &scanDir,
+                                 const SessionV1ExpectedIdentity &expectedIdentity,
+                                 QString *outError = nullptr);
 
 bool verifyScannedDatasetV1Identity(const ReconDatasetInfo &scannedInfo,
                                     const SessionV1ExpectedIdentity &expectedIdentity,

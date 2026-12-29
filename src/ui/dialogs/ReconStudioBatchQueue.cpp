@@ -340,8 +340,13 @@ void HelicalReconStudioDialog::addScanDirectoriesToBatchQueue(const QStringList 
             item.manualRoi = probe.suggestedRoi;
             item.summaryText = probe.metadataSourceSummary;
             if (probe.isSessionV1Archive) {
+                item.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedSessionV1;
                 item.expectedSessionV1RunId = probe.sessionV1RunId;
                 item.expectedSessionV1Sha256 = probe.sessionV1Sha256;
+            } else {
+                item.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedNonV1;
+                item.expectedSessionV1RunId.clear();
+                item.expectedSessionV1Sha256.clear();
             }
         } else {
             item.state = recon::BatchQueueItemState::Failed;
@@ -640,16 +645,24 @@ void HelicalReconStudioDialog::onBatchSaveConfigToRow() {
           QDir::cleanPath(it.inputDir) == QDir::cleanPath(scanInfo_.sessionV1RootDir)));
     if (matchesLoadedStudioRow) {
         if (scanInfo_.isSessionV1Archive) {
+            it.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedSessionV1;
             it.expectedSessionV1RunId = scanInfo_.sessionV1RunId;
             it.expectedSessionV1Sha256 = scanInfo_.sessionV1Sha256;
         } else {
+            it.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedNonV1;
             it.expectedSessionV1RunId.clear();
             it.expectedSessionV1Sha256.clear();
         }
-    } else if (it.expectedSessionV1RunId.isEmpty() && it.expectedSessionV1Sha256.isEmpty() &&
-               probe.valid && probe.isSessionV1Archive) {
-        it.expectedSessionV1RunId = probe.sessionV1RunId;
-        it.expectedSessionV1Sha256 = probe.sessionV1Sha256;
+    } else if (!it.expectedIdentity().hasExpectation() && probe.valid) {
+        if (probe.isSessionV1Archive) {
+            it.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedSessionV1;
+            it.expectedSessionV1RunId = probe.sessionV1RunId;
+            it.expectedSessionV1Sha256 = probe.sessionV1Sha256;
+        } else {
+            it.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedNonV1;
+            it.expectedSessionV1RunId.clear();
+            it.expectedSessionV1Sha256.clear();
+        }
     }
     const double curCor = corSpin_->value();
     const recon::ReconRoiBox curRoi = readRoiFromUi();
@@ -729,9 +742,16 @@ void HelicalReconStudioDialog::onBatchApplyGeometryToAll() {
             it.frameCount = static_cast<int>(probe.framePaths.size());
             it.initialCorPx = g.uCorPx;
             it.initialVCenterPx = g.vCenterPx;
-            if (probe.isSessionV1Archive && it.expectedSessionV1RunId.isEmpty() && it.expectedSessionV1Sha256.isEmpty()) {
-                it.expectedSessionV1RunId = probe.sessionV1RunId;
-                it.expectedSessionV1Sha256 = probe.sessionV1Sha256;
+            if (!it.expectedIdentity().hasExpectation()) {
+                if (probe.isSessionV1Archive) {
+                    it.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedSessionV1;
+                    it.expectedSessionV1RunId = probe.sessionV1RunId;
+                    it.expectedSessionV1Sha256 = probe.sessionV1Sha256;
+                } else {
+                    it.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedNonV1;
+                    it.expectedSessionV1RunId.clear();
+                    it.expectedSessionV1Sha256.clear();
+                }
             }
             if (it.state == recon::BatchQueueItemState::Failed) {
                 it.state = recon::BatchQueueItemState::Pending;
