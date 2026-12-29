@@ -109,6 +109,7 @@ private:
     int gpuId_ = 0;
     bool closed360Seam_ = false;
     double plannedStepDeg_ = 1.0;
+    double alignedStartAngleDeg_ = 0.0;
     bool hasUnverifiedPoses_ = false;
 
     mutable std::mutex pauseMutex_;

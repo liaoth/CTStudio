@@ -248,8 +248,8 @@ bool CommittedStreamProjectionSource::open(const QString &runDir, QString *error
     h.sodMm = geomObj.value(QStringLiteral("sodMm")).toDouble(0.0);
     h.sddMm = geomObj.value(QStringLiteral("sddMm")).toDouble(0.0);
     h.declaredMagnification = geomObj.value(QStringLiteral("declaredMagnification")).toDouble(0.0);
-    if (h.plannedProjectionCount <= 0 || h.sodMm <= 0.0 || h.sddMm <= h.sodMm) {
-        if (error) *error = QStringLiteral("Invalid plannedProjectionCount / SOD / SDD in scan_session.json");
+    if (h.plannedProjectionCount < 2 || h.sodMm <= 0.0 || h.sddMm <= h.sodMm) {
+        if (error) *error = QStringLiteral("Invalid plannedProjectionCount (< 2) / SOD / SDD in scan_session.json");
         return false;
     }
 

@@ -7227,4 +7227,246 @@ TEST(CtReconStreaming, CbctAndTxFinalPublishAngularValidationAcrossCorModesAndRe
     testEarlyLockThenLateBadView(true, 8.0, 400.0, "#52", "tx_earlylock_dup52");
 }
 
+TEST(CtReconStreaming, CbctStartTurnAlignmentSpanMismatchSingleFrameAndClosedSeamResume) {
+    // PR #21 review 6538227899:
+    // 1) Full-turn equivalent start angle (+360/-360) aligns Parker weights cleanly (zero all-black TIFFs),
+    //    while real +90 deg start-angle drift is rejected;
+    // 2) Planned-vs-measured span mismatch (720->360, 360->480, 330->210, TX 720->360) rejected while
+    //    legitimate 210/220 short-scans and 720 multi-turn controls pass quantitatively;
+    // 3) Single-projection (plannedProjectionCount=1) CT v1 sessions rejected on both online & offline;
+    // 4) Closed-360 seam (60 frames, 360k/59) preserved bit-identically across pause@30 & pause@45 resume!
+    ReconGeometry gBase;
+    gBase.modality = ReconModality::ConeBeam;
+    gBase.sodMm = 200.0; gBase.sddMm = 400.0;
+    gBase.detCols = 80; gBase.detRows = 48;
+    gBase.pixelWidthMm = 1.0; gBase.pixelHeightMm = 1.0;
+    gBase.voxelWidthMm = 0.5; gBase.voxelHeightMm = 0.5;
+    gBase.uCorPx = 39.5; gBase.vCenterPx = 23.5;
+    gBase.totalFrames = 60; gBase.projsPerTurn = 60;
+    const ReconRoiBox roi{-20.0, 20.0, -20.0, 20.0, -3.0, 3.0};
+    const int nx = roi.nx(gBase.voxelWidthMm), ny = roi.ny(gBase.voxelWidthMm), nz = roi.nz(gBase.voxelHeightMm);
+    const std::size_t frameN = static_cast<std::size_t>(gBase.detRows) * gBase.detCols;
+    const std::vector<float> phantom = makeCylinderPinPhantom(nx, ny, nz, roi.xMinMm, roi.yMinMm, roi.zMinMm,
+                                                              gBase.voxelWidthMm, gBase.voxelHeightMm, 12.0, 5.0, -3.0);
+    LeapReconBackend leap;
+
+    auto makeSession = [&](const QString &runDir, const QString &runId, bool txOn,
+                           const QString &rotStr, int nFrames, int projsPerTurn,
+                           double plannedStartDeg, double plannedSpanDeg,
+                           const std::vector<double> &anglesDeg) {
+        ReconGeometry g = gBase;
+        g.totalFrames = nFrames; g.projsPerTurn = projsPerTurn;
+        g.startAngleDeg = plannedStartDeg;
+        if (txOn) {
+            g.txOffset.enabled = true; g.txOffset.txCenterMm = 120.0; g.txOffset.txActualMm = 130.0;
+            g.txOffset.txSignToDetectorU = 1; g.offsetScan = true;
+        }
+        ReconGeometry gSim = g;
+        gSim.rotationDir = (rotStr == QStringLiteral("CCW")) ? RotationDirection::CounterClockwise : RotationDirection::Clockwise;
+        gSim.angularSpanDeg = std::abs(plannedSpanDeg);
+        gSim.anglesDeg = anglesDeg;
+        gSim.uCorPx = 40.5; // +1.0 px residual
+        std::vector<float> projs;
+        if (nFrames >= 2) {
+            const ForwardProjectResult fp = leap.forwardProjectVolume(gSim, roi, phantom, HardwareProfile::CpuOnly);
+            ASSERT_TRUE(fp.ok) << runId.toStdString() << ": " << fp.errorText.toStdString();
+            projs = fp.projections;
+        } else {
+            projs.assign(frameN, 0.25f);
+        }
+
+        SessionWriterHelper w{runDir};
+        QJsonObject sj = buildCbctSessionJson(runId, g, nFrames, projsPerTurn, plannedSpanDeg, false, 0, 0, 1.0);
+        QJsonObject traj = sj.value(QStringLiteral("plannedTrajectory")).toObject();
+        traj.insert(QStringLiteral("rotationDir"), rotStr);
+        traj.insert(QStringLiteral("plannedStartAngleDeg"), plannedStartDeg);
+        sj.insert(QStringLiteral("plannedTrajectory"), traj);
+        QJsonObject gm = sj.value(QStringLiteral("geometry")).toObject();
+        QJsonObject dm = gm.value(QStringLiteral("detector")).toObject();
+        dm.insert(QStringLiteral("corInitMode"), QStringLiteral("LockedManual"));
+        gm.insert(QStringLiteral("detector"), dm);
+        sj.insert(QStringLiteral("geometry"), gm);
+        sj.insert(QStringLiteral("validationPolicy"),
+                  QJsonObject{{QStringLiteral("maxAllowedAngularGapDeg"), 18.0}});
+        w.writeSessionJson(sj);
+        for (int i = 0; i < nFrames; ++i) {
+            std::vector<float> f(projs.begin() + static_cast<std::size_t>(i) * frameN,
+                                 projs.begin() + static_cast<std::size_t>(i + 1) * frameN);
+            w.appendProjectionFloat32Raw(i + 1, f, g.detCols, g.detRows, anglesDeg[static_cast<std::size_t>(i)],
+                                         0.0, 0.0, txOn ? 130.0 : 120.0);
+        }
+        w.writeFinalJson(QStringLiteral("Completed"), nFrames, true);
+    };
+
+    auto centerMean = [&](const std::vector<float> &vol) {
+        const std::size_t midOff = static_cast<std::size_t>(nz / 2) * ny * nx;
+        double sum = 0.0; int cnt = 0;
+        for (int iy = 0; iy < ny; ++iy) {
+            const double y = roi.yMinMm + (static_cast<double>(iy) + 0.5) * gBase.voxelWidthMm;
+            for (int ix = 0; ix < nx; ++ix) {
+                const double x = roi.xMinMm + (static_cast<double>(ix) + 0.5) * gBase.voxelWidthMm;
+                if (std::hypot(x, y) <= 2.5) {
+                    sum += static_cast<double>(vol[midOff + static_cast<std::size_t>(iy) * nx + ix]);
+                    ++cnt;
+                }
+            }
+        }
+        return (cnt > 0) ? (sum / static_cast<double>(cnt)) : 0.0;
+    };
+
+    auto runOffline = [&](const QString &srcDir, const QString &outDir, const char *label,
+                          bool expectPub, const char *errSubstr, std::vector<float> *outVol = nullptr) {
+        IncrementalSessionOptions opts;
+        opts.hardwareProfile = HardwareProfile::CpuOnly;
+        opts.exportOpts.outputDir = outDir;
+        opts.exportOpts.filePrefix = QString::fromLatin1(label);
+        auto src = std::make_shared<OfflineDatasetProjectionSource>();
+        QString err;
+        ASSERT_TRUE(src->open(srcDir, &err)) << label << ": " << err.toStdString();
+        LeapIncrementalReconSession s;
+        ASSERT_TRUE(s.open(src, roi, opts, &err)) << label << ": " << err.toStdString();
+        const auto fin = s.finalizeAndVerify();
+        EXPECT_EQ(fin.publishable, expectPub) << label << " err=" << fin.errorText.toStdString();
+        if (!expectPub) {
+            EXPECT_EQ(fin.exportedSlices, 0) << label;
+            EXPECT_FALSE(QFileInfo::exists(QDir(outDir).filePath(QStringLiteral("recon_metadata.json")))) << label;
+            if (errSubstr) {
+                EXPECT_TRUE(fin.errorText.contains(QString::fromLatin1(errSubstr), Qt::CaseInsensitive))
+                    << label << " err=" << fin.errorText.toStdString();
+            }
+        } else {
+            EXPECT_TRUE(fin.ok) << label;
+            if (outVol) *outVol = extractFullVolume(s);
+        }
+    };
+
+    // --- 1) Full-turn equivalent start angle (+360/-360) vs real +90 deg start drift ---
+    {
+        std::vector<double> cw0(60), cw360(60), ccw0(60), ccwM360(60), cwDrift90(60);
+        for (int i = 0; i < 60; ++i) {
+            const double d = 220.0 * static_cast<double>(i) / 60.0;
+            cw0[static_cast<std::size_t>(i)] = d;
+            cw360[static_cast<std::size_t>(i)] = 360.0 + d;
+            ccw0[static_cast<std::size_t>(i)] = -d;
+            ccwM360[static_cast<std::size_t>(i)] = -360.0 - d;
+            cwDrift90[static_cast<std::size_t>(i)] = 90.0 + d;
+        }
+        QTemporaryDir dCw0, dCw360, dCcw0, dCcwM360, dDrift90;
+        QTemporaryDir oCw0, oCw360, oCcw0, oCcwM360, oDrift90;
+        ASSERT_TRUE(dCw0.isValid() && dCw360.isValid() && dCcw0.isValid() && dCcwM360.isValid() && dDrift90.isValid());
+        ASSERT_TRUE(oCw0.isValid() && oCw360.isValid() && oCcw0.isValid() && oCcwM360.isValid() && oDrift90.isValid());
+        makeSession(dCw0.path(), QStringLiteral("s_cw0"), false, QStringLiteral("CW"), 60, 60, 0.0, +220.0, cw0);
+        makeSession(dCw360.path(), QStringLiteral("s_cw360"), false, QStringLiteral("CW"), 60, 60, 0.0, +220.0, cw360);
+        makeSession(dCcw0.path(), QStringLiteral("s_ccw0"), false, QStringLiteral("CCW"), 60, 60, 0.0, -220.0, ccw0);
+        makeSession(dCcwM360.path(), QStringLiteral("s_ccwm360"), false, QStringLiteral("CCW"), 60, 60, 0.0, -220.0, ccwM360);
+        makeSession(dDrift90.path(), QStringLiteral("s_drift90"), false, QStringLiteral("CW"), 60, 60, 0.0, +220.0, cwDrift90);
+
+        std::vector<float> vCw0, vCw360, vCcw0, vCcwM360;
+        runOffline(dCw0.path(), oCw0.path(), "cw0", true, nullptr, &vCw0);
+        runOffline(dCw360.path(), oCw360.path(), "cw360", true, nullptr, &vCw360);
+        runOffline(dCcw0.path(), oCcw0.path(), "ccw0", true, nullptr, &vCcw0);
+        runOffline(dCcwM360.path(), oCcwM360.path(), "ccwm360", true, nullptr, &vCcwM360);
+        runOffline(dDrift90.path(), oDrift90.path(), "drift90", false, "deviates from plannedStartAngleDeg");
+
+        EXPECT_NEAR(centerMean(vCw0), 0.020, 0.003);
+        EXPECT_NEAR(centerMean(vCw360), centerMean(vCw0), 1e-4);
+        EXPECT_NEAR(centerMean(vCcw0), 0.020, 0.003);
+        EXPECT_NEAR(centerMean(vCcwM360), centerMean(vCcw0), 1e-4);
+    }
+
+    // --- 2) Planned-vs-measured span mismatch rejected; matched controls pass ---
+    {
+        std::vector<double> a6(60), a8(60), a12(60), a210(60);
+        for (int i = 0; i < 60; ++i) {
+            a6[static_cast<std::size_t>(i)] = 6.0 * i;
+            a8[static_cast<std::size_t>(i)] = 8.0 * i;
+            a12[static_cast<std::size_t>(i)] = 12.0 * i;
+            a210[static_cast<std::size_t>(i)] = 210.0 * static_cast<double>(i) / 60.0;
+        }
+        QTemporaryDir d720u, d720ok, d360o, d330u, d210ok, dTx720u;
+        QTemporaryDir o720u, o720ok, o360o, o330u, o210ok, oTx720u;
+        ASSERT_TRUE(d720u.isValid() && d720ok.isValid() && d360o.isValid() && d330u.isValid() && d210ok.isValid() && dTx720u.isValid());
+        ASSERT_TRUE(o720u.isValid() && o720ok.isValid() && o360o.isValid() && o330u.isValid() && o210ok.isValid() && oTx720u.isValid());
+        makeSession(d720u.path(), QStringLiteral("c_720_360"), false, QStringLiteral("CW"), 60, 30, 0.0, 720.0, a6);
+        makeSession(d720ok.path(), QStringLiteral("c_720_ok"), false, QStringLiteral("CW"), 60, 30, 0.0, 720.0, a12);
+        makeSession(d360o.path(), QStringLiteral("c_360_480"), false, QStringLiteral("CW"), 60, 60, 0.0, 360.0, a8);
+        makeSession(d330u.path(), QStringLiteral("c_330_210"), false, QStringLiteral("CW"), 60, 60, 0.0, 330.0, a210);
+        makeSession(d210ok.path(), QStringLiteral("c_210_ok"), false, QStringLiteral("CW"), 60, 60, 0.0, 210.0, a210);
+        makeSession(dTx720u.path(), QStringLiteral("tx_720_360"), true, QStringLiteral("CW"), 60, 30, 0.0, 720.0, a6);
+
+        std::vector<float> v720ok, v210ok;
+        runOffline(d720u.path(), o720u.path(), "c_720_360", false, "mismatches plannedAngularSpanDeg");
+        runOffline(d360o.path(), o360o.path(), "c_360_480", false, "mismatches plannedAngularSpanDeg");
+        runOffline(d330u.path(), o330u.path(), "c_330_210", false, "mismatches plannedAngularSpanDeg");
+        runOffline(dTx720u.path(), oTx720u.path(), "tx_720_360", false, "mismatches plannedAngularSpanDeg");
+        runOffline(d720ok.path(), o720ok.path(), "c_720_ok", true, nullptr, &v720ok);
+        runOffline(d210ok.path(), o210ok.path(), "c_210_ok", true, nullptr, &v210ok);
+        EXPECT_NEAR(centerMean(v720ok), 0.020, 0.003);
+        EXPECT_NEAR(centerMean(v210ok), 0.020, 0.003);
+    }
+
+    // --- 3) Single-projection (plannedProjectionCount=1) CT v1 rejected on online & offline ---
+    for (const bool txOn : {false, true}) {
+        QTemporaryDir dSingle;
+        ASSERT_TRUE(dSingle.isValid());
+        makeSession(dSingle.path(), txOn ? QStringLiteral("single_tx") : QStringLiteral("single_circ"),
+                    txOn, QStringLiteral("CW"), 1, 1, 0.0, 360.0, {0.0});
+        QString err;
+        CommittedStreamProjectionSource onSrc;
+        EXPECT_FALSE(onSrc.open(dSingle.path(), &err)) << "tx=" << txOn;
+        EXPECT_TRUE(err.contains(QStringLiteral("plannedProjectionCount"))) << err.toStdString();
+        OfflineDatasetProjectionSource offSrc;
+        EXPECT_FALSE(offSrc.open(dSingle.path(), &err)) << "tx=" << txOn;
+    }
+
+    // --- 4) Closed-360 seam (60 frames, projsPerTurn=60, theta=360k/59) bit-identical across pause@30 & pause@45 ---
+    {
+        std::vector<double> aClosed(60);
+        for (int i = 0; i < 60; ++i) aClosed[static_cast<std::size_t>(i)] = 360.0 * static_cast<double>(i) / 59.0;
+        for (const bool txOn : {false, true}) {
+            QTemporaryDir dClosed, oFresh, oPause30, oPause45;
+            ASSERT_TRUE(dClosed.isValid() && oFresh.isValid() && oPause30.isValid() && oPause45.isValid());
+            makeSession(dClosed.path(), txOn ? QStringLiteral("cl360_tx") : QStringLiteral("cl360_circ"),
+                        txOn, QStringLiteral("CW"), 60, 60, 0.0, 360.0, aClosed);
+            std::vector<float> vFresh;
+            runOffline(dClosed.path(), oFresh.path(), txOn ? "cl_tx_fresh" : "cl_c_fresh", true, nullptr, &vFresh);
+
+            for (const auto &[pauseFrame, outDir] : std::vector<std::pair<int, QString>>{
+                     {30, oPause30.path()}, {45, oPause45.path()}}) {
+                QString err;
+                IncrementalSessionOptions opts;
+                opts.hardwareProfile = HardwareProfile::CpuOnly;
+                opts.maxViewsPerIncrementalUnit = pauseFrame;
+                opts.exportOpts.outputDir = outDir;
+                opts.exportOpts.filePrefix = QStringLiteral("cl_res");
+                {
+                    auto s1Src = std::make_shared<CommittedStreamProjectionSource>();
+                    ASSERT_TRUE(s1Src->open(dClosed.path(), &err));
+                    LeapIncrementalReconSession s1;
+                    ASSERT_TRUE(s1.open(s1Src, roi, opts, &err));
+                    ASSERT_TRUE(s1.stepIncremental().ok);
+                    s1.requestPause(QStringLiteral("closed-seam-pause"));
+                    ASSERT_TRUE(s1.stepIncremental().ok);
+                    EXPECT_EQ(s1.state(), SessionRunState::Paused);
+                }
+                {
+                    auto s2Src = std::make_shared<CommittedStreamProjectionSource>();
+                    ASSERT_TRUE(s2Src->open(dClosed.path(), &err));
+                    LeapIncrementalReconSession s2;
+                    ASSERT_TRUE(s2.open(s2Src, roi, opts, &err));
+                    const auto fin = s2.finalizeAndVerify();
+                    ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+                    const std::vector<float> vRes = extractFullVolume(s2);
+                    ASSERT_EQ(vRes.size(), vFresh.size());
+                    double maxD = 0.0;
+                    for (std::size_t idx = 0; idx < vFresh.size(); ++idx) {
+                        maxD = std::max(maxD, std::abs(static_cast<double>(vRes[idx]) - static_cast<double>(vFresh[idx])));
+                    }
+                    EXPECT_LT(maxD, 1e-6) << "tx=" << txOn << " pauseAt=" << pauseFrame;
+                }
+            }
+        }
+    }
+}
+
 } // namespace ct::recon

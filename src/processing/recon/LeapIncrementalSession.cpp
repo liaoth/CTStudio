@@ -85,6 +85,7 @@ bool LeapIncrementalReconSession::open(std::shared_ptr<IProjectionSource> source
     plannedStepDeg_ = (closed360Seam_ && nPlanned > 1)
                           ? (spanAbs / static_cast<double>(nPlanned - 1))
                           : (spanAbs / static_cast<double>(std::max(1, nPlanned)));
+    alignedStartAngleDeg_ = header_.plannedStartAngleDeg;
 
     const HardwareCaps caps = probeUnifiedHardwareCaps();
     const HardwareSchedule sched =

@@ -2,6 +2,7 @@
 
 #include "processing/helical/HelicalDatasetIO.h"
 #include "processing/recon/HelicalTrajectoryValidation.h"
+#include "processing/recon/ReconCoordTransform.h"
 #include "processing/recon/ReconDatasetIO.h"
 
 #include <QCryptographicHash>
@@ -605,9 +606,16 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
         }
         zReachMin += activeZMin;
         zReachMax += activeZMax;
-    } else if (source && !source->isLegacyOfflineOnly() && evalHeader.plannedProjectionCount >= 2) {
-        // Independent final measured angular sequence & coverage validation for Circular / TX CBCT
-        // across all COR modes (LockedManual, early-locked PendingAuto, pause/resume, and offline v1).
+    } else if (source && !source->isLegacyOfflineOnly()) {
+        // Independent final measured angular sequence, start-angle alignment, minimum coverage,
+        // and planned-span consistency validation for Circular / TX CBCT across all COR modes.
+        if (evalHeader.plannedProjectionCount < 2) {
+            const QString msg = QStringLiteral(
+                "CT official publish requires at least 2 projections (plannedProjectionCount=%1)")
+                                    .arg(evalHeader.plannedProjectionCount);
+            cov.warnings.push_back(msg);
+            return finishFail(msg);
+        }
         std::vector<double> angles(static_cast<std::size_t>(evalHeader.plannedProjectionCount), 0.0);
         for (int idx = 1; idx <= evalHeader.plannedProjectionCount; ++idx) {
             CommittedProjectionRecord rec;
@@ -629,18 +637,58 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
             cov.warnings.push_back(msg);
             return finishFail(msg);
         }
-        const double minRequiredDeg = computeMinimumRequiredCircularSpanDeg(evalHeader);
+
         const double plannedSpanAbs = std::abs(evalHeader.plannedAngularSpanDeg);
-        const double requiredFinalDeg = (plannedSpanAbs >= 359.5) ? std::max(minRequiredDeg, 359.5) : minRequiredDeg;
-        if (angCov.effectiveSpanDeg + 1e-3 < requiredFinalDeg) {
+        const double nominalStepDeg =
+            (plannedSpanAbs > 1e-3) ? (plannedSpanAbs / static_cast<double>(std::max(1, evalHeader.plannedProjectionCount))) : 1.0;
+
+        // 1) First-frame start-angle circular consistency (allows exact full-turn equivalents +-360k, rejects real drift)
+        const double startAngleDiffDeg = shortestCircularAngleDiffDeg(angles.front(), evalHeader.plannedStartAngleDeg);
+        const double startAngleTolDeg = std::max({2.5 * nominalStepDeg, 5.0,
+                                                  2.0 * std::max(0.0, evalHeader.validationPolicy.angleDeviationToleranceDeg)});
+        if (std::abs(startAngleDiffDeg) > startAngleTolDeg) {
+            const double alignedStart = alignStartAngleToFirstMeasuredTurnDeg(evalHeader.plannedStartAngleDeg, angles.front());
             const QString msg = QStringLiteral(
-                "Measured effective angular span (%1 deg, unwrapped %2 deg) is below required %3 deg for official publish (planned %4 deg)")
-                                    .arg(angCov.effectiveSpanDeg, 0, 'f', 2)
-                                    .arg(angCov.unwrappedSpanDeg, 0, 'f', 2)
-                                    .arg(requiredFinalDeg, 0, 'f', 2)
-                                    .arg(plannedSpanAbs, 0, 'f', 2);
+                "First-frame measured angle (%1 deg) deviates from plannedStartAngleDeg (%2 deg, nearest turn-equivalent %3 deg) "
+                "by %4 deg (tolerance %5 deg)")
+                                    .arg(angles.front(), 0, 'f', 2)
+                                    .arg(evalHeader.plannedStartAngleDeg, 0, 'f', 2)
+                                    .arg(alignedStart, 0, 'f', 2)
+                                    .arg(startAngleDiffDeg, 0, 'f', 2)
+                                    .arg(startAngleTolDeg, 0, 'f', 2);
             cov.warnings.push_back(msg);
             return finishFail(msg);
+        }
+
+        // 2) Minimum physically reconstructible angular coverage (TX 360 deg vs Circular 180+fan)
+        const double minRequiredDeg = computeMinimumRequiredCircularSpanDeg(evalHeader);
+        if (angCov.effectiveSpanDeg + 1e-3 < minRequiredDeg) {
+            const QString msg = QStringLiteral(
+                "Measured effective angular span (%1 deg, unwrapped %2 deg) is below required minimum %3 deg for official publish")
+                                    .arg(angCov.effectiveSpanDeg, 0, 'f', 2)
+                                    .arg(angCov.unwrappedSpanDeg, 0, 'f', 2)
+                                    .arg(minRequiredDeg, 0, 'f', 2);
+            cov.warnings.push_back(msg);
+            return finishFail(msg);
+        }
+
+        // 3) Consistency with plannedAngularSpanDeg (honors open & closed endpoints + jitter, rejects under/over-rotation)
+        if (plannedSpanAbs > 1e-3) {
+            const double spanTolDeg = std::min(
+                0.05 * plannedSpanAbs,
+                std::max({2.5 * nominalStepDeg, 5.0, 2.0 * std::max(0.0, evalHeader.validationPolicy.angleDeviationToleranceDeg)}));
+            const double effErr = std::abs(angCov.effectiveSpanDeg - plannedSpanAbs);
+            const double unwrapErr = std::abs(angCov.unwrappedSpanDeg - plannedSpanAbs);
+            if (std::min(effErr, unwrapErr) > spanTolDeg) {
+                const QString msg = QStringLiteral(
+                    "Measured angular span (%1 deg effective, %2 deg unwrapped) mismatches plannedAngularSpanDeg (%3 deg, tolerance %4 deg)")
+                                        .arg(angCov.effectiveSpanDeg, 0, 'f', 2)
+                                        .arg(angCov.unwrappedSpanDeg, 0, 'f', 2)
+                                        .arg(plannedSpanAbs, 0, 'f', 2)
+                                        .arg(spanTolDeg, 0, 'f', 2);
+                cov.warnings.push_back(msg);
+                return finishFail(msg);
+            }
         }
     }
     if (currentRoi.zMaxMm <= zReachMin || currentRoi.zMinMm >= zReachMax) {

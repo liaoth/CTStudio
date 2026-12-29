@@ -1,6 +1,7 @@
 #include "processing/recon/LeapIncrementalSession.h"
 #include "processing/recon/LeapCpuConeBeam.h"
 #include "processing/recon/ReconArtifactStages.h"
+#include "processing/recon/ReconCoordTransform.h"
 
 #include <algorithm>
 #include <cmath>
@@ -164,7 +165,9 @@ double LeapIncrementalReconSession::computeViewAngularWeightRad(int idx1Based,
         const double effSpan = closed360Seam_ ? 360.0 : spanAbs;
         double coverage = 1.0;
         if (effSpan > 360.5) {
-            const double phiRel = std::abs(curDeg - header_.plannedStartAngleDeg);
+            const double dirSign =
+                (header_.plannedAngularSpanDeg < 0.0 || header_.rotationDir == RotationDirection::CounterClockwise) ? -1.0 : 1.0;
+            const double phiRel = std::max(0.0, dirSign * (curDeg - alignedStartAngleDeg_));
             const double rem = std::fmod(phiRel, 360.0);
             int count = 0;
             for (double a = rem; a <= effSpan + 1e-3; a += 360.0) {
@@ -214,15 +217,34 @@ bool LeapIncrementalReconSession::accumulateViewBatchIntoSlabs(int firstIdx1Base
         batchPhis[static_cast<std::size_t>(i)] = static_cast<float>(recs[static_cast<std::size_t>(i)].cumulativeAngleDeg);
     }
 
-    if (!closed360Seam_ && firstIdx1Based == 1 && batchCount >= 2 &&
+    // Always derive turn-aligned start angle & closed-360 seam from verified committed views #1 and #2
+    // so resumed batches (firstIdx1Based > 1) compute identical endpoint & Parker weights as fresh runs.
+    CommittedProjectionRecord firstCommittedRec;
+    if (firstIdx1Based == 1) {
+        firstCommittedRec = recs[0];
+        alignedStartAngleDeg_ =
+            alignStartAngleToFirstMeasuredTurnDeg(header_.plannedStartAngleDeg, firstCommittedRec.cumulativeAngleDeg);
+    } else if (source_->readProjectionRecord(1, &firstCommittedRec, nullptr)) {
+        alignedStartAngleDeg_ =
+            alignStartAngleToFirstMeasuredTurnDeg(header_.plannedStartAngleDeg, firstCommittedRec.cumulativeAngleDeg);
+    }
+
+    if (!closed360Seam_ && nPlanned >= 3 &&
         std::abs(std::abs(header_.plannedAngularSpanDeg) - 360.0) <= 0.5) {
-        const double step01 = std::abs(recs[1].cumulativeAngleDeg - recs[0].cumulativeAngleDeg);
-        if (step01 > 1e-6) {
-            const double errClosed = std::abs(step01 * static_cast<double>(nPlanned - 1) - 360.0);
-            const double errOpen = std::abs(step01 * static_cast<double>(nPlanned) - 360.0);
-            if (errClosed < errOpen) {
-                closed360Seam_ = true;
-                plannedStepDeg_ = 360.0 / static_cast<double>(std::max(1, nPlanned - 1));
+        CommittedProjectionRecord r1, r2;
+        const bool havePair = (firstIdx1Based == 1 && batchCount >= 2)
+                                  ? ((r1 = recs[0]), (r2 = recs[1]), true)
+                                  : (source_->readProjectionRecord(1, &r1, nullptr) &&
+                                     source_->readProjectionRecord(2, &r2, nullptr));
+        if (havePair) {
+            const double step01 = std::abs(r2.cumulativeAngleDeg - r1.cumulativeAngleDeg);
+            if (step01 > 1e-6) {
+                const double errClosed = std::abs(step01 * static_cast<double>(nPlanned - 1) - 360.0);
+                const double errOpen = std::abs(step01 * static_cast<double>(nPlanned) - 360.0);
+                if (errClosed < errOpen) {
+                    closed360Seam_ = true;
+                    plannedStepDeg_ = 360.0 / static_cast<double>(std::max(1, nPlanned - 1));
+                }
             }
         }
     }
@@ -338,7 +360,8 @@ bool LeapIncrementalReconSession::accumulateViewBatchIntoSlabs(int firstIdx1Base
 
         for (int vi = 0; vi < batchCount; ++vi) {
             const double wAng = viewWeightRad[static_cast<std::size_t>(vi)];
-            const double betaRad = std::abs(recs[static_cast<std::size_t>(vi)].cumulativeAngleDeg - header_.plannedStartAngleDeg) * kPi / 180.0;
+            const double betaDeg = std::max(0.0, dirSign * (recs[static_cast<std::size_t>(vi)].cumulativeAngleDeg - alignedStartAngleDeg_));
+            const double betaRad = betaDeg * kPi / 180.0;
             float *vPtr = activeProj + static_cast<std::size_t>(vi) * subRows * activeCols;
             for (int iv = 0; iv < subRows; ++iv) {
                 for (int iu = 0; iu < activeCols; ++iu) {

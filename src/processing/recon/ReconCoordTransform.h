@@ -3,9 +3,25 @@
 #include "processing/recon/ReconTypes.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 
 namespace ct::recon {
+
+// Shortest signed circular angular difference (measuredDeg - plannedDeg) wrapped to (-180, +180] deg.
+inline double shortestCircularAngleDiffDeg(double measuredDeg, double plannedDeg) noexcept {
+    double diff = std::fmod(measuredDeg - plannedDeg, 360.0);
+    if (diff > 180.0) diff -= 360.0;
+    if (diff <= -180.0) diff += 360.0;
+    return diff;
+}
+
+// Aligns plannedStartDeg by an integer multiple of 360 deg to the nearest full-turn equivalent
+// of firstMeasuredDeg, keeping all subsequent unfolded angles relative to that aligned turn.
+inline double alignStartAngleToFirstMeasuredTurnDeg(double plannedStartDeg, double firstMeasuredDeg) noexcept {
+    const double turns = std::round((firstMeasuredDeg - plannedStartDeg) / 360.0);
+    return plannedStartDeg + turns * 360.0;
+}
 
 struct HelicalBackprojectGridMapping {
     bool ccw = false;
