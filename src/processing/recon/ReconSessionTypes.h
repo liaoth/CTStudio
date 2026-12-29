@@ -541,6 +541,20 @@ AngularCoverageReport evaluateMeasuredAngularCoverage(const std::vector<double> 
                                                       int plannedCount,
                                                       double configuredMaxGapDeg = 0.0);
 
+// Unified minimum measured angular coverage required for Circular short-scan vs TX-offset full-360 CBCT,
+// shared identically by early Auto-COR probing and final official publish verification.
+inline double computeMinimumRequiredCircularSpanDeg(const ReconSessionHeader &header) noexcept {
+    constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+    const bool isTxOffset =
+        (header.scanKind.compare(QStringLiteral("TxOffsetCBCT"), Qt::CaseInsensitive) == 0) ||
+        (header.txOffset.enabled && std::abs(header.txOffset.effectiveTauMm()) > 1e-4);
+    if (isTxOffset) return 359.5;
+    const double halfDetMm =
+        0.5 * static_cast<double>(std::max(1, header.detector.roiW)) * header.detector.pixelWidthMm;
+    const double fullFanDeg = 2.0 * std::atan(halfDetMm / std::max(1.0, header.sddMm)) * kRadToDeg;
+    return std::min(355.0, 180.0 + fullFanDeg);
+}
+
 struct SessionProgress {
     int processedUpToIndex = 0;
     int reusableOfficialViewsCommitted = 0;

@@ -118,12 +118,10 @@ bool LeapIncrementalReconSession::trySolveAutoCorIfReady(int contiguousCount,
     const double tauMm = geom_.txOffset.effectiveTauMm();
     const bool isTxOffset = geom_.offsetScan || (std::abs(tauMm) > 1e-4);
 
-    // Earliest solvable measured angular coverage threshold by scan mode:
+    // Earliest solvable measured angular coverage threshold by scan mode (shared with official publish gate):
     //   - TX-offset CBCT: full 360 deg (compatible with non-repeating open-360 sequence via effectiveSpanDeg)
     //   - Circular CBCT: >= 180 deg + full fan angle
-    const double halfDetMm = 0.5 * static_cast<double>(geom_.detCols) * geom_.pixelWidthMm;
-    const double fullFanDeg = 2.0 * std::atan(halfDetMm / std::max(1.0, geom_.sddMm)) * 180.0 / kPi;
-    const double requiredDeg = isTxOffset ? 359.5 : std::min(355.0, 180.0 + fullFanDeg);
+    const double requiredDeg = computeMinimumRequiredCircularSpanDeg(header_);
 
     if (cov.effectiveSpanDeg + 1e-3 < requiredDeg) {
         progress_.corRecord.status = CorSolveStatus::WaitingForCoverage;

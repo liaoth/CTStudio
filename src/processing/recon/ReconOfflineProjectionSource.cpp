@@ -605,6 +605,43 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
         }
         zReachMin += activeZMin;
         zReachMax += activeZMax;
+    } else if (source && !source->isLegacyOfflineOnly() && evalHeader.plannedProjectionCount >= 2) {
+        // Independent final measured angular sequence & coverage validation for Circular / TX CBCT
+        // across all COR modes (LockedManual, early-locked PendingAuto, pause/resume, and offline v1).
+        std::vector<double> angles(static_cast<std::size_t>(evalHeader.plannedProjectionCount), 0.0);
+        for (int idx = 1; idx <= evalHeader.plannedProjectionCount; ++idx) {
+            CommittedProjectionRecord rec;
+            QString recErr;
+            if (!source->readProjectionRecord(idx, &rec, &recErr)) {
+                const QString msg = QStringLiteral("Failed to read committed projection #%1 for angular coverage check: %2")
+                                        .arg(idx).arg(recErr);
+                cov.warnings.push_back(msg);
+                return finishFail(msg);
+            }
+            angles[static_cast<std::size_t>(idx - 1)] = rec.cumulativeAngleDeg;
+        }
+        const AngularCoverageReport angCov = evaluateMeasuredAngularCoverage(
+            angles, evalHeader.rotationDir, evalHeader.plannedAngularSpanDeg,
+            evalHeader.plannedProjectionCount, evalHeader.validationPolicy.maxAllowedAngularGapDeg);
+        if (!angCov.validSequence) {
+            const QString msg = QStringLiteral("Measured angular sequence invalid for official publish: %1")
+                                    .arg(angCov.diagnosticReason);
+            cov.warnings.push_back(msg);
+            return finishFail(msg);
+        }
+        const double minRequiredDeg = computeMinimumRequiredCircularSpanDeg(evalHeader);
+        const double plannedSpanAbs = std::abs(evalHeader.plannedAngularSpanDeg);
+        const double requiredFinalDeg = (plannedSpanAbs >= 359.5) ? std::max(minRequiredDeg, 359.5) : minRequiredDeg;
+        if (angCov.effectiveSpanDeg + 1e-3 < requiredFinalDeg) {
+            const QString msg = QStringLiteral(
+                "Measured effective angular span (%1 deg, unwrapped %2 deg) is below required %3 deg for official publish (planned %4 deg)")
+                                    .arg(angCov.effectiveSpanDeg, 0, 'f', 2)
+                                    .arg(angCov.unwrappedSpanDeg, 0, 'f', 2)
+                                    .arg(requiredFinalDeg, 0, 'f', 2)
+                                    .arg(plannedSpanAbs, 0, 'f', 2);
+            cov.warnings.push_back(msg);
+            return finishFail(msg);
+        }
     }
     if (currentRoi.zMaxMm <= zReachMin || currentRoi.zMinMm >= zReachMax) {
         QString msg = QStringLiteral("Requested reconstruction ROI Z [%1,%2] mm does not intersect imaged axial range [%3,%4] mm")

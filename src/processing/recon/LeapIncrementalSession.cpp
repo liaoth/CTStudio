@@ -557,9 +557,9 @@ IncrementalFinalizeResult LeapIncrementalReconSession::finalizeAndVerify(const s
         return out;
     }
 
-    // Recompute ROI/TX coverage using final locked COR & current ROI before any official export/publish.
+    // Recompute ROI/TX coverage & final measured angular integrity using locked COR before any official publish.
     QString covErr;
-    if (!evaluateOfficialPublishCoverage(header_, geom_.uCorPx, roi_, &out.coverage, &covErr)) {
+    if (!evaluateOfficialPublishCoverage(header_, geom_.uCorPx, roi_, &out.coverage, &covErr, source_.get())) {
         finalizeTerminalStateLocked(SessionRunState::Failed);
         out.ok = false;
         out.publishable = false;

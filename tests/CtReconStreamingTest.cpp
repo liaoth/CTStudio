@@ -6965,4 +6965,266 @@ TEST(CtReconStreaming, HelicalCcwGridRoundingCrossVersionResumeAndCbctSpanCompat
     }
 }
 
+TEST(CtReconStreaming, CbctAndTxFinalPublishAngularValidationAcrossCorModesAndResume) {
+    // PR #21 review 6538005082:
+    // Verify final publish ALWAYS enforces complete measured angular sequence & coverage checks
+    // regardless of COR mode (LockedManual, PendingAuto full-manifest, PendingAuto early-locked
+    // before late bad frames arrive, pause/resume, and offline v1).
+    ReconGeometry gBase;
+    gBase.modality = ReconModality::ConeBeam;
+    gBase.sodMm = 200.0; gBase.sddMm = 400.0;
+    gBase.detCols = 80; gBase.detRows = 48;
+    gBase.pixelWidthMm = 1.0; gBase.pixelHeightMm = 1.0;
+    gBase.voxelWidthMm = 0.5; gBase.voxelHeightMm = 0.5;
+    gBase.uCorPx = 39.5; gBase.vCenterPx = 23.5;
+    gBase.totalFrames = 60; gBase.projsPerTurn = 60;
+    const ReconRoiBox roi{-20.0, 20.0, -20.0, 20.0, -3.0, 3.0};
+    const int nx = roi.nx(gBase.voxelWidthMm), ny = roi.ny(gBase.voxelWidthMm), nz = roi.nz(gBase.voxelHeightMm);
+    const std::vector<float> phantom = makeCylinderPinPhantom(nx, ny, nz, roi.xMinMm, roi.yMinMm, roi.zMinMm,
+                                                              gBase.voxelWidthMm, gBase.voxelHeightMm, 17.0, 6.0, -4.0);
+    LeapReconBackend leap;
+    const std::size_t frameN = static_cast<std::size_t>(gBase.detRows) * gBase.detCols;
+
+    auto makeSessionObj = [&](const QString &runId, bool txEnabled, const QString &rotStr,
+                              double spanDeg, bool pendingAuto, double manualResidualPx) {
+        ReconGeometry g = gBase;
+        if (txEnabled) {
+            g.txOffset.enabled = true;
+            g.txOffset.txCenterMm = 120.0;
+            g.txOffset.txActualMm = 130.0;
+            g.txOffset.txSignToDetectorU = 1;
+            g.offsetScan = true;
+        }
+        QJsonObject sj = buildCbctSessionJson(runId, g, 60, 60, spanDeg, false, 0, 0,
+                                              pendingAuto ? 0.0 : manualResidualPx);
+        QJsonObject traj = sj.value(QStringLiteral("plannedTrajectory")).toObject();
+        traj.insert(QStringLiteral("rotationDir"), rotStr);
+        sj.insert(QStringLiteral("plannedTrajectory"), traj);
+        QJsonObject gm = sj.value(QStringLiteral("geometry")).toObject();
+        QJsonObject dm = gm.value(QStringLiteral("detector")).toObject();
+        dm.insert(QStringLiteral("corInitMode"), pendingAuto ? QStringLiteral("PendingAuto") : QStringLiteral("LockedManual"));
+        gm.insert(QStringLiteral("detector"), dm);
+        sj.insert(QStringLiteral("geometry"), gm);
+        sj.insert(QStringLiteral("validationPolicy"),
+                  QJsonObject{{QStringLiteral("maxAllowedAngularGapDeg"), 18.0}});
+        return sj;
+    };
+
+    auto forwardForAngles = [&](bool txEnabled, const QString &rotStr, double spanDeg,
+                                const std::vector<double> &anglesDeg) {
+        ReconGeometry gSim = gBase;
+        gSim.rotationDir = (rotStr == QStringLiteral("CCW")) ? RotationDirection::CounterClockwise : RotationDirection::Clockwise;
+        gSim.angularSpanDeg = std::abs(spanDeg);
+        gSim.anglesDeg = anglesDeg;
+        gSim.uCorPx = 39.5 + 1.0; // planted +1.0 px residual
+        if (txEnabled) {
+            gSim.txOffset.enabled = true;
+            gSim.txOffset.txCenterMm = 120.0;
+            gSim.txOffset.txActualMm = 130.0;
+            gSim.txOffset.txSignToDetectorU = 1;
+            gSim.offsetScan = true;
+        }
+        const ForwardProjectResult fp = leap.forwardProjectVolume(gSim, roi, phantom, HardwareProfile::CpuOnly);
+        EXPECT_TRUE(fp.ok) << fp.errorText.toStdString();
+        return fp.projections;
+    };
+
+    auto checkFinalArtifacts = [](const IncrementalFinalizeResult &fin, const QString &outDir,
+                                  bool expectPublishable, const char *errSubstr, const char *tag) {
+        EXPECT_EQ(fin.publishable, expectPublishable) << tag << " err=" << fin.errorText.toStdString();
+        if (!expectPublishable) {
+            EXPECT_EQ(fin.exportedSlices, 0) << tag;
+            EXPECT_FALSE(QFileInfo::exists(QDir(outDir).filePath(QStringLiteral("recon_metadata.json")))) << tag;
+            EXPECT_TRUE(QDir(outDir).entryList(QStringList{QStringLiteral("*.tif")}, QDir::Files).isEmpty()) << tag;
+            if (errSubstr && errSubstr[0] != '\0') {
+                const QString combined = fin.errorText + QLatin1Char(' ') + fin.progress.corRecord.note;
+                EXPECT_TRUE(combined.contains(QString::fromLatin1(errSubstr), Qt::CaseInsensitive))
+                    << tag << " diag=" << combined.toStdString();
+            }
+        } else {
+            EXPECT_TRUE(fin.ok) << tag << " err=" << fin.errorText.toStdString();
+            EXPECT_GT(fin.exportedSlices, 0) << tag;
+            EXPECT_TRUE(QFileInfo::exists(QDir(outDir).filePath(QStringLiteral("recon_metadata.json")))) << tag;
+        }
+    };
+
+    // --- Part 1: LockedManual & PendingAuto full-manifest across online, pause/resume, offline ---
+    auto testCompleteDataset3Paths = [&](bool txEnabled, const QString &rotStr, double spanDeg,
+                                         bool pendingAuto, const std::vector<double> &anglesDeg,
+                                         bool expectPublishable, const char *errSubstr, const char *label) {
+        const std::vector<float> projs = forwardForAngles(txEnabled, rotStr, spanDeg, anglesDeg);
+        ASSERT_EQ(projs.size(), static_cast<std::size_t>(60) * frameN);
+
+        QTemporaryDir rDir, outDirect, outResumed, outOffline;
+        ASSERT_TRUE(rDir.isValid() && outDirect.isValid() && outResumed.isValid() && outOffline.isValid());
+        SessionWriterHelper w{rDir.path()};
+        w.writeSessionJson(makeSessionObj(QString::fromLatin1(label), txEnabled, rotStr, spanDeg, pendingAuto, 1.0));
+        for (int i = 0; i < 60; ++i) {
+            std::vector<float> f(projs.begin() + static_cast<std::size_t>(i) * frameN,
+                                 projs.begin() + static_cast<std::size_t>(i + 1) * frameN);
+            w.appendProjectionFloat32Raw(i + 1, f, gBase.detCols, gBase.detRows, anglesDeg[static_cast<std::size_t>(i)],
+                                         0.0, 0.0, txEnabled ? 130.0 : 120.0);
+        }
+        w.writeFinalJson(QStringLiteral("Completed"), 60, true);
+
+        QString err;
+        // 1) Direct online
+        {
+            IncrementalSessionOptions opts;
+            opts.hardwareProfile = HardwareProfile::CpuOnly;
+            opts.exportOpts.outputDir = outDirect.path();
+            opts.exportOpts.filePrefix = QString::fromLatin1(label);
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(rDir.path(), &err));
+            LeapIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, roi, opts, &err));
+            ASSERT_TRUE(s.stepIncremental().ok);
+            checkFinalArtifacts(s.finalizeAndVerify(), outDirect.path(), expectPublishable, errSubstr, label);
+        }
+        // 2) Pause + reopen resume
+        {
+            IncrementalSessionOptions opts;
+            opts.hardwareProfile = HardwareProfile::CpuOnly;
+            opts.maxViewsPerIncrementalUnit = 30;
+            opts.exportOpts.outputDir = outResumed.path();
+            opts.exportOpts.filePrefix = QString::fromLatin1(label);
+            auto s1Src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(s1Src->open(rDir.path(), &err));
+            LeapIncrementalReconSession s1;
+            ASSERT_TRUE(s1.open(s1Src, roi, opts, &err));
+            ASSERT_TRUE(s1.stepIncremental().ok);
+            s1.requestPause(QStringLiteral("mid-pause"));
+            ASSERT_TRUE(s1.stepIncremental().ok);
+
+            auto s2Src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(s2Src->open(rDir.path(), &err));
+            LeapIncrementalReconSession s2;
+            ASSERT_TRUE(s2.open(s2Src, roi, opts, &err));
+            checkFinalArtifacts(s2.finalizeAndVerify(), outResumed.path(), expectPublishable, errSubstr, label);
+        }
+        // 3) Offline v1
+        {
+            IncrementalSessionOptions opts;
+            opts.hardwareProfile = HardwareProfile::CpuOnly;
+            opts.exportOpts.outputDir = outOffline.path();
+            opts.exportOpts.filePrefix = QString::fromLatin1(label);
+            auto src = std::make_shared<OfflineDatasetProjectionSource>();
+            ASSERT_TRUE(src->open(rDir.path(), &err));
+            LeapIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, roi, opts, &err));
+            checkFinalArtifacts(s.finalizeAndVerify(), outOffline.path(), expectPublishable, errSubstr, label);
+        }
+    };
+
+    std::vector<double> angUnder270(60), angGap30(60), angDup52(60), angCw360(60), angCcw360(60), angShort220(60);
+    for (int i = 0; i < 60; ++i) {
+        angUnder270[static_cast<std::size_t>(i)] = 4.5 * i;
+        angGap30[static_cast<std::size_t>(i)] = (i < 30) ? (5.0 * i) : (195.0 + 5.5 * (i - 30));
+        angDup52[static_cast<std::size_t>(i)] = 6.0 * i;
+        angCw360[static_cast<std::size_t>(i)] = 6.0 * i;
+        angCcw360[static_cast<std::size_t>(i)] = -6.0 * i;
+        angShort220[static_cast<std::size_t>(i)] = (220.0 / 60.0) * i;
+    }
+    angDup52[51] = angDup52[50]; // view #52 repeats #51
+
+    // Finding 1: TX LockedManual under-rotated 270 deg, interior gap #30->#31, duplicate #52, and contradictory CCW/+360
+    testCompleteDataset3Paths(true, QStringLiteral("CW"), 360.0, false, angUnder270, false, "below required", "tx_manual_270");
+    testCompleteDataset3Paths(true, QStringLiteral("CW"), 360.0, false, angGap30, false, "gap", "tx_manual_gap31");
+    testCompleteDataset3Paths(true, QStringLiteral("CW"), 360.0, false, angDup52, false, "#52", "tx_manual_dup52");
+    testCompleteDataset3Paths(true, QStringLiteral("CCW"), 360.0, false, angCw360, false, "Contradictory", "tx_manual_ccw_pos");
+
+    // Valid controls: TX CW +360, TX CCW -360 (both LockedManual & PendingAuto), and legitimate Circular short-scan 220 deg!
+    testCompleteDataset3Paths(true, QStringLiteral("CW"), 360.0, false, angCw360, true, nullptr, "tx_manual_cw_ok");
+    testCompleteDataset3Paths(true, QStringLiteral("CCW"), -360.0, true, angCcw360, true, nullptr, "tx_auto_ccw_ok");
+    testCompleteDataset3Paths(false, QStringLiteral("CW"), 220.0, false, angShort220, true, nullptr, "circ_short220_ok");
+
+    // --- Part 2: PendingAuto locks early at frame 45, then late view #52 arrives duplicated or reversed ---
+    auto testEarlyLockThenLateBadView = [&](bool txEnabled, double stepDeg, double badAngle52Deg,
+                                            const char *errSubstr, const char *label) {
+        std::vector<double> fullAngles(60);
+        for (int i = 0; i < 60; ++i) fullAngles[static_cast<std::size_t>(i)] = stepDeg * i;
+        fullAngles[51] = badAngle52Deg;
+        const std::vector<float> projs = forwardForAngles(txEnabled, QStringLiteral("CW"), 360.0, fullAngles);
+        ASSERT_EQ(projs.size(), static_cast<std::size_t>(60) * frameN);
+
+        // Online continuous + paused-at-45-and-resumed + offline v1
+        QTemporaryDir rDir, outCont, outResumed, outOffline;
+        ASSERT_TRUE(rDir.isValid() && outCont.isValid() && outResumed.isValid() && outOffline.isValid());
+        SessionWriterHelper w{rDir.path()};
+        w.writeSessionJson(makeSessionObj(QString::fromLatin1(label), txEnabled, QStringLiteral("CW"), 360.0, true, 0.0));
+        for (int i = 0; i < 45; ++i) {
+            std::vector<float> f(projs.begin() + static_cast<std::size_t>(i) * frameN,
+                                 projs.begin() + static_cast<std::size_t>(i + 1) * frameN);
+            w.appendProjectionFloat32Raw(i + 1, f, gBase.detCols, gBase.detRows, fullAngles[static_cast<std::size_t>(i)],
+                                         0.0, 0.0, txEnabled ? 130.0 : 120.0);
+        }
+
+        QString err;
+        // Start continuous online session & paused-at-45 session BEFORE late views 46..60 arrive!
+        IncrementalSessionOptions optsCont;
+        optsCont.hardwareProfile = HardwareProfile::CpuOnly;
+        optsCont.exportOpts.outputDir = outCont.path();
+        optsCont.exportOpts.filePrefix = QString::fromLatin1(label);
+        auto srcCont = std::make_shared<CommittedStreamProjectionSource>();
+        ASSERT_TRUE(srcCont->open(rDir.path(), &err));
+        LeapIncrementalReconSession sCont;
+        ASSERT_TRUE(sCont.open(srcCont, roi, optsCont, &err));
+        const auto st45 = sCont.stepIncremental();
+        ASSERT_TRUE(st45.ok) << label;
+        ASSERT_EQ(st45.progress.corRecord.status, CorSolveStatus::SolvedLocked) << label;
+
+        IncrementalSessionOptions optsRes = optsCont;
+        optsRes.exportOpts.outputDir = outResumed.path();
+        {
+            auto srcP = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(srcP->open(rDir.path(), &err));
+            LeapIncrementalReconSession sP;
+            ASSERT_TRUE(sP.open(srcP, roi, optsRes, &err));
+            ASSERT_TRUE(sP.stepIncremental().ok);
+            ASSERT_EQ(sP.progress().corRecord.status, CorSolveStatus::SolvedLocked) << label;
+            sP.requestPause(QStringLiteral("pause-at-45"));
+            ASSERT_TRUE(sP.stepIncremental().ok);
+        }
+
+        // Now append remaining views 46..60 (including bad view #52) and write final manifest
+        for (int i = 45; i < 60; ++i) {
+            std::vector<float> f(projs.begin() + static_cast<std::size_t>(i) * frameN,
+                                 projs.begin() + static_cast<std::size_t>(i + 1) * frameN);
+            w.appendProjectionFloat32Raw(i + 1, f, gBase.detCols, gBase.detRows, fullAngles[static_cast<std::size_t>(i)],
+                                         0.0, 0.0, txEnabled ? 130.0 : 120.0);
+        }
+        w.writeFinalJson(QStringLiteral("Completed"), 60, true);
+
+        // 1) Continuous online session finishes & MUST reject at finalize!
+        ASSERT_TRUE(sCont.stepIncremental().ok);
+        checkFinalArtifacts(sCont.finalizeAndVerify(), outCont.path(), false, errSubstr, label);
+
+        // 2) Resumed session from frame-45 checkpoint MUST reject at finalize!
+        {
+            auto srcR = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(srcR->open(rDir.path(), &err));
+            LeapIncrementalReconSession sR;
+            ASSERT_TRUE(sR.open(srcR, roi, optsRes, &err));
+            checkFinalArtifacts(sR.finalizeAndVerify(), outResumed.path(), false, errSubstr, label);
+        }
+
+        // 3) Offline v1 reopen MUST reject identically!
+        {
+            IncrementalSessionOptions optsOff = optsCont;
+            optsOff.exportOpts.outputDir = outOffline.path();
+            auto srcO = std::make_shared<OfflineDatasetProjectionSource>();
+            ASSERT_TRUE(srcO->open(rDir.path(), &err));
+            LeapIncrementalReconSession sO;
+            ASSERT_TRUE(sO.open(srcO, roi, optsOff, &err));
+            checkFinalArtifacts(sO.finalizeAndVerify(), outOffline.path(), false, errSubstr, label);
+        }
+    };
+
+    // Circular early-locked at 45 (270 deg) -> late view #52 duplicate (300 deg) or reversed (299 deg)
+    testEarlyLockThenLateBadView(false, 6.0, 300.0, "#52", "circ_earlylock_dup52");
+    testEarlyLockThenLateBadView(false, 6.0, 299.0, "#52", "circ_earlylock_rev52");
+    // TX early-locked at 45 (8*45=360 deg) -> late view #52 duplicate (400 deg)
+    testEarlyLockThenLateBadView(true, 8.0, 400.0, "#52", "tx_earlylock_dup52");
+}
+
 } // namespace ct::recon
