@@ -92,6 +92,7 @@ public:
     bool isCorResultVisibleInUi() const { return corResultLabel_ && corResultLabel_->isVisible(); }
     bool isExportButtonEnabled() const { return exportBtn_ && exportBtn_->isEnabled(); }
     bool isPreviewButtonEnabled() const { return previewBtn_ && previewBtn_->isEnabled(); }
+    bool isOpenInMainWindowEnabled() const { return openMainBtn_ && openMainBtn_->isEnabled(); }
     bool isHardwareGeomLockedInUi() const { return sodSpin_ && !sodSpin_->isEnabled() && vFlipCheck_ && !vFlipCheck_->isEnabled(); }
     bool hasScoutCanvasImageInUi() const {
         return (front0Canvas_ && front0Canvas_->hasScout()) || (side90Canvas_ && side90Canvas_->hasScout());
@@ -155,6 +156,7 @@ private:
     void updateV1ArchiveFieldLocks();
     void updateCenterPolicyUi();
     bool isLoadedInputMatchingCurrentDir() const;
+    void clearPreviewAndCorState();
     void clearLoadedDatasetState(const QString &reasonSummary);
     void syncRoiToCanvases();
     void syncPreviewZUi(double zMm);

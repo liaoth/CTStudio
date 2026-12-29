@@ -339,6 +339,10 @@ void HelicalReconStudioDialog::addScanDirectoriesToBatchQueue(const QStringList 
             item.manualCorPx = item.initialCorPx;
             item.manualRoi = probe.suggestedRoi;
             item.summaryText = probe.metadataSourceSummary;
+            if (probe.isSessionV1Archive) {
+                item.expectedSessionV1RunId = probe.sessionV1RunId;
+                item.expectedSessionV1Sha256 = probe.sessionV1Sha256;
+            }
         } else {
             item.state = recon::BatchQueueItemState::Failed;
             item.errorText = probe.errorText;
@@ -624,6 +628,21 @@ void HelicalReconStudioDialog::onBatchSaveConfigToRow() {
             g.txOffset = recon::TxOffsetConfig{};
         }
     }
+    // Bind confirmed v1 archive identity to the queue row: when saving the row actively loaded in
+    // Studio, bind the loaded scanInfo_ identity; otherwise preserve any previously confirmed identity
+    // (initializing from probe only if the row had no identity yet).
+    const bool matchesLoadedStudioRow =
+        scanInfo_.valid && scanInfo_.isSessionV1Archive && isLoadedInputMatchingCurrentDir() &&
+        (QDir::cleanPath(it.inputDir) == QDir::cleanPath(scanInputRootDir_) ||
+         QDir::cleanPath(it.inputDir) == QDir::cleanPath(scanInfo_.sessionV1RootDir));
+    if (matchesLoadedStudioRow) {
+        it.expectedSessionV1RunId = scanInfo_.sessionV1RunId;
+        it.expectedSessionV1Sha256 = scanInfo_.sessionV1Sha256;
+    } else if (it.expectedSessionV1RunId.isEmpty() && it.expectedSessionV1Sha256.isEmpty() &&
+               probe.valid && probe.isSessionV1Archive) {
+        it.expectedSessionV1RunId = probe.sessionV1RunId;
+        it.expectedSessionV1Sha256 = probe.sessionV1Sha256;
+    }
     const double curCor = corSpin_->value();
     const recon::ReconRoiBox curRoi = readRoiFromUi();
 
@@ -702,6 +721,10 @@ void HelicalReconStudioDialog::onBatchApplyGeometryToAll() {
             it.frameCount = static_cast<int>(probe.framePaths.size());
             it.initialCorPx = g.uCorPx;
             it.initialVCenterPx = g.vCenterPx;
+            if (probe.isSessionV1Archive && it.expectedSessionV1RunId.isEmpty() && it.expectedSessionV1Sha256.isEmpty()) {
+                it.expectedSessionV1RunId = probe.sessionV1RunId;
+                it.expectedSessionV1Sha256 = probe.sessionV1Sha256;
+            }
             if (it.state == recon::BatchQueueItemState::Failed) {
                 it.state = recon::BatchQueueItemState::Pending;
                 it.errorText.clear();

@@ -42,6 +42,10 @@ bool verifySessionV1IdentityOnDisk(const QString &sessionRootDir,
                                    const SessionV1ExpectedIdentity &expectedIdentity,
                                    QString *outError = nullptr);
 
+bool verifyScannedDatasetV1Identity(const ReconDatasetInfo &scannedInfo,
+                                    const SessionV1ExpectedIdentity &expectedIdentity,
+                                    QString *outError = nullptr);
+
 // Executes official volume export for a ctstudio-recon-session/v1 archive via the standard
 // session finalization pipeline (LeapIncrementalReconSession / HelicalIncrementalReconSession).
 // Guarantees ZERO official slices and ZERO recon_metadata.json on any integrity/publish gate failure.

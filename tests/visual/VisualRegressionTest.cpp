@@ -2607,9 +2607,48 @@ TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
                 EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("archive-A"));
                 EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 10.0, 1e-6);
 
-                // Replace in-place with archive-B (different runId, tau=0) WITHOUT reloading -> export refused!
+                // Preview A BEFORE replacing with B (review 6544493142 High-Priority #2) AND save queue row (Blocker #1)
+                const ct::recon::ReconRoiBox swapRoi{-20.0, 20.0, -20.0, 20.0, -3.0, 3.0};
+                studioDlg->applyRoiToUi(swapRoi);
+                studioDlg->setVoxelSizeInUi(1.0);
+                studioDlg->triggerPreviewSliceInUi();
+                waitStudio();
+                ASSERT_TRUE(studioDlg->hasSliceCanvasImageInUi());
+                const auto previewPixelsA = studioDlg->lastPreviewSlicePixelsInUi();
+                ASSERT_FALSE(previewPixelsA.empty());
+
+                ct::recon::BatchQueueItem savedRowA;
+                savedRowA.inputDir = sameSlotDir;
+                savedRowA.displayName = QStringLiteral("archive-A");
+                savedRowA.autoRoi = false;
+                savedRowA.manualRoi = swapRoi;
+                studioDlg->setBatchQueueItems({savedRowA}, 0);
+                studioDlg->applyGeometryToAllBatchRows();
+                studioDlg->saveConfigToBatchRow();
+                ASSERT_EQ(studioDlg->batchQueueItems().size(), 1u);
+                const ct::recon::BatchQueueItem frozenSavedRowA = studioDlg->batchQueueItems()[0];
+                EXPECT_EQ(frozenSavedRowA.expectedSessionV1RunId, QStringLiteral("archive-A"));
+                EXPECT_FALSE(frozenSavedRowA.expectedSessionV1Sha256.isEmpty());
+
+                // Replace in-place with archive-B (different runId, tau=0) WITHOUT reloading ->
+                // BOTH Studio direct export AND saved batch-queue row MUST fail with 0 TIFFs / 0 metadata!
                 QDir(sameSlotDir).removeRecursively();
                 makeV1Dir(sameSlotDir, false, false, QStringLiteral("archive-B"));
+                {
+                    QTemporaryDir qSwapOut;
+                    ASSERT_TRUE(qSwapOut.isValid());
+                    ct::recon::BatchQueueItem runRow = frozenSavedRowA;
+                    runRow.outputDir = qSwapOut.path();
+                    ct::recon::BatchQueueOptions qOpts;
+                    qOpts.exportTemplate.backend = ct::recon::ReconBackendKind::LeapCpu;
+                    qOpts.hardwareProfile = ct::recon::HardwareProfile::CpuOnly;
+                    qOpts.preferredBackend = ct::recon::ReconBackendKind::LeapCpu;
+                    const auto qSum = ct::recon::runReconBatchQueue({runRow}, qOpts);
+                    EXPECT_EQ(qSum.failedItems, 1);
+                    EXPECT_EQ(qSum.completedItems, 0);
+                    EXPECT_TRUE(QDir(qSwapOut.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                    EXPECT_FALSE(QFileInfo::exists(QDir(qSwapOut.path()).filePath(QStringLiteral("recon_metadata.json"))));
+                }
                 const QString swapOut1 = txTmp.filePath(QStringLiteral("v1_ui_swap_out1"));
                 QDir().mkpath(swapOut1);
                 studioDlg->startStudioExportToDir(swapOut1);
@@ -2618,7 +2657,8 @@ TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
                 EXPECT_FALSE(QFileInfo::exists(QDir(swapOut1).filePath(QStringLiteral("recon_metadata.json"))));
                 EXPECT_FALSE(studioDlg->isExportButtonEnabled());
 
-                // Explicitly reload sameSlotDir -> must adopt B's tau=0, offsetScan=false, and identical scout canvases!
+                // Explicitly reload sameSlotDir -> must adopt B's tau=0, offsetScan=false, identical scout canvases,
+                // AND MUST clear old A single-slice preview & disable Open-in-Main-Window BEFORE new preview!
                 studioDlg->loadDirectory(sameSlotDir);
                 waitStudio();
                 EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("archive-B"));
@@ -2626,6 +2666,22 @@ TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
                 EXPECT_FALSE(studioDlg->readGeometryFromUi().offsetScan);
                 EXPECT_EQ(studioDlg->frontScoutRenderedImageInUi(), refFrontB);
                 EXPECT_EQ(studioDlg->sideScoutRenderedImageInUi(), refSideB);
+                EXPECT_FALSE(studioDlg->hasSliceCanvasImageInUi()) << "Reloading new archive at same path MUST clear stale single-slice preview";
+                EXPECT_TRUE(studioDlg->lastPreviewSliceSizeInUi().isEmpty());
+                EXPECT_FALSE(studioDlg->isOpenInMainWindowEnabled());
+                // Re-preview B with same ROI & Z -> pixels MUST differ from A's preview!
+                studioDlg->applyRoiToUi(swapRoi);
+                studioDlg->setVoxelSizeInUi(1.0);
+                studioDlg->triggerPreviewSliceInUi();
+                waitStudio();
+                ASSERT_TRUE(studioDlg->hasSliceCanvasImageInUi());
+                const auto previewPixelsB = studioDlg->lastPreviewSlicePixelsInUi();
+                ASSERT_EQ(previewPixelsB.size(), previewPixelsA.size());
+                float maxPreviewDiff = 0.0f;
+                for (std::size_t k = 0; k < previewPixelsB.size(); ++k) {
+                    maxPreviewDiff = std::max(maxPreviewDiff, std::abs(previewPixelsB[k] - previewPixelsA[k]));
+                }
+                EXPECT_GT(maxPreviewDiff, 1e-4f) << "New B preview must reflect B rather than A";
                 const QString shaB1 = studioDlg->loadedV1Sha256InUi();
 
                 // Replace in-place with SAME runId="archive-B" but modified header (TX tau=10) WITHOUT reloading -> export refused!

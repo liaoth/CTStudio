@@ -48,6 +48,10 @@ struct BatchQueueItem {
     bool autoRoi = true;            // False -> use `manualRoi` directly without 4-angle auto ROI
     ReconRoiBox manualRoi;
 
+    // Immutable ctstudio-recon-session/v1 archive identity confirmed when item was queued/saved.
+    QString expectedSessionV1RunId;
+    QString expectedSessionV1Sha256;
+
     ReconModality inferredModality = ReconModality::Helical;
     int frameCount = 0;
     QString volumeDimsText;

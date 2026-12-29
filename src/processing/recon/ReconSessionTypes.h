@@ -300,7 +300,9 @@ bool evaluateOfficialPublishCoverage(const ReconSessionHeader &baseHeader,
                                      double effectiveVoxelHeightMm = 0.0,
                                      bool allowZeroRayUncoveredSlices = false);
 void appendCoverageMetadataJson(QJsonObject *meta, const RoiValidReconCoverage &cov);
-QString formatCoverageDiagnosticNote(const RoiValidReconCoverage &cov);
+QString formatCoverageDiagnosticNote(const RoiValidReconCoverage &cov,
+                                     bool zeroRaySlicesExplicitlyAllowed = false,
+                                     bool publishRejected = false);
 
 struct CommittedProjectionRecord {
     int schemaVersion = 1;

@@ -9313,7 +9313,7 @@ TEST(CtReconStreaming, SessionV1ArchiveIdentitySwapAndBoundaryVZeroRaySliceGate)
         EXPECT_TRUE(QDir(out47Blk.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
         EXPECT_FALSE(QFileInfo::exists(QDir(out47Blk.path()).filePath(QStringLiteral("recon_metadata.json"))));
 
-        // Batch queue also blocks & exposes coverage diagnostics
+        // Batch queue also blocks & exposes truthful coverage diagnostics (MUST NOT claim "explicitly allowed" on failure!)
         BatchQueueOptions bOpts;
         bOpts.exportTemplate = exp;
         bOpts.hardwareProfile = HardwareProfile::CpuOnly;
@@ -9326,8 +9326,24 @@ TEST(CtReconStreaming, SessionV1ArchiveIdentitySwapAndBoundaryVZeroRaySliceGate)
         const BatchQueueSummary bSum = runReconBatchQueue({bi}, bOpts);
         EXPECT_EQ(bSum.failedItems, 1);
         EXPECT_EQ(bSum.items[0].uncoveredSliceCount, 5);
+        EXPECT_TRUE(bSum.items[0].coverageSummaryText.contains(QStringLiteral("publish rejected")))
+            << bSum.items[0].coverageSummaryText.toStdString();
+        EXPECT_FALSE(bSum.items[0].coverageSummaryText.contains(QStringLiteral("explicitly allowed")))
+            << bSum.items[0].coverageSummaryText.toStdString();
+        ASSERT_FALSE(bSum.summaryJsonPath.isEmpty());
+        {
+            QFile sf(bSum.summaryJsonPath);
+            ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+            const QJsonObject root = QJsonDocument::fromJson(sf.readAll()).object();
+            const QJsonObject itObj = root.value(QStringLiteral("items")).toArray().at(0).toObject();
+            EXPECT_EQ(itObj.value(QStringLiteral("state")).toString(), QStringLiteral("Failed"));
+            EXPECT_EQ(itObj.value(QStringLiteral("uncoveredSliceCount")).toInt(), 5);
+            const QString covTxt = itObj.value(QStringLiteral("coverageSummary")).toString();
+            EXPECT_TRUE(covTxt.contains(QStringLiteral("publish rejected"))) << covTxt.toStdString();
+            EXPECT_FALSE(covTxt.contains(QStringLiteral("explicitly allowed"))) << covTxt.toStdString();
+        }
 
-        // Explicitly confirmed -> publishes with full coverage metadata
+        // Explicitly confirmed -> publishes with full coverage metadata AND truthful "explicitly allowed" batch JSON
         exp.outputDir = out47Ok.path(); exp.allowZeroRayUncoveredSlices = true;
         const auto rOk = exportSessionV1OfficialVolume(samePath, gMan, manualRoi, exp, HardwareProfile::CpuOnly, nullptr, nullptr, idA);
         ASSERT_TRUE(rOk.batchResult.ok) << rOk.batchResult.errorText.toStdString();
@@ -9338,6 +9354,20 @@ TEST(CtReconStreaming, SessionV1ArchiveIdentitySwapAndBoundaryVZeroRaySliceGate)
         EXPECT_EQ(meta.value(QStringLiteral("uncoveredTopSliceCount")).toInt(), 5);
         EXPECT_EQ(meta.value(QStringLiteral("coveredSliceCount")).toInt(), 7);
         EXPECT_LT(meta.value(QStringLiteral("axialRayReachMaxMm")).toDouble(), 0.5);
+
+        QTemporaryDir out47BatchOk; ASSERT_TRUE(out47BatchOk.isValid());
+        bOpts.exportTemplate.allowZeroRayUncoveredSlices = true;
+        bi.outputDir = out47BatchOk.path();
+        const BatchQueueSummary bSumOk = runReconBatchQueue({bi}, bOpts);
+        EXPECT_EQ(bSumOk.completedItems, 1);
+        ASSERT_FALSE(bSumOk.summaryJsonPath.isEmpty());
+        {
+            QFile sf(bSumOk.summaryJsonPath);
+            ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+            const QJsonObject itObj = QJsonDocument::fromJson(sf.readAll()).object().value(QStringLiteral("items")).toArray().at(0).toObject();
+            EXPECT_EQ(itObj.value(QStringLiteral("state")).toString(), QStringLiteral("Completed"));
+            EXPECT_TRUE(itObj.value(QStringLiteral("coverageSummary")).toString().contains(QStringLiteral("explicitly allowed")));
+        }
     }
 
     // 1c) v=0.0 -> slices 1..5 zero-ray -> blocked by default (0 TIFFs / 0 metadata), allowed if explicitly confirmed
@@ -9394,6 +9424,67 @@ TEST(CtReconStreaming, SessionV1ArchiveIdentitySwapAndBoundaryVZeroRaySliceGate)
         EXPECT_TRUE(rSwap2.archiveIdentityMismatch);
         EXPECT_TRUE(QDir(outSwap2.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
         EXPECT_FALSE(QFileInfo::exists(QDir(outSwap2.path()).filePath(QStringLiteral("recon_metadata.json"))));
+
+        // 3) Batch queue identity enforcement (review 6544493142 Blocker #1):
+        //    - Queued archive-A swapped to archive-B (different runId) -> fails with 0 files while sibling succeeds
+        //    - Queued archive-A swapped to same runId with modified header -> fails with 0 files
+        //    - Queued live-A with frames appended (same runId & header SHA) -> succeeds!
+        const QString siblingPath = workRoot.filePath(QStringLiteral("sibling_ok"));
+        writeArchive(siblingPath, QStringLiteral("sibling-ok"), false, fpCirc.projections, nViews, true);
+        const ReconDatasetInfo sibInfo = scanReconDataset(siblingPath);
+        ASSERT_TRUE(sibInfo.valid && sibInfo.isSessionV1Archive);
+
+        BatchQueueOptions qOpts;
+        qOpts.exportTemplate.bitDepth = OutputBitDepth::UInt16;
+        qOpts.exportTemplate.backend = ReconBackendKind::LeapCpu;
+        qOpts.hardwareProfile = HardwareProfile::CpuOnly;
+        qOpts.preferredBackend = ReconBackendKind::LeapCpu;
+
+        // 3a) Mixed queue: swapped row (samePath currently holds archive-A modified header) + valid sibling
+        QTemporaryDir outQSwapHdr, outQSib;
+        ASSERT_TRUE(outQSwapHdr.isValid() && outQSib.isValid());
+        BatchQueueItem qSwapped, qSib;
+        qSwapped.inputDir = samePath; qSwapped.outputDir = outQSwapHdr.path();
+        qSwapped.expectedSessionV1RunId = idA.runId; qSwapped.expectedSessionV1Sha256 = idA.scanSessionSha256;
+        qSwapped.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect; qSwapped.autoCor = false;
+        qSwapped.autoRoi = false; qSwapped.manualRoi = manualRoi;
+
+        qSib.inputDir = siblingPath; qSib.outputDir = outQSib.path();
+        qSib.expectedSessionV1RunId = sibInfo.sessionV1RunId; qSib.expectedSessionV1Sha256 = sibInfo.sessionV1Sha256;
+        qSib.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect; qSib.autoCor = false;
+        qSib.autoRoi = false; qSib.manualRoi = manualRoi;
+
+        const BatchQueueSummary sumMixed1 = runReconBatchQueue({qSwapped, qSib}, qOpts);
+        EXPECT_EQ(sumMixed1.failedItems, 1);
+        EXPECT_EQ(sumMixed1.completedItems, 1);
+        EXPECT_EQ(sumMixed1.items[0].state, BatchQueueItemState::Failed);
+        EXPECT_EQ(sumMixed1.items[0].expectedSessionV1RunId, idA.runId);
+        EXPECT_EQ(sumMixed1.items[0].expectedSessionV1Sha256, idA.scanSessionSha256);
+        EXPECT_TRUE(QDir(outQSwapHdr.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+        EXPECT_FALSE(QFileInfo::exists(QDir(outQSwapHdr.path()).filePath(QStringLiteral("recon_metadata.json"))));
+        EXPECT_EQ(sumMixed1.items[1].state, BatchQueueItemState::Completed);
+        EXPECT_EQ(sumMixed1.items[1].slicesWritten, 12);
+
+        // 3b) Different runId swap (archive-B) on queued row -> fails with 0 files
+        writeArchive(samePath, QStringLiteral("archive-B"), false, fpCirc.projections, nViews, true);
+        QTemporaryDir outQSwapRun; ASSERT_TRUE(outQSwapRun.isValid());
+        qSwapped.outputDir = outQSwapRun.path();
+        const BatchQueueSummary sumSwapRun = runReconBatchQueue({qSwapped}, qOpts);
+        EXPECT_EQ(sumSwapRun.failedItems, 1);
+        EXPECT_EQ(sumSwapRun.completedItems, 0);
+        EXPECT_TRUE(QDir(outQSwapRun.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+        EXPECT_FALSE(QFileInfo::exists(QDir(outQSwapRun.path()).filePath(QStringLiteral("recon_metadata.json"))));
+
+        // 3c) Live session frame append (same runId & header SHA) -> succeeds!
+        QTemporaryDir outQLive; ASSERT_TRUE(outQLive.isValid());
+        BatchQueueItem qLive;
+        qLive.inputDir = livePath; qLive.outputDir = outQLive.path();
+        qLive.expectedSessionV1RunId = liveId.runId; qLive.expectedSessionV1Sha256 = liveId.scanSessionSha256;
+        qLive.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect; qLive.autoCor = false;
+        qLive.autoRoi = false; qLive.manualRoi = manualRoi;
+        const BatchQueueSummary sumLive = runReconBatchQueue({qLive}, qOpts);
+        EXPECT_EQ(sumLive.completedItems, 1) << sumLive.items[0].errorText.toStdString();
+        EXPECT_EQ(sumLive.items[0].slicesWritten, 12);
     }
 }
 

@@ -121,31 +121,22 @@ bool writeBatchQueueSummaryJson(const QString &jsonPath,
     QJsonArray arr;
     for (const auto &it : summary.items) {
         QJsonObject o;
-        o.insert(QStringLiteral("displayName"), it.displayName);
-        o.insert(QStringLiteral("inputDir"), it.inputDir);
-        o.insert(QStringLiteral("outputDir"), it.outputDir);
-        o.insert(QStringLiteral("enabled"), it.enabled);
-        o.insert(QStringLiteral("hasMetadataFile"), it.hasMetadataFile);
-        o.insert(QStringLiteral("useCustomGeometry"), it.useCustomGeometry);
+        o.insert(QStringLiteral("displayName"), it.displayName); o.insert(QStringLiteral("inputDir"), it.inputDir);
+        o.insert(QStringLiteral("outputDir"), it.outputDir); o.insert(QStringLiteral("enabled"), it.enabled);
+        o.insert(QStringLiteral("hasMetadataFile"), it.hasMetadataFile); o.insert(QStringLiteral("useCustomGeometry"), it.useCustomGeometry);
         o.insert(QStringLiteral("centerPolicy"), reconCenterPolicyToString(it.centerPolicy));
-        o.insert(QStringLiteral("autoCor"), it.autoCor);
-        o.insert(QStringLiteral("autoRoi"), it.autoRoi);
-        o.insert(QStringLiteral("state"), batchQueueItemStateCode(it.state));
-        o.insert(QStringLiteral("modality"), modalityDisplayCode(it.inferredModality));
-        o.insert(QStringLiteral("frameCount"), it.frameCount);
-        o.insert(QStringLiteral("volumeDims"), it.volumeDimsText);
-        o.insert(QStringLiteral("initialCorPx"), it.initialCorPx);
-        o.insert(QStringLiteral("calibratedCorPx"), it.calibratedCorPx);
-        o.insert(QStringLiteral("initialVCenterPx"), it.initialVCenterPx);
-        o.insert(QStringLiteral("calibratedVCenterPx"), it.calibratedVCenterPx);
-        o.insert(QStringLiteral("corZMm"), it.corZMm);
-        o.insert(QStringLiteral("usedFallbackCor"), it.usedFallbackCor);
+        o.insert(QStringLiteral("autoCor"), it.autoCor); o.insert(QStringLiteral("autoRoi"), it.autoRoi);
+        o.insert(QStringLiteral("state"), batchQueueItemStateCode(it.state)); o.insert(QStringLiteral("modality"), modalityDisplayCode(it.inferredModality));
+        o.insert(QStringLiteral("frameCount"), it.frameCount); o.insert(QStringLiteral("volumeDims"), it.volumeDimsText);
+        o.insert(QStringLiteral("initialCorPx"), it.initialCorPx); o.insert(QStringLiteral("calibratedCorPx"), it.calibratedCorPx);
+        o.insert(QStringLiteral("initialVCenterPx"), it.initialVCenterPx); o.insert(QStringLiteral("calibratedVCenterPx"), it.calibratedVCenterPx);
+        o.insert(QStringLiteral("corZMm"), it.corZMm); o.insert(QStringLiteral("usedFallbackCor"), it.usedFallbackCor);
         o.insert(QStringLiteral("centerSourceText"), it.centerSourceText);
-        o.insert(QStringLiteral("vCenterSearchCalls"), it.vCenterSearchCalls);
-        o.insert(QStringLiteral("corSearchCalls"), it.corSearchCalls);
-        o.insert(QStringLiteral("axialRayReachMinMm"), it.axialRayReachMinMm);
-        o.insert(QStringLiteral("axialRayReachMaxMm"), it.axialRayReachMaxMm);
+        o.insert(QStringLiteral("vCenterSearchCalls"), it.vCenterSearchCalls); o.insert(QStringLiteral("corSearchCalls"), it.corSearchCalls);
+        o.insert(QStringLiteral("axialRayReachMinMm"), it.axialRayReachMinMm); o.insert(QStringLiteral("axialRayReachMaxMm"), it.axialRayReachMaxMm);
         o.insert(QStringLiteral("uncoveredSliceCount"), it.uncoveredSliceCount);
+        if (!it.expectedSessionV1RunId.isEmpty()) o.insert(QStringLiteral("expectedSessionV1RunId"), it.expectedSessionV1RunId);
+        if (!it.expectedSessionV1Sha256.isEmpty()) o.insert(QStringLiteral("expectedSessionV1Sha256"), it.expectedSessionV1Sha256);
         if (!it.coverageSummaryText.isEmpty()) o.insert(QStringLiteral("coverageSummary"), it.coverageSummaryText);
         o.insert(QStringLiteral("slicesWritten"), it.slicesWritten);
         o.insert(QStringLiteral("slicesSkipped"), it.slicesSkipped);
@@ -285,6 +276,16 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
             item.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tItem0).count();
             ++summary.failedItems;
             ++processedEnabled;
+            if (itemUpdatedCb) itemUpdatedCb(idx, item);
+            continue;
+        }
+
+        // Enforce confirmed v1 archive identity BEFORE using any scanned geometry or exporting:
+        const SessionV1ExpectedIdentity confirmedId{item.expectedSessionV1RunId, item.expectedSessionV1Sha256};
+        if (QString idErr; !verifyScannedDatasetV1Identity(info, confirmedId, &idErr)) {
+            item.state = BatchQueueItemState::Failed; item.errorText = idErr;
+            item.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tItem0).count();
+            ++summary.failedItems; ++processedEnabled;
             if (itemUpdatedCb) itemUpdatedCb(idx, item);
             continue;
         }
@@ -693,7 +694,8 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
 
         ReconBatchResult batchRes;
         if (info.isSessionV1Archive) {
-            const SessionV1ExpectedIdentity expId{info.sessionV1RunId, info.sessionV1Sha256};
+            const SessionV1ExpectedIdentity expId =
+                confirmedId.hasExpectation() ? confirmedId : SessionV1ExpectedIdentity{info.sessionV1RunId, info.sessionV1Sha256};
             const SessionV1ExportOutcome v1Out = exportSessionV1OfficialVolume(
                 info.sessionV1RootDir, geom, finalRoi, expOpts, itemHwProfile, cancelFlag,
                 [&](const ReconProgress &p) { emitProgress(BatchQueueItemState::Reconstructing, p.stageText, p); },

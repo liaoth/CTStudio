@@ -51,6 +51,27 @@ bool verifySessionV1IdentityOnDisk(const QString &sessionRootDir,
     return checkHeaderAgainstExpectedIdentity(src->header(), expectedIdentity, outError);
 }
 
+bool verifyScannedDatasetV1Identity(const ReconDatasetInfo &scannedInfo,
+                                    const SessionV1ExpectedIdentity &expectedIdentity,
+                                    QString *outError) {
+    if (!expectedIdentity.hasExpectation()) return true;
+    const bool runMismatch = !expectedIdentity.runId.trimmed().isEmpty() &&
+                             (!scannedInfo.isSessionV1Archive || scannedInfo.sessionV1RunId != expectedIdentity.runId);
+    const bool shaMismatch = !expectedIdentity.scanSessionSha256.trimmed().isEmpty() &&
+                             (!scannedInfo.isSessionV1Archive ||
+                              scannedInfo.sessionV1Sha256.compare(expectedIdentity.scanSessionSha256, Qt::CaseInsensitive) != 0);
+    if (!runMismatch && !shaMismatch) return true;
+    if (outError) {
+        *outError = QStringLiteral(
+            "Queued v1 archive identity changed on disk (expected runId='%1', actual='%2', header SHA-256 mismatch=%3); "
+            "reload and re-confirm ROI")
+                        .arg(expectedIdentity.runId,
+                             scannedInfo.isSessionV1Archive ? scannedInfo.sessionV1RunId : QStringLiteral("<non-v1>"),
+                             shaMismatch ? QStringLiteral("true") : QStringLiteral("false"));
+    }
+    return false;
+}
+
 SessionV1ExportOutcome exportSessionV1OfficialVolume(
     const QString &sessionRootDir,
     const ReconGeometry &requestedGeom,
@@ -181,7 +202,8 @@ SessionV1ExportOutcome exportSessionV1OfficialVolume(
     const IncrementalFinalizeResult fin = session->finalizeAndVerify(cancelFlag);
     out.batchResult.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     out.coverage = fin.coverage;
-    out.coverageNote = formatCoverageDiagnosticNote(fin.coverage);
+    out.coverageNote = formatCoverageDiagnosticNote(fin.coverage, sOpts.allowZeroRayUncoveredSlices,
+                                                    !fin.ok || !fin.publishable);
     out.centerSource = fin.progress.corRecord.centerSource;
     out.centerSourceText = fin.progress.corRecord.note;
     out.vCenterSearchCalls = fin.progress.corRecord.vCenterSearchInvocationCount;
@@ -309,11 +331,22 @@ void appendCoverageMetadataJson(QJsonObject *meta, const RoiValidReconCoverage &
     }
 }
 
-QString formatCoverageDiagnosticNote(const RoiValidReconCoverage &cov) {
-    if (cov.uncoveredSliceCount > 0) {
-        return QStringLiteral("Coverage: %1/%2 zero-ray slices outside Z [%3,%4] mm (explicitly allowed)")
-            .arg(cov.uncoveredSliceCount).arg(cov.requestedSliceCount)
+QString formatCoverageDiagnosticNote(const RoiValidReconCoverage &cov,
+                                     bool zeroRaySlicesExplicitlyAllowed,
+                                     bool publishRejected) {
+    if (cov.requestedSliceCount > 0 && cov.coveredSliceCount <= 0) {
+        return QStringLiteral("Coverage: 0/%1 slices covered (outside ray-reachable Z [%2,%3] mm; publish rejected)")
+            .arg(cov.requestedSliceCount)
             .arg(cov.axialRayReachMinMm, 0, 'f', 2).arg(cov.axialRayReachMaxMm, 0, 'f', 2);
+    }
+    if (cov.uncoveredSliceCount > 0) {
+        const QString disposition = (zeroRaySlicesExplicitlyAllowed && !publishRejected)
+                                        ? QStringLiteral("explicitly allowed")
+                                        : QStringLiteral("publish rejected");
+        return QStringLiteral("Coverage: %1/%2 zero-ray slices outside ray-reachable Z [%3,%4] mm (%5)")
+            .arg(cov.uncoveredSliceCount).arg(cov.requestedSliceCount)
+            .arg(cov.axialRayReachMinMm, 0, 'f', 2).arg(cov.axialRayReachMaxMm, 0, 'f', 2)
+            .arg(disposition);
     }
     if (cov.partialConeEdgeCoverage) {
         return QStringLiteral("Coverage: partial cone-beam edge outside [%1,%2] mm (ray-reachable [%3,%4] mm)")

@@ -117,19 +117,23 @@ bool HelicalReconStudioDialog::hasSliceCanvasImageInUi() const {
     return sliceCanvas_ && sliceCanvas_->hasImage();
 }
 
+void HelicalReconStudioDialog::clearPreviewAndCorState() {
+    lastCorCandidates_.clear();
+    lastSlice_ = recon::ReconSliceResult{};
+    if (sliceCanvas_) sliceCanvas_->clear();
+    if (corStrip_) corStrip_->clearCandidates();
+    if (sliceInfoLabel_) sliceInfoLabel_->setText(ct::i18n::tr("No slice preview yet"));
+    if (openMainBtn_) openMainBtn_->setEnabled(false);
+}
+
 void HelicalReconStudioDialog::clearLoadedDatasetState(const QString &reasonSummary) {
     scanInfo_ = recon::ReconDatasetInfo{};
     scanInputRootDir_.clear();
     darkFlatCache_.clear();
     lastScouts_ = recon::OrthogonalScoutResult{};
-    lastCorCandidates_.clear();
-    lastSlice_ = recon::ReconSliceResult{};
     if (front0Canvas_) front0Canvas_->clearScout();
     if (side90Canvas_) side90Canvas_->clearScout();
-    if (sliceCanvas_) sliceCanvas_->clear();
-    if (corStrip_) corStrip_->clearCandidates();
-    if (sliceInfoLabel_) sliceInfoLabel_->setText(ct::i18n::tr("No slice preview yet"));
-    if (openMainBtn_) openMainBtn_->setEnabled(false);
+    clearPreviewAndCorState();
     if (datasetSummaryLabel_) {
         datasetSummaryLabel_->setText(reasonSummary.isEmpty() ? ct::i18n::tr("No dataset loaded") : reasonSummary);
     }
@@ -230,7 +234,7 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
                 scouts.errorText = dfErr;
             }
         }
-        postToStudioUi(alive, self, [gen, info = std::move(info), cleanDir, geom, reuseEdited = useEditedParams, dfCache = std::move(dfCache), scouts = std::move(scouts)](HelicalReconStudioDialog *dlg) mutable {
+        postToStudioUi(alive, self, [gen, info = std::move(info), cleanDir, geom, reuseEdited = useEditedParams, archiveIdentityChanged, dfCache = std::move(dfCache), scouts = std::move(scouts)](HelicalReconStudioDialog *dlg) mutable {
                 if (gen != dlg->loadGeneration_) return;
                 dlg->progressBar_->setRange(0, 100);
                 dlg->progressBar_->setValue(info.valid ? 100 : 0);
@@ -241,6 +245,9 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
                     ui::setPropertyIfChanged(dlg->statusLed_, "status", QStringLiteral("fault"));
                     dlg->telemetryLabel_->setText(info.errorText);
                     return;
+                }
+                if (archiveIdentityChanged || !reuseEdited) {
+                    dlg->clearPreviewAndCorState();
                 }
                 dlg->scanInfo_ = std::move(info);
                 dlg->scanInputRootDir_ = cleanDir;
