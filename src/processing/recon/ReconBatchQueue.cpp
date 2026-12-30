@@ -729,7 +729,7 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
         item.backendUsed = batchRes.backendUsed;
         item.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - tItem0).count();
 
-        if (batchRes.canceled || (cancelFlag && cancelFlag->load())) {
+        if (batchRes.canceled) {
             item.state = BatchQueueItemState::Canceled;
             item.errorText = QStringLiteral("Canceled (%1 slices saved)").arg(item.slicesWritten + item.slicesSkipped);
             summary.canceled = true;
@@ -744,10 +744,12 @@ BatchQueueSummary runReconBatchQueue(std::vector<BatchQueueItem> items,
                                    .arg(item.slicesWritten).arg(item.totalSlices)
                                    .arg(item.elapsedSec, 0, 'f', 1);
             ++summary.completedItems;
+            if (cancelFlag && cancelFlag->load()) summary.canceled = true;
         } else {
             item.state = BatchQueueItemState::Failed;
             item.errorText = batchRes.errorText.isEmpty() ? QStringLiteral("Batch export failed") : batchRes.errorText;
             ++summary.failedItems;
+            if (cancelFlag && cancelFlag->load()) summary.canceled = true;
         }
         ++processedEnabled;
         if (itemUpdatedCb) itemUpdatedCb(idx, item);

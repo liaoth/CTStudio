@@ -6,9 +6,11 @@
 #include "processing/recon/ReconProjectionSource.h"
 #include "processing/recon/ReconSessionCheckpoint.h"
 #include "processing/recon/ReconNonV1PublishInternal.h"
+#include "processing/recon/ReconRouter.h"
 #include "processing/recon/ReconSessionExportBridge.h"
 #include "processing/recon/ReconSessionTypes.h"
 #include "processing/helical/HelicalDatasetIO.h"
+#include "processing/helical/HelicalProjectionCache.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -11621,6 +11623,248 @@ TEST(CtReconStreaming, NonV1MidSlabCancelPreservesFirstSlabAndResumesCleanlyForB
         EXPECT_EQ(errSum.completedItems, 0);
         EXPECT_TRUE(QDir(outDir.path()).entryList({QStringLiteral("*.tif*")}, QDir::Files).isEmpty());
         EXPECT_FALSE(QFileInfo::exists(QDir(outDir.path()).filePath(QStringLiteral("recon_metadata.json"))));
+    }
+}
+
+TEST(CtReconStreaming, NonV1HelicalMidSlabStreamInitAndReadCancelPreservesFirstSlab) {
+    // Review 6553121265 P1:
+    //   Helical NativeKatsevich via NativeHelicalBackend + reconstructNonV1VolumeWithIdentityGuard
+    //   receiving cancelFlag right before slab 2 stream initialization (s==1, seq==-1) OR right
+    //   before slab 2 stream.next() read wait (s==1, seq==1) MUST treat stream cancellation as clean
+    //   cancellation (NOT setError/failed=true!), populate executionProof, preserve slab 0 [0..1] +
+    //   recon_metadata.json, and resume cleanly (written=4, skipped=2) with byte-for-byte parity!
+    //   Concurrent write/metadata failure MUST still take priority over cancelFlag.
+    struct HelicalHookGuard {
+        ~HelicalHookGuard() { helical::setHelicalSlabStreamHookForTest({}); }
+    } hookGuard;
+
+    QTemporaryDir scanDir;
+    ASSERT_TRUE(scanDir.isValid());
+    const int nFrames = 64, detW = 32, detH = 24;
+    const float i0 = 40000.0f;
+    std::vector<float> frameBuf(static_cast<std::size_t>(detW) * detH, i0);
+    for (int f = 0; f < nFrames; ++f) {
+        const double ang = 2.0 * kPi * (static_cast<double>(f) / 32.0);
+        const double cx = 15.5 + 3.0 * std::cos(ang);
+        const double cy = 11.5 + 2.0 * std::sin(ang);
+        for (int r = 0; r < detH; ++r) {
+            for (int c = 0; c < detW; ++c) {
+                const double dx = c - cx, dy = r - cy;
+                const double att = (dx * dx + dy * dy < 16.0) ? 0.35 : 0.0;
+                frameBuf[static_cast<std::size_t>(r) * detW + c] = i0 * static_cast<float>(std::exp(-att));
+            }
+        }
+        QFile rf(QDir(scanDir.path()).filePath(QStringLiteral("proj_%1.raw").arg(f, 4, 10, QLatin1Char('0'))));
+        ASSERT_TRUE(rf.open(QIODevice::WriteOnly));
+        ASSERT_EQ(rf.write(reinterpret_cast<const char *>(frameBuf.data()),
+                           static_cast<qint64>(frameBuf.size() * sizeof(float))),
+                  static_cast<qint64>(frameBuf.size() * sizeof(float)));
+    }
+
+    ReconGeometry geom;
+    geom.modality = ReconModality::Helical;
+    geom.rawHeaderBytes = 0;
+    geom.rawPixelType = RawProjectionPixelType::Float32;
+    geom.rawBigEndian = false;
+    geom.sodMm = 100.0; geom.sddMm = 200.0;
+    geom.pixelWidthMm = 1.0; geom.pixelHeightMm = 1.0;
+    geom.voxelWidthMm = 0.5; geom.voxelHeightMm = 0.5;
+    geom.detCols = detW; geom.detRows = detH;
+    geom.totalFrames = nFrames;
+    geom.projsPerTurn = 32; geom.turns = 2.0;
+    geom.pitchMmPerTurn = 2.0;
+    geom.uCorPx = 15.5; geom.vCenterPx = 11.5;
+    geom.rotationDir = RotationDirection::Clockwise;
+    geom.helicalDir = HelicalDirection::Upward;
+    geom.verticalFlip = false;
+    geom.rebinRows = 32; geom.tdSmooth = 1;
+
+    ReconDatasetInfo info;
+    info.valid = true;
+    info.directory = scanDir.path();
+    info.format = ProjectionFormat::RawBinary;
+    info.inferredModality = ReconModality::Helical;
+    info.detectedGeometry = geom;
+    for (int f = 0; f < nFrames; ++f) {
+        info.framePaths.push_back(QDir(scanDir.path()).filePath(QStringLiteral("proj_%1.raw").arg(f, 4, 10, QLatin1Char('0'))));
+    }
+
+    const ReconRoiBox roi{-2.0, 2.0, -2.0, 2.0, -1.5, 1.5}; // 8x8x6 at 0.5 mm
+    const std::vector<float> airField(static_cast<std::size_t>(detW) * detH, i0);
+    const std::vector<float> darkField;
+    HardwareOverrides ov;
+    ov.overrideSlabNz = true;
+    ov.slabNz = 2;
+
+    auto backend = createReconBackend(ReconModality::Helical, ReconBackendKind::NativeKatsevichCpu);
+    ASSERT_NE(backend, nullptr);
+
+    // 1. Clean 6-slice uninterrupted reference baseline
+    QTemporaryDir refDir;
+    ASSERT_TRUE(refDir.isValid());
+    ReconExportOptions baseOpts;
+    baseOpts.outputDir = refDir.path();
+    baseOpts.bitDepth = OutputBitDepth::UInt16;
+    baseOpts.autoEstimateWindow = false;
+    baseOpts.floatMin = 0.0f;
+    baseOpts.floatMax = 0.25f;
+    baseOpts.skipExistingSlabs = true;
+    baseOpts.writeMetadataJson = true;
+    baseOpts.backend = ReconBackendKind::NativeKatsevichCpu;
+
+    const SessionV1ExpectedIdentity nonV1Id{QString(), QString(), ExpectedDatasetKind::ConfirmedNonV1};
+    const ReconBatchResult refRes = reconstructNonV1VolumeWithIdentityGuard(
+        *backend, scanDir.path(), info, geom, roi, darkField, airField, baseOpts,
+        HardwareProfile::CpuOnly, ov, nonV1Id, nullptr, nullptr);
+    ASSERT_TRUE(refRes.ok) << refRes.errorText.toStdString();
+    ASSERT_EQ(refRes.slicesWritten, 6);
+    std::vector<QByteArray> ref6(6);
+    for (int k = 0; k < 6; ++k) {
+        ref6[static_cast<std::size_t>(k)] = PlainPublishTestFixture::readFileBytes(
+            QDir(refDir.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0'))));
+        ASSERT_FALSE(ref6[static_cast<std::size_t>(k)].isEmpty());
+    }
+
+    // 2. Test BOTH deterministic cancel sync points:
+    //    syncPoint 0: slab 2 stream initialization (s == 1, frameSeqIdx == -1)
+    //    syncPoint 1: slab 2 stream.next() read wait (s == 1, frameSeqIdx == 1)
+    for (int syncPoint = 0; syncPoint < 2; ++syncPoint) {
+        QTemporaryDir outDir;
+        ASSERT_TRUE(outDir.isValid());
+        ReconExportOptions opts = baseOpts;
+        opts.outputDir = outDir.path();
+
+        std::atomic<bool> cancelFlag{false};
+        std::atomic<bool> triggered{false};
+        helical::setHelicalSlabStreamHookForTest([&](int s, int seq) {
+            const bool match = (syncPoint == 0) ? (s == 1 && seq == -1) : (s == 1 && seq == 1);
+            if (match && !triggered.exchange(true)) {
+                cancelFlag.store(true);
+            }
+        });
+
+        const ReconBatchResult cRes = reconstructNonV1VolumeWithIdentityGuard(
+            *backend, scanDir.path(), info, geom, roi, darkField, airField, opts,
+            HardwareProfile::CpuOnly, ov, nonV1Id, &cancelFlag, nullptr);
+        helical::setHelicalSlabStreamHookForTest({});
+
+        EXPECT_TRUE(triggered.load()) << "syncPoint=" << syncPoint;
+        EXPECT_FALSE(cRes.ok) << "syncPoint=" << syncPoint;
+        EXPECT_TRUE(cRes.canceled) << "syncPoint=" << syncPoint << " err=" << cRes.errorText.toStdString();
+        EXPECT_TRUE(cRes.executionProof.valid) << "syncPoint=" << syncPoint;
+        EXPECT_TRUE(QFileInfo::exists(QDir(outDir.path()).filePath(QStringLiteral("slice_00000.tiff")))) << "syncPoint=" << syncPoint;
+        EXPECT_TRUE(QFileInfo::exists(QDir(outDir.path()).filePath(QStringLiteral("slice_00001.tiff")))) << "syncPoint=" << syncPoint;
+        EXPECT_TRUE(QFileInfo::exists(QDir(outDir.path()).filePath(QStringLiteral("recon_metadata.json")))) << "syncPoint=" << syncPoint;
+        for (int k = 2; k < 6; ++k) {
+            EXPECT_FALSE(QFileInfo::exists(
+                QDir(outDir.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))));
+        }
+
+        const ReconBatchResult rRes = reconstructNonV1VolumeWithIdentityGuard(
+            *backend, scanDir.path(), info, geom, roi, darkField, airField, opts,
+            HardwareProfile::CpuOnly, ov, nonV1Id, nullptr, nullptr);
+        EXPECT_TRUE(rRes.ok) << "syncPoint=" << syncPoint << " err=" << rRes.errorText.toStdString();
+        EXPECT_EQ(rRes.slicesWritten, 4) << "syncPoint=" << syncPoint;
+        EXPECT_EQ(rRes.slicesSkipped, 2) << "syncPoint=" << syncPoint;
+        for (int k = 0; k < 6; ++k) {
+            EXPECT_EQ(PlainPublishTestFixture::readFileBytes(
+                          QDir(outDir.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))),
+                      ref6[static_cast<std::size_t>(k)])
+                << "syncPoint=" << syncPoint << " k=" << k;
+        }
+    }
+
+    // 3. Concurrent write failure + cancel overlap MUST prioritize failure over cancellation
+    {
+        QTemporaryDir outDir;
+        ASSERT_TRUE(outDir.isValid());
+        ReconExportOptions opts = baseOpts;
+        opts.outputDir = outDir.path();
+        std::atomic<bool> cancelFlag{false};
+        std::atomic<bool> sabotaged{false};
+        helical::setHelicalSlabStreamHookForTest([&](int s, int seq) {
+            if (s == 1 && seq == -1 && !sabotaged.exchange(true)) {
+                const QString stDir = PlainPublishTestFixture::findSingleStageDir(outDir.path());
+                if (!stDir.isEmpty()) {
+                    const QString stMeta = QDir(stDir).filePath(QStringLiteral("recon_metadata.json"));
+                    QFile::remove(stMeta);
+                    QDir().mkpath(stMeta);
+                }
+                cancelFlag.store(true);
+            }
+        });
+        const ReconBatchResult fRes = reconstructNonV1VolumeWithIdentityGuard(
+            *backend, scanDir.path(), info, geom, roi, darkField, airField, opts,
+            HardwareProfile::CpuOnly, ov, nonV1Id, &cancelFlag, nullptr);
+        helical::setHelicalSlabStreamHookForTest({});
+
+        EXPECT_TRUE(sabotaged.load());
+        EXPECT_FALSE(fRes.ok);
+        EXPECT_FALSE(fRes.canceled);
+        EXPECT_TRUE(QDir(outDir.path()).entryList({QStringLiteral("*.tif*")}, QDir::Files).isEmpty());
+        EXPECT_FALSE(QFileInfo::exists(QDir(outDir.path()).filePath(QStringLiteral("recon_metadata.json"))));
+    }
+}
+
+TEST(CtReconStreaming, NonV1BatchQueuePreservesWriteFailureEvenWhenCancelRequested) {
+    // Review 6553121265 P2:
+    //   When async metadata commit fails during row 0 (staged recon_metadata.json replaced by a directory
+    //   at slab 1 callback), ReconBatchQueue MUST report row 0 as Failed (failedItems=1) with the real
+    //   metadata error BOTH without cancelFlag AND when cancelFlag is concurrently set! When cancelFlag
+    //   is set, subsequent rows are cleanly canceled, and row 0's output directory publishes ZERO files.
+    PlainPublishTestFixture fx;
+    ASSERT_TRUE(fx.init());
+    const auto opts = PlainPublishTestFixture::makeOpts(/*skipExisting=*/true, /*writeMeta=*/true, 2);
+
+    for (const bool withCancel : {false, true}) {
+        QTemporaryDir out0, out1;
+        ASSERT_TRUE(out0.isValid() && out1.isValid());
+        const auto item0 = fx.makeItem(fx.scanDirA, out0.path(), fx.roi6);
+        const auto item1 = fx.makeItem(fx.scanDirSib, out1.path(), fx.roi6);
+
+        std::atomic<bool> cancelFlag{false};
+        bool injected = false;
+        auto progCb = [&](const BatchQueueProgress &bp) {
+            if (!injected && bp.currentIndex == 0 &&
+                bp.itemState == BatchQueueItemState::Reconstructing &&
+                bp.itemProgress.completedSlabs >= 1) {
+                const QString stDir = PlainPublishTestFixture::findSingleStageDir(out0.path());
+                ASSERT_FALSE(stDir.isEmpty());
+                const QString stMeta = QDir(stDir).filePath(QStringLiteral("recon_metadata.json"));
+                ASSERT_TRUE(QFileInfo::exists(stMeta));
+                ASSERT_TRUE(QFile::rename(stMeta, QDir(stDir).filePath(QStringLiteral("recon_metadata.moved"))));
+                ASSERT_TRUE(QDir().mkpath(stMeta));
+                if (withCancel) {
+                    cancelFlag.store(true);
+                }
+                injected = true;
+            }
+        };
+
+        const BatchQueueSummary sum = runReconBatchQueue(
+            {item0, item1}, opts, withCancel ? &cancelFlag : nullptr, nullptr, progCb, nullptr);
+
+        EXPECT_TRUE(injected) << "withCancel=" << withCancel;
+        EXPECT_EQ(sum.failedItems, 1) << "withCancel=" << withCancel;
+        EXPECT_EQ(sum.items[0].state, BatchQueueItemState::Failed) << "withCancel=" << withCancel;
+        EXPECT_TRUE(sum.items[0].errorText.contains(QStringLiteral("metadata"), Qt::CaseInsensitive))
+            << "withCancel=" << withCancel << " err=" << sum.items[0].errorText.toStdString();
+        EXPECT_FALSE(sum.items[0].errorText.startsWith(QStringLiteral("Canceled")))
+            << "withCancel=" << withCancel << " err=" << sum.items[0].errorText.toStdString();
+        EXPECT_TRUE(QDir(out0.path()).entryList({QStringLiteral("*.tif*")}, QDir::Files).isEmpty());
+        EXPECT_FALSE(QFileInfo::exists(QDir(out0.path()).filePath(QStringLiteral("recon_metadata.json"))));
+        EXPECT_TRUE(QDir(out0.path()).entryList({QStringLiteral(".ctstudio_stage_*")}, QDir::Dirs | QDir::Hidden).isEmpty());
+
+        if (withCancel) {
+            EXPECT_TRUE(sum.canceled);
+            EXPECT_EQ(sum.completedItems, 0);
+            EXPECT_EQ(sum.items[1].state, BatchQueueItemState::Canceled);
+        } else {
+            EXPECT_FALSE(sum.canceled);
+            EXPECT_EQ(sum.completedItems, 1);
+            EXPECT_EQ(sum.items[1].state, BatchQueueItemState::Completed);
+            EXPECT_EQ(sum.items[1].slicesWritten, 6);
+        }
     }
 }
 

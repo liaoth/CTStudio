@@ -48,9 +48,12 @@ public:
 
     // Fetches frame at sequence position seqIdx (must be called sequentially 0, 1, ..., N-1).
     // Returns a shared_ptr to the float32 frame buffer (binned if binFactor > 1).
+    // Sets *outCanceled=true (when non-null) strictly when returning false due to cancellation
+    // rather than an I/O or input-verification failure.
     bool next(std::size_t seqIdx,
               std::shared_ptr<const std::vector<float>> *outFrame,
-              QString *error = nullptr);
+              QString *error = nullptr,
+              bool *outCanceled = nullptr);
 
     int readerThreadsUsed() const noexcept { return readerThreads_; }
     std::size_t windowSize() const noexcept { return windowSize_; }
@@ -65,5 +68,11 @@ private:
     std::size_t windowSize_ = 2;
     std::atomic<std::size_t> cacheHits_{0};
 };
+
+// Optional deterministic test synchronization hook (snapshotted once per HelicalEngine batch run):
+// frameSeqIdx == -1 right before slab stream creation; frameSeqIdx >= 0 right before stream.next(frameSeqIdx).
+using HelicalSlabStreamHook = std::function<void(int slabIdx, int frameSeqIdx)>;
+void setHelicalSlabStreamHookForTest(HelicalSlabStreamHook hook);
+HelicalSlabStreamHook snapshotHelicalSlabStreamHookForTest();
 
 } // namespace ct::helical

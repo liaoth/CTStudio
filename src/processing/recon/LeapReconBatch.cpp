@@ -41,13 +41,9 @@ std::function<void(int, int, bool)> &leapProjLoopHookStorage() {
     return fn;
 }
 
-void invokeLeapProjLoopHookIfSet(int slabIdx, int viewIdx, bool beforeStreamNext) {
-    std::function<void(int, int, bool)> fn;
-    {
-        std::lock_guard<std::mutex> lk(leapProjLoopHookMutex());
-        fn = leapProjLoopHookStorage();
-    }
-    if (fn) fn(slabIdx, viewIdx, beforeStreamNext);
+std::function<void(int, int, bool)> snapshotLeapProjLoopHook() {
+    std::lock_guard<std::mutex> lk(leapProjLoopHookMutex());
+    return leapProjLoopHookStorage();
 }
 
 std::vector<double> buildMultiZProbePositions(const ReconRoiBox &roi, double voxH, int totalNz) {
@@ -464,6 +460,7 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
     const double voxWCopy = geom.voxelWidthMm;
     const int writerThreadsCopy = std::max(1, sched.tiffWriterThreads);
 
+    const auto projLoopHook = snapshotLeapProjLoopHook();
     std::vector<int> skippedIndices;
     std::vector<int> recomputedIndices;
     auto populateProof = [&]() {
@@ -592,16 +589,16 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                     static_cast<std::size_t>(subRows) * static_cast<std::size_t>(effGeom.detCols);
 
                 for (int i = 0; i < numAngles; ++i) {
-                    invokeLeapProjLoopHookIfSet(slabIdx, i, /*beforeStreamNext=*/false);
+                    if (projLoopHook) projLoopHook(slabIdx, i, /*beforeStreamNext=*/false);
                     if (cancelFlag && cancelFlag->load()) {
                         return finalizeCancel();
                     }
-                    invokeLeapProjLoopHookIfSet(slabIdx, i, /*beforeStreamNext=*/true);
+                    if (projLoopHook) projLoopHook(slabIdx, i, /*beforeStreamNext=*/true);
                     std::shared_ptr<const std::vector<float>> fp;
                     QString ioErr;
-                    if (!stream.next(static_cast<std::size_t>(i), &fp, &ioErr) || !fp) {
-                        if ((cancelFlag && cancelFlag->load()) &&
-                            (ioErr.isEmpty() || ioErr == QStringLiteral("Canceled"))) {
+                    bool streamCanceled = false;
+                    if (!stream.next(static_cast<std::size_t>(i), &fp, &ioErr, &streamCanceled) || !fp) {
+                        if (streamCanceled) {
                             return finalizeCancel();
                         }
                         flushPendingWrite();

@@ -487,7 +487,9 @@ ParallelProjectionStream::~ParallelProjectionStream() {
 
 bool ParallelProjectionStream::next(std::size_t seqIdx,
                                     std::shared_ptr<const std::vector<float>> *outFrame,
-                                    QString *error) {
+                                    QString *error,
+                                    bool *outCanceled) {
+    if (outCanceled) *outCanceled = false;
     if (seqIdx >= viewIndices_.size()) return false;
     std::unique_lock<std::mutex> lk(impl_->mu);
     auto &slot = impl_->ring[seqIdx % impl_->windowSize];
@@ -495,7 +497,12 @@ bool ParallelProjectionStream::next(std::size_t seqIdx,
         return slot.ready || impl_->stop || (impl_->cancelFlag && impl_->cancelFlag->load());
     });
     if (!slot.ready) {
-        if (error) *error = QStringLiteral("Canceled");
+        const bool canceled = (impl_->cancelFlag && impl_->cancelFlag->load());
+        if (outCanceled) *outCanceled = canceled;
+        if (error) {
+            *error = canceled ? QStringLiteral("Canceled")
+                              : QStringLiteral("Projection stream stopped unexpectedly");
+        }
         return false;
     }
     const bool ok = slot.ok;
@@ -511,6 +518,27 @@ bool ParallelProjectionStream::next(std::size_t seqIdx,
     lk.unlock();
     impl_->cvProd.notify_all();
     return ok;
+}
+
+namespace {
+std::mutex &helicalStreamHookMutex() {
+    static std::mutex m;
+    return m;
+}
+HelicalSlabStreamHook &helicalStreamHookStorage() {
+    static HelicalSlabStreamHook fn;
+    return fn;
+}
+} // namespace
+
+void setHelicalSlabStreamHookForTest(HelicalSlabStreamHook hook) {
+    std::lock_guard<std::mutex> lk(helicalStreamHookMutex());
+    helicalStreamHookStorage() = std::move(hook);
+}
+
+HelicalSlabStreamHook snapshotHelicalSlabStreamHookForTest() {
+    std::lock_guard<std::mutex> lk(helicalStreamHookMutex());
+    return helicalStreamHookStorage();
 }
 
 } // namespace ct::helical
