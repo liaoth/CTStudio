@@ -326,7 +326,9 @@ struct ParallelProjectionStream::Impl {
     std::vector<Slot> ring;
     std::size_t nextDispatch = 0;
     std::size_t consumedCount = 0;
+    int activeWorkers = 0;
     bool stop = false;
+    ParallelProjectionStreamTestHooks testHooks;
     std::vector<std::thread> workers;
 };
 
@@ -392,65 +394,103 @@ ParallelProjectionStream::ParallelProjectionStream(const DatasetScanInfo &info,
     // Never spawn more reader workers than window slots so in-flight frame allocations strictly obey windowSize
     readerThreads_ = std::max(1, std::min<int>(readerThreads_, static_cast<int>(impl_->windowSize)));
     impl_->ring.resize(impl_->windowSize);
+    impl_->testHooks = snapshotParallelProjectionStreamTestHooksForTest();
 
     auto workerFn = [this]() {
+        // Unified exit notification: whenever a reader worker exits (due to cancelFlag, stop,
+        // completion, or unexpected exception), decrement activeWorkers under mu and wake any
+        // consumer already parked in cvCons.wait so cancelFlag flips can never deadlock next().
+        struct WorkerExitGuard {
+            Impl *impl = nullptr;
+            ~WorkerExitGuard() {
+                if (!impl) return;
+                {
+                    std::lock_guard<std::mutex> lk(impl->mu);
+                    if (impl->activeWorkers > 0) --impl->activeWorkers;
+                }
+                impl->cvCons.notify_all();
+            }
+        } exitGuard{impl_.get()};
+
         std::vector<float> fullScratch;
         while (true) {
             std::size_t seq = 0;
             {
                 std::unique_lock<std::mutex> lk(impl_->mu);
-                impl_->cvProd.wait(lk, [&]() {
-                    return impl_->stop ||
-                           (impl_->cancelFlag && impl_->cancelFlag->load()) ||
-                           (impl_->nextDispatch < viewIndices_.size() &&
-                            (impl_->nextDispatch - impl_->consumedCount) < impl_->windowSize);
-                });
-                if (impl_->stop || (impl_->cancelFlag && impl_->cancelFlag->load()) ||
-                    impl_->nextDispatch >= viewIndices_.size()) {
-                    return;
+                while (true) {
+                    impl_->cvProd.wait(lk, [&]() {
+                        return impl_->stop ||
+                               (impl_->cancelFlag && impl_->cancelFlag->load()) ||
+                               (impl_->nextDispatch < viewIndices_.size() &&
+                                (impl_->nextDispatch - impl_->consumedCount) < impl_->windowSize);
+                    });
+                    if (impl_->testHooks.onWorkerBeforeDispatchCheck &&
+                        !impl_->stop && impl_->nextDispatch < viewIndices_.size()) {
+                        const std::size_t pendingNext = impl_->nextDispatch;
+                        lk.unlock();
+                        impl_->testHooks.onWorkerBeforeDispatchCheck(pendingNext);
+                        lk.lock();
+                    }
+                    if (impl_->stop || (impl_->cancelFlag && impl_->cancelFlag->load()) ||
+                        impl_->nextDispatch >= viewIndices_.size()) {
+                        return;
+                    }
+                    if ((impl_->nextDispatch - impl_->consumedCount) < impl_->windowSize) {
+                        seq = impl_->nextDispatch++;
+                        break;
+                    }
                 }
-                seq = impl_->nextDispatch++;
             }
 
             const int frameIdx = viewIndices_[seq];
             const CacheKey key{impl_->datasetTag, impl_->bin, frameIdx};
             const bool verifyInputs = !impl_->expectedFrameRecords.empty();
-            std::shared_ptr<const std::vector<float>> frame =
-                (verifyInputs && !impl_->populateCache) ? nullptr : cacheTryGet(key);
+            std::shared_ptr<const std::vector<float>> frame;
             bool ok = true;
             QString err;
 
-            if (frame) {
-                cacheHits_.fetch_add(1, std::memory_order_relaxed);
-            } else {
-                const CommittedSliceRecord *expRec = nullptr;
-                if (verifyInputs) {
-                    if (frameIdx < 0 || static_cast<std::size_t>(frameIdx) >= impl_->expectedFrameRecords.size()) {
-                        ok = false;
-                        err = QStringLiteral("Missing expected input digest for frame %1").arg(frameIdx);
-                    } else {
-                        expRec = &impl_->expectedFrameRecords[static_cast<std::size_t>(frameIdx)];
-                    }
-                }
-                if (ok) {
-                    auto loaded = std::make_shared<std::vector<float>>();
-                    if (impl_->bin == 1) {
-                        ok = loadProjectionFloat32(impl_->info, impl_->params, frameIdx, loaded.get(), &err, expRec);
-                    } else {
-                        ok = loadProjectionFloat32(impl_->info, impl_->params, frameIdx, &fullScratch, &err, expRec);
-                        if (ok) {
-                            bin2DProjection(fullScratch.data(), impl_->params.detRows, impl_->params.detCols,
-                                            impl_->bin, loaded.get());
+            try {
+                frame = (verifyInputs && !impl_->populateCache) ? nullptr : cacheTryGet(key);
+                if (frame) {
+                    cacheHits_.fetch_add(1, std::memory_order_relaxed);
+                } else {
+                    const CommittedSliceRecord *expRec = nullptr;
+                    if (verifyInputs) {
+                        if (frameIdx < 0 || static_cast<std::size_t>(frameIdx) >= impl_->expectedFrameRecords.size()) {
+                            ok = false;
+                            err = QStringLiteral("Missing expected input digest for frame %1").arg(frameIdx);
+                        } else {
+                            expRec = &impl_->expectedFrameRecords[static_cast<std::size_t>(frameIdx)];
                         }
                     }
                     if (ok) {
-                        frame = loaded;
-                        if (impl_->populateCache) {
-                            cacheInsert(key, frame, impl_->storeFloat32InCache, impl_->cacheBudgetBytes,
-                                        impl_->activeWinMin, impl_->activeWinMax);
+                        auto loaded = std::make_shared<std::vector<float>>();
+                        if (impl_->bin == 1) {
+                            ok = loadProjectionFloat32(impl_->info, impl_->params, frameIdx, loaded.get(), &err, expRec);
+                        } else {
+                            ok = loadProjectionFloat32(impl_->info, impl_->params, frameIdx, &fullScratch, &err, expRec);
+                            if (ok) {
+                                bin2DProjection(fullScratch.data(), impl_->params.detRows, impl_->params.detCols,
+                                                impl_->bin, loaded.get());
+                            }
+                        }
+                        if (ok) {
+                            frame = loaded;
+                            if (impl_->populateCache) {
+                                cacheInsert(key, frame, impl_->storeFloat32InCache, impl_->cacheBudgetBytes,
+                                            impl_->activeWinMin, impl_->activeWinMax);
+                            }
                         }
                     }
                 }
+            } catch (const std::exception &e) {
+                ok = false;
+                frame.reset();
+                err = QString::fromUtf8(e.what());
+            } catch (...) {
+                ok = false;
+                frame.reset();
+                err = QStringLiteral("Unknown projection reader error");
             }
 
             {
@@ -465,7 +505,10 @@ ParallelProjectionStream::ParallelProjectionStream(const DatasetScanInfo &info,
         }
     };
 
-    const int nWorkers = std::min<int>(readerThreads_, std::max<int>(1, static_cast<int>(viewIndices_.size())));
+    const int nWorkers = viewIndices_.empty()
+                             ? 0
+                             : std::min<int>(readerThreads_, static_cast<int>(viewIndices_.size()));
+    impl_->activeWorkers = nWorkers;
     impl_->workers.reserve(static_cast<std::size_t>(nWorkers));
     for (int t = 0; t < nWorkers; ++t) {
         impl_->workers.emplace_back(workerFn);
@@ -493,8 +536,17 @@ bool ParallelProjectionStream::next(std::size_t seqIdx,
     if (seqIdx >= viewIndices_.size()) return false;
     std::unique_lock<std::mutex> lk(impl_->mu);
     auto &slot = impl_->ring[seqIdx % impl_->windowSize];
+    bool waitHookFired = false;
     impl_->cvCons.wait(lk, [&]() {
-        return slot.ready || impl_->stop || (impl_->cancelFlag && impl_->cancelFlag->load());
+        if (slot.ready || impl_->stop || impl_->activeWorkers == 0 ||
+            (impl_->cancelFlag && impl_->cancelFlag->load())) {
+            return true;
+        }
+        if (!waitHookFired && impl_->testHooks.onConsumerWaiting) {
+            waitHookFired = true;
+            impl_->testHooks.onConsumerWaiting(seqIdx);
+        }
+        return false;
     });
     if (!slot.ready) {
         const bool canceled = (impl_->cancelFlag && impl_->cancelFlag->load());
@@ -539,6 +591,27 @@ void setHelicalSlabStreamHookForTest(HelicalSlabStreamHook hook) {
 HelicalSlabStreamHook snapshotHelicalSlabStreamHookForTest() {
     std::lock_guard<std::mutex> lk(helicalStreamHookMutex());
     return helicalStreamHookStorage();
+}
+
+namespace {
+std::mutex &streamTestHooksMutex() {
+    static std::mutex m;
+    return m;
+}
+ParallelProjectionStreamTestHooks &streamTestHooksStorage() {
+    static ParallelProjectionStreamTestHooks hooks;
+    return hooks;
+}
+} // namespace
+
+void setParallelProjectionStreamTestHooksForTest(ParallelProjectionStreamTestHooks hooks) {
+    std::lock_guard<std::mutex> lk(streamTestHooksMutex());
+    streamTestHooksStorage() = std::move(hooks);
+}
+
+ParallelProjectionStreamTestHooks snapshotParallelProjectionStreamTestHooksForTest() {
+    std::lock_guard<std::mutex> lk(streamTestHooksMutex());
+    return streamTestHooksStorage();
 }
 
 } // namespace ct::helical

@@ -75,4 +75,16 @@ using HelicalSlabStreamHook = std::function<void(int slabIdx, int frameSeqIdx)>;
 void setHelicalSlabStreamHookForTest(HelicalSlabStreamHook hook);
 HelicalSlabStreamHook snapshotHelicalSlabStreamHookForTest();
 
+// Optional deterministic test synchronization hooks (snapshotted once per ParallelProjectionStream):
+//   onConsumerWaiting(seqIdx): invoked inside next(seqIdx) while holding the stream mutex right before
+//       cvCons.wait releases the mutex and parks the consumer (must not call back into the stream).
+//   onWorkerBeforeDispatchCheck(nextDispatch): invoked in reader workers with the stream mutex unlocked
+//       right before re-acquiring the mutex to check stop/cancelFlag and dispatch the next frame.
+struct ParallelProjectionStreamTestHooks {
+    std::function<void(std::size_t seqIdx)> onConsumerWaiting;
+    std::function<void(std::size_t nextDispatch)> onWorkerBeforeDispatchCheck;
+};
+void setParallelProjectionStreamTestHooksForTest(ParallelProjectionStreamTestHooks hooks);
+ParallelProjectionStreamTestHooks snapshotParallelProjectionStreamTestHooksForTest();
+
 } // namespace ct::helical

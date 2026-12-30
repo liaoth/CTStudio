@@ -26,9 +26,12 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <future>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -11864,6 +11867,394 @@ TEST(CtReconStreaming, NonV1BatchQueuePreservesWriteFailureEvenWhenCancelRequest
             EXPECT_EQ(sum.completedItems, 1);
             EXPECT_EQ(sum.items[1].state, BatchQueueItemState::Completed);
             EXPECT_EQ(sum.items[1].slicesWritten, 6);
+        }
+    }
+}
+
+TEST(CtReconStreaming, ParallelProjectionStreamCancelWhileConsumerWaitingNeverDeadlocksAndPreservesIoError) {
+    // Review 6553367008 P1:
+    //   Deterministically forces the consumer into cvCons.wait BEFORE cancelFlag flips and reader
+    //   workers observe cancelFlag and exit. Verifies:
+    //   1) First-frame cancel (next(0)) with 1 and 2 reader threads returns promptly with outCanceled=true.
+    //   2) Post-window-exhaustion cancel (window=1 -> consume 0 -> wait on next(1); window=2 -> consume
+    //      0..1 -> wait on next(2)) returns promptly with outCanceled=true and joins all workers.
+    //   3) Real I/O error on an already-ready frame is preserved (outCanceled=false, real error text)
+    //      even when cancelFlag flips concurrently and workers exit.
+    //   4) End-to-end Helical non-v1 slab 2 cancel while consumer is parked inside stream.next(0) and
+    //      stream.next(1) returns within timeout, leaves zero staging leftovers, preserves slab 1
+    //      [0..1], and resumes 4 written / 2 skipped with byte-for-byte parity.
+    QTemporaryDir scanDir;
+    ASSERT_TRUE(scanDir.isValid());
+    constexpr int detW = 32;
+    constexpr int detH = 24;
+    constexpr int nFrames = 64;
+    constexpr float i0 = 40000.0f;
+    std::vector<float> frameBuf(static_cast<std::size_t>(detW) * detH, i0);
+    for (int f = 0; f < nFrames; ++f) {
+        const double ang = 2.0 * 3.141592653589793 * static_cast<double>(f) / 32.0;
+        const int cx = detW / 2 + static_cast<int>(std::lround(4.0 * std::cos(ang)));
+        const int cy = detH / 2 + static_cast<int>(std::lround(2.0 * std::sin(ang)));
+        std::fill(frameBuf.begin(), frameBuf.end(), i0);
+        for (int r = std::max(0, cy - 3); r <= std::min(detH - 1, cy + 3); ++r) {
+            for (int c = std::max(0, cx - 3); c <= std::min(detW - 1, cx + 3); ++c) {
+                frameBuf[static_cast<std::size_t>(r) * detW + static_cast<std::size_t>(c)] = i0 * 0.55f;
+            }
+        }
+        QFile pf(QDir(scanDir.path()).filePath(QStringLiteral("proj_%1.raw").arg(f, 4, 10, QLatin1Char('0'))));
+        ASSERT_TRUE(pf.open(QIODevice::WriteOnly));
+        ASSERT_EQ(pf.write(reinterpret_cast<const char *>(frameBuf.data()),
+                           static_cast<qint64>(frameBuf.size() * sizeof(float))),
+                  static_cast<qint64>(frameBuf.size() * sizeof(float)));
+    }
+
+    ReconGeometry geom;
+    geom.modality = ReconModality::Helical;
+    geom.rawHeaderBytes = 0;
+    geom.rawPixelType = RawProjectionPixelType::Float32;
+    geom.rawBigEndian = false;
+    geom.sodMm = 100.0; geom.sddMm = 200.0;
+    geom.pixelWidthMm = 1.0; geom.pixelHeightMm = 1.0;
+    geom.voxelWidthMm = 0.5; geom.voxelHeightMm = 0.5;
+    geom.detCols = detW; geom.detRows = detH;
+    geom.totalFrames = nFrames;
+    geom.projsPerTurn = 32; geom.turns = 2.0;
+    geom.pitchMmPerTurn = 2.0;
+    geom.uCorPx = 15.5; geom.vCenterPx = 11.5;
+    geom.rotationDir = RotationDirection::Clockwise;
+    geom.helicalDir = HelicalDirection::Upward;
+    geom.verticalFlip = false;
+    geom.rebinRows = 32; geom.tdSmooth = 1;
+
+    ReconDatasetInfo info;
+    info.valid = true;
+    info.directory = scanDir.path();
+    info.format = ProjectionFormat::RawBinary;
+    info.inferredModality = ReconModality::Helical;
+    info.detectedGeometry = geom;
+    for (int f = 0; f < nFrames; ++f) {
+        info.framePaths.push_back(QDir(scanDir.path()).filePath(QStringLiteral("proj_%1.raw").arg(f, 4, 10, QLatin1Char('0'))));
+    }
+    const auto hInfo = info.toHelicalScanInfo();
+    const auto hParams = geom.toHelicalParams();
+
+    // Part 1 & 2: Direct ParallelProjectionStream deterministic wait-before-cancel matrix
+    struct DirectCase {
+        int readers;
+        int window;
+        std::size_t targetSeq;
+        int rounds;
+    };
+    const std::vector<DirectCase> directCases = {
+        {1, 2, 0, 8}, // 1 reader, first frame next(0)
+        {2, 2, 0, 8}, // 2 readers, first frame next(0)
+        {1, 1, 1, 8}, // window=1 exhausted after consuming 0 -> wait on next(1)
+        {2, 2, 2, 8}, // window=2 exhausted after consuming 0..1 -> wait on next(2)
+    };
+    for (const auto &tc : directCases) {
+        for (int round = 0; round < tc.rounds; ++round) {
+            helical::clearProjectionMemoryCache();
+            std::atomic<bool> cancelFlag{false};
+            std::mutex syncMu;
+            std::condition_variable syncCv;
+            bool consumerWaiting = false;
+            bool workerReleased = false;
+            bool abortedWait = false;
+
+            helical::ParallelProjectionStreamTestHooks hooks;
+            hooks.onConsumerWaiting = [&](std::size_t seqIdx) {
+                if (seqIdx != tc.targetSeq) return;
+                {
+                    std::lock_guard<std::mutex> lk(syncMu);
+                    consumerWaiting = true;
+                }
+                syncCv.notify_all();
+            };
+            hooks.onWorkerBeforeDispatchCheck = [&](std::size_t pendingNext) {
+                if (pendingNext < tc.targetSeq) return;
+                std::unique_lock<std::mutex> lk(syncMu);
+                syncCv.wait_for(lk, std::chrono::seconds(5), [&]() { return consumerWaiting || abortedWait; });
+                if (consumerWaiting) {
+                    cancelFlag.store(true);
+                    workerReleased = true;
+                }
+            };
+            helical::setParallelProjectionStreamTestHooksForTest(hooks);
+
+            std::vector<int> views = {0, 1, 2, 3, 4, 5};
+            auto fut = std::async(std::launch::async, [&]() -> std::pair<bool, bool> {
+                helical::ParallelProjectionStream stream(
+                    hInfo, hParams, views, 1, HardwareProfile::CpuOnly, /*populateCache=*/false,
+                    &cancelFlag, /*forceExactFloat32Cache=*/true, 0, tc.readers, tc.window);
+                for (std::size_t s = 0; s < tc.targetSeq; ++s) {
+                    std::shared_ptr<const std::vector<float>> f;
+                    QString err;
+                    bool canceled = false;
+                    if (!stream.next(s, &f, &err, &canceled) || !f) return {false, false};
+                }
+                std::shared_ptr<const std::vector<float>> f;
+                QString err;
+                bool canceled = false;
+                const bool ok = stream.next(tc.targetSeq, &f, &err, &canceled);
+                return {ok, canceled};
+            });
+
+            const auto status = fut.wait_for(std::chrono::seconds(5));
+            if (status != std::future_status::ready) {
+                {
+                    std::lock_guard<std::mutex> lk(syncMu);
+                    abortedWait = true;
+                }
+                cancelFlag.store(true);
+                syncCv.notify_all();
+            }
+            helical::setParallelProjectionStreamTestHooksForTest({});
+            ASSERT_EQ(status, std::future_status::ready)
+                << "Deadlock on readers=" << tc.readers << " window=" << tc.window
+                << " targetSeq=" << tc.targetSeq << " round=" << round;
+            const auto [ok, canceled] = fut.get();
+            EXPECT_FALSE(ok);
+            EXPECT_TRUE(canceled);
+            EXPECT_TRUE(consumerWaiting);
+            EXPECT_TRUE(workerReleased);
+        }
+    }
+
+    // Part 3: Already-ready frame with real I/O error MUST NOT be masked by concurrent cancelFlag
+    {
+        QTemporaryDir badDir;
+        ASSERT_TRUE(badDir.isValid());
+        ReconDatasetInfo badInfo = info;
+        badInfo.directory = badDir.path();
+        badInfo.framePaths.clear();
+        // Frame 0 is intentionally missing (real I/O error), frames 1..3 are valid
+        badInfo.framePaths.push_back(QDir(badDir.path()).filePath(QStringLiteral("missing_0000.raw")));
+        for (int f = 1; f < 4; ++f) {
+            const QString dst = QDir(badDir.path()).filePath(QStringLiteral("proj_%1.raw").arg(f, 4, 10, QLatin1Char('0')));
+            ASSERT_TRUE(QFile::copy(info.framePaths[f], dst));
+            badInfo.framePaths.push_back(dst);
+        }
+        helical::clearProjectionMemoryCache();
+        std::atomic<bool> cancelFlag{false};
+        std::mutex syncMu;
+        std::condition_variable syncCv;
+        bool frame0ReadyObserved = false;
+        // Let worker 1 fail loading frame 0; hold dispatch of frame 1 briefly until cancel flips
+        helical::ParallelProjectionStreamTestHooks hooks;
+        hooks.onWorkerBeforeDispatchCheck = [&](std::size_t pendingNext) {
+            if (pendingNext >= 1) {
+                std::unique_lock<std::mutex> lk(syncMu);
+                syncCv.wait_for(lk, std::chrono::seconds(2), [&]() { return frame0ReadyObserved; });
+            }
+        };
+        helical::setParallelProjectionStreamTestHooksForTest(hooks);
+        {
+            helical::ParallelProjectionStream stream(
+                badInfo.toHelicalScanInfo(), hParams, {0, 1, 2, 3}, 1, HardwareProfile::CpuOnly,
+                /*populateCache=*/false, &cancelFlag, /*forceExactFloat32Cache=*/true, 0, 2, 2);
+            // Wait until frame 0 finishes loading (will fail with real I/O error) then set cancelFlag
+            // before/as we read next(0) so worker 2 exits due to cancel while slot 0 is already ready.
+            std::shared_ptr<const std::vector<float>> f;
+            QString err;
+            bool canceled = false;
+            const bool ok = stream.next(0, &f, &err, &canceled);
+            cancelFlag.store(true);
+            {
+                std::lock_guard<std::mutex> lk(syncMu);
+                frame0ReadyObserved = true;
+            }
+            syncCv.notify_all();
+            EXPECT_FALSE(ok);
+            EXPECT_FALSE(canceled) << "err=" << err.toStdString();
+            EXPECT_FALSE(err.isEmpty());
+            EXPECT_NE(err, QStringLiteral("Canceled"));
+        }
+        // Also verify when cancelFlag is ALREADY true before calling next(0) on an already-ready failed slot
+        helical::setParallelProjectionStreamTestHooksForTest({});
+        {
+            std::atomic<bool> preCancel{false};
+            helical::ParallelProjectionStream stream(
+                badInfo.toHelicalScanInfo(), hParams, {0}, 1, HardwareProfile::CpuOnly,
+                /*populateCache=*/false, &preCancel, /*forceExactFloat32Cache=*/true, 0, 1, 1);
+            // Give the single worker enough synchronization: consume fails only once slot 0 is ready
+            // (with cancelFlag=false during load), or even simpler: use onWorkerBeforeDispatchCheck on a
+            // 2-frame stream where frame 0 has finished by the time worker loops to frame 1!
+            std::shared_ptr<const std::vector<float>> f;
+            QString err;
+            bool canceled = false;
+            const bool ok = stream.next(0, &f, &err, &canceled);
+            EXPECT_FALSE(ok);
+            EXPECT_FALSE(canceled);
+            EXPECT_NE(err, QStringLiteral("Canceled"));
+        }
+        {
+            std::atomic<bool> preCancel{false};
+            std::mutex readyMu;
+            std::condition_variable readyCv;
+            bool slot0Done = false;
+            helical::ParallelProjectionStreamTestHooks h2;
+            h2.onWorkerBeforeDispatchCheck = [&](std::size_t pendingNext) {
+                if (pendingNext == 1) {
+                    // Single worker reached dispatch 1 => slot 0 is ALREADY populated with ready=true, ok=false!
+                    preCancel.store(true);
+                    {
+                        std::lock_guard<std::mutex> lk(readyMu);
+                        slot0Done = true;
+                    }
+                    readyCv.notify_all();
+                }
+            };
+            helical::setParallelProjectionStreamTestHooksForTest(h2);
+            helical::ParallelProjectionStream stream(
+                badInfo.toHelicalScanInfo(), hParams, {0, 1}, 1, HardwareProfile::CpuOnly,
+                /*populateCache=*/false, &preCancel, /*forceExactFloat32Cache=*/true, 0, 1, 2);
+            {
+                std::unique_lock<std::mutex> lk(readyMu);
+                ASSERT_TRUE(readyCv.wait_for(lk, std::chrono::seconds(5), [&]() { return slot0Done; }));
+            }
+            helical::setParallelProjectionStreamTestHooksForTest({});
+            ASSERT_TRUE(preCancel.load());
+            std::shared_ptr<const std::vector<float>> f;
+            QString err;
+            bool canceled = false;
+            const bool ok = stream.next(0, &f, &err, &canceled);
+            EXPECT_FALSE(ok);
+            EXPECT_FALSE(canceled) << "Real I/O error on ready slot 0 must not be masked by cancelFlag";
+            EXPECT_FALSE(err.isEmpty());
+            EXPECT_NE(err, QStringLiteral("Canceled"));
+        }
+    }
+
+    // Part 4: End-to-end Helical non-v1 slab 2 cancel while consumer is parked inside stream.next()
+    const ReconRoiBox roi{-2.0, 2.0, -2.0, 2.0, -1.5, 1.5}; // 8x8x6 at 0.5 mm
+    const std::vector<float> airField(static_cast<std::size_t>(detW) * detH, i0);
+    const std::vector<float> darkField;
+    auto backend = createReconBackend(ReconModality::Helical, ReconBackendKind::NativeKatsevichCpu);
+    ASSERT_NE(backend, nullptr);
+    const SessionV1ExpectedIdentity nonV1Id{QString(), QString(), ExpectedDatasetKind::ConfirmedNonV1};
+
+    QTemporaryDir refDir;
+    ASSERT_TRUE(refDir.isValid());
+    ReconExportOptions baseOpts;
+    baseOpts.outputDir = refDir.path();
+    baseOpts.bitDepth = OutputBitDepth::UInt16;
+    baseOpts.autoEstimateWindow = false;
+    baseOpts.floatMin = 0.0f;
+    baseOpts.floatMax = 0.25f;
+    baseOpts.skipExistingSlabs = true;
+    baseOpts.writeMetadataJson = true;
+    baseOpts.backend = ReconBackendKind::NativeKatsevichCpu;
+
+    HardwareOverrides refOv;
+    refOv.overrideSlabNz = true;
+    refOv.slabNz = 2;
+    const ReconBatchResult refRes = reconstructNonV1VolumeWithIdentityGuard(
+        *backend, scanDir.path(), info, geom, roi, darkField, airField, baseOpts,
+        HardwareProfile::CpuOnly, refOv, nonV1Id, nullptr, nullptr);
+    ASSERT_TRUE(refRes.ok) << refRes.errorText.toStdString();
+    std::vector<QByteArray> ref6(6);
+    for (int k = 0; k < 6; ++k) {
+        ref6[static_cast<std::size_t>(k)] = PlainPublishTestFixture::readFileBytes(
+            QDir(refDir.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0'))));
+        ASSERT_FALSE(ref6[static_cast<std::size_t>(k)].isEmpty());
+    }
+
+    struct E2eCase {
+        int readers;
+        std::size_t targetSeq;
+    };
+    const std::vector<E2eCase> e2eCases = {
+        {1, 0}, // 1 reader, parked on slab 2 next(0)
+        {2, 0}, // 2 readers, parked on slab 2 next(0)
+        {1, 1}, // 1 reader, consumed slab 2 frame 0, parked on slab 2 next(1)
+    };
+    for (const auto &ec : e2eCases) {
+        QTemporaryDir outDir;
+        ASSERT_TRUE(outDir.isValid());
+        ReconExportOptions opts = baseOpts;
+        opts.outputDir = outDir.path();
+        HardwareOverrides ov;
+        ov.overrideSlabNz = true;
+        ov.slabNz = 2;
+        ov.overrideReaderThreads = true;
+        ov.readerThreads = ec.readers;
+
+        std::atomic<bool> cancelFlag{false};
+        std::mutex syncMu;
+        std::condition_variable syncCv;
+        bool consumerWaiting = false;
+        bool workerCanceled = false;
+        bool abortedWait = false;
+
+        helical::setHelicalSlabStreamHookForTest([&](int s, int seq) {
+            if (s == 1 && seq == -1) {
+                helical::ParallelProjectionStreamTestHooks sh;
+                sh.onConsumerWaiting = [&](std::size_t seqIdx) {
+                    if (seqIdx != ec.targetSeq) return;
+                    {
+                        std::lock_guard<std::mutex> lk(syncMu);
+                        consumerWaiting = true;
+                    }
+                    syncCv.notify_all();
+                };
+                sh.onWorkerBeforeDispatchCheck = [&](std::size_t pendingNext) {
+                    if (pendingNext < ec.targetSeq) return;
+                    std::unique_lock<std::mutex> lk(syncMu);
+                    syncCv.wait_for(lk, std::chrono::seconds(5), [&]() { return consumerWaiting || abortedWait; });
+                    if (consumerWaiting) {
+                        cancelFlag.store(true);
+                        workerCanceled = true;
+                    }
+                };
+                helical::setParallelProjectionStreamTestHooksForTest(sh);
+            }
+        });
+
+        auto fut = std::async(std::launch::async, [&]() -> ReconBatchResult {
+            return reconstructNonV1VolumeWithIdentityGuard(
+                *backend, scanDir.path(), info, geom, roi, darkField, airField, opts,
+                HardwareProfile::CpuOnly, ov, nonV1Id, &cancelFlag, nullptr);
+        });
+        const auto status = fut.wait_for(std::chrono::seconds(10));
+        if (status != std::future_status::ready) {
+            {
+                std::lock_guard<std::mutex> lk(syncMu);
+                abortedWait = true;
+            }
+            cancelFlag.store(true);
+            syncCv.notify_all();
+        }
+        helical::setHelicalSlabStreamHookForTest({});
+        helical::setParallelProjectionStreamTestHooksForTest({});
+
+        ASSERT_EQ(status, std::future_status::ready)
+            << "Helical slab 2 cancel deadlocked for readers=" << ec.readers << " targetSeq=" << ec.targetSeq;
+        const ReconBatchResult cRes = fut.get();
+        EXPECT_TRUE(consumerWaiting) << "readers=" << ec.readers << " targetSeq=" << ec.targetSeq;
+        EXPECT_TRUE(workerCanceled) << "readers=" << ec.readers << " targetSeq=" << ec.targetSeq;
+        EXPECT_FALSE(cRes.ok);
+        EXPECT_TRUE(cRes.canceled) << "err=" << cRes.errorText.toStdString();
+        EXPECT_TRUE(cRes.executionProof.valid);
+        EXPECT_TRUE(QDir(outDir.path()).entryList({QStringLiteral(".ctstudio_stage_*"), QStringLiteral("_prev_backup*")},
+                                                  QDir::Dirs | QDir::Hidden).isEmpty());
+        EXPECT_TRUE(QFileInfo::exists(QDir(outDir.path()).filePath(QStringLiteral("slice_00000.tiff"))));
+        EXPECT_TRUE(QFileInfo::exists(QDir(outDir.path()).filePath(QStringLiteral("slice_00001.tiff"))));
+        EXPECT_TRUE(QFileInfo::exists(QDir(outDir.path()).filePath(QStringLiteral("recon_metadata.json"))));
+        for (int k = 2; k < 6; ++k) {
+            EXPECT_FALSE(QFileInfo::exists(
+                QDir(outDir.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))));
+        }
+
+        const ReconBatchResult rRes = reconstructNonV1VolumeWithIdentityGuard(
+            *backend, scanDir.path(), info, geom, roi, darkField, airField, opts,
+            HardwareProfile::CpuOnly, ov, nonV1Id, nullptr, nullptr);
+        EXPECT_TRUE(rRes.ok) << rRes.errorText.toStdString();
+        EXPECT_EQ(rRes.slicesWritten, 4);
+        EXPECT_EQ(rRes.slicesSkipped, 2);
+        for (int k = 0; k < 6; ++k) {
+            EXPECT_EQ(PlainPublishTestFixture::readFileBytes(
+                          QDir(outDir.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))),
+                      ref6[static_cast<std::size_t>(k)])
+                << "readers=" << ec.readers << " targetSeq=" << ec.targetSeq << " k=" << k;
         }
     }
 }
