@@ -14,8 +14,13 @@
 #include "ui/dialogs/HelicalReconStudio.h"
 #include "ui/dialogs/HelicalReconStudioInternal.h"
 #include "processing/recon/ReconSessionTypes.h"
+#include "processing/recon/ReconSessionCheckpoint.h"
+#include "processing/recon/ReconSessionExportBridge.h"
+#include "processing/recon/ReconSessionPreview.h"
 #include "processing/helical/HelicalDatasetIO.h"
+#include "processing/helical/HelicalProjectionCache.h"
 #include "processing/recon/LeapReconBackend.h"
+#include "io/CtImageCodec.h"
 #include <QCryptographicHash>
 #include <QThread>
 #include "ui/dialogs/ImageToolDialogs.h"
@@ -3641,6 +3646,386 @@ TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
         EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("270°")));
         EXPECT_TRUE(canvas.currentDisplayTitle().contains(QStringLiteral("90°")));
         canvas.close();
+        pumpEvents(30);
+    }
+}
+
+TEST(CtVisual, SessionV1HelicalStudioPreviewHotSwapAndFirstFrameParity) {
+    // Review 6554571668 P1 real Qt Studio verification:
+    //   1) Hot-switching Session V1 HelicalCBCT archive A -> B at the SAME path in ONE Studio window
+    //      produces raw Float32 preview pixels identical to a fresh Studio window on B (not stale A),
+    //      with peak X moving from left to right, while consecutive previews of B still reuse RAM cache.
+    //   2) FirstFrame Z=[8,14] mm Studio preview at Z=10.75 & Z=11.25 mm matches official
+    //      exportSessionV1OfficialVolume Float32 slices 5 & 6 (never all-zero, exact orientation & intensity).
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+
+    constexpr int rawW = 56, rawH = 48;
+    constexpr int roiX = 4, roiY = 10, detCols = 48, detRows = 32;
+    constexpr int totalFrames = 72, projsPerTurn = 36;
+    constexpr double sod = 200.0, sdd = 400.0, psize = 1.0, vox = 0.5, pitch = 12.0;
+    constexpr double dzStep = pitch / static_cast<double>(projsPerTurn);
+    constexpr double szOrigin = 100.0, dzOrigin = 102.0;
+    constexpr double ppRawX = 28.5, ppRawY = 22.0, corRes = 0.75;
+    constexpr double uDirect = (ppRawX - roiX) + corRes;
+    constexpr double vDirect = (ppRawY - roiY);
+    constexpr double kPi = 3.14159265358979323846;
+
+    struct Sphere { double cx, cy, cz, r, mu; };
+    auto raySphereChord = [](double ox, double oy, double oz, double dx, double dy, double dz, const Sphere &s) -> double {
+        const double ex = ox - s.cx, ey = oy - s.cy, ez = oz - s.cz;
+        const double b = ex * dx + ey * dy + ez * dz;
+        const double c = ex * ex + ey * ey + ez * ez - s.r * s.r;
+        const double disc = b * b - c;
+        return (disc > 0.0) ? (2.0 * std::sqrt(disc)) : 0.0;
+    };
+
+    auto buildV1HelicalDir = [&](const QString &dirPath, const QString &runId, const QString &refStr,
+                                 const std::vector<Sphere> &spheres) {
+        QDir(dirPath).removeRecursively();
+        ASSERT_TRUE(QDir().mkpath(QDir(dirPath).filePath(QStringLiteral("Projections"))));
+
+        const double totalTravel = dzStep * static_cast<double>(totalFrames - 1);
+        QJsonObject detObj{
+            {QStringLiteral("model"), QStringLiteral("Varex4343HE")},
+            {QStringLiteral("modeId"), QStringLiteral("Mode2_Sim")},
+            {QStringLiteral("binX"), 1}, {QStringLiteral("binY"), 1},
+            {QStringLiteral("rawWidth"), rawW}, {QStringLiteral("rawHeight"), rawH},
+            {QStringLiteral("pixelWidthMm"), psize}, {QStringLiteral("pixelHeightMm"), psize},
+            {QStringLiteral("configuredFrameRateHz"), 15.0},
+            {QStringLiteral("clockwiseDegrees"), 0},
+            {QStringLiteral("flipX"), false}, {QStringLiteral("flipY"), false},
+            {QStringLiteral("roi"), QJsonArray{roiX, roiY, detCols, detRows}},
+            {QStringLiteral("opticalPrincipalPointRawPx"), QJsonArray{ppRawX, ppRawY}},
+            {QStringLiteral("principalPointOutputPx"), QJsonArray{ppRawX - roiX, ppRawY - roiY}},
+            {QStringLiteral("corResidualPx"), corRes},
+            {QStringLiteral("detectorTiltDeg"), 0.0},
+        };
+        QJsonObject txObj{
+            {QStringLiteral("txCenterMm"), 0.0}, {QStringLiteral("txActualMm"), 0.0},
+            {QStringLiteral("txMechanicalOffsetMm"), 0.0},
+            {QStringLiteral("txSignToDetectorU"), 1},
+            {QStringLiteral("txSignAppliedInOutputCoords"), true},
+            {QStringLiteral("txPoseSource"), QStringLiteral("Measured")},
+            {QStringLiteral("txPoseTrusted"), true},
+        };
+        QJsonObject sess{
+            {QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session/v1")},
+            {QStringLiteral("schemaVersion"), 1},
+            {QStringLiteral("runId"), runId},
+            {QStringLiteral("scanKind"), QStringLiteral("HelicalCBCT")},
+            {QStringLiteral("stationCalibrated"), true},
+            {QStringLiteral("geometry"), QJsonObject{
+                {QStringLiteral("geomCalibVersion"), QStringLiteral("test-geom-v1")},
+                {QStringLiteral("sodMm"), sod}, {QStringLiteral("sddMm"), sdd},
+                {QStringLiteral("tx"), txObj},
+                {QStringLiteral("detector"), detObj}}},
+            {QStringLiteral("intensity"), QJsonObject{
+                {QStringLiteral("domain"), QStringLiteral("LineIntegral")},
+                {QStringLiteral("pixelType"), QStringLiteral("Float32")},
+                {QStringLiteral("storageContainer"), QStringLiteral("raw")},
+                {QStringLiteral("endianness"), QStringLiteral("Little")},
+                {QStringLiteral("headerBytes"), 0},
+                {QStringLiteral("validBits"), 32},
+                {QStringLiteral("appliedCorrections"), QJsonObject{
+                    {QStringLiteral("offsetApplied"), true},
+                    {QStringLiteral("gainApplied"), true},
+                    {QStringLiteral("defectMapApplied"), true}}}}},
+            {QStringLiteral("plannedTrajectory"), QJsonObject{
+                {QStringLiteral("plannedProjectionCount"), totalFrames},
+                {QStringLiteral("projsPerTurn"), projsPerTurn},
+                {QStringLiteral("plannedStartAngleDeg"), 0.0},
+                {QStringLiteral("plannedAngularSpanDeg"), 720.0},
+                {QStringLiteral("rotationDir"), QStringLiteral("CW")},
+                {QStringLiteral("angleZeroRef"), QStringLiteral("TR_Home_0deg")},
+                {QStringLiteral("helical"), QJsonObject{
+                    {QStringLiteral("enabled"), true},
+                    {QStringLiteral("plannedPitchMmPerTurn"), pitch},
+                    {QStringLiteral("plannedTurns"), 2.0},
+                    {QStringLiteral("helicalDir"), QStringLiteral("Upward")},
+                    {QStringLiteral("zReferenceConvention"), refStr},
+                    {QStringLiteral("szOriginMm"), szOrigin},
+                    {QStringLiteral("dzOriginMm"), dzOrigin},
+                    {QStringLiteral("szToObjectZSign"), 1}}}}},
+            {QStringLiteral("validationPolicy"), QJsonObject{
+                {QStringLiteral("txDriftToleranceMm"), 0.0},
+                {QStringLiteral("szDzSyncToleranceMm"), 0.05},
+                {QStringLiteral("angleDeviationToleranceDeg"), 0.0}}},
+        };
+        const QByteArray sessBytes = QJsonDocument(sess).toJson(QJsonDocument::Indented);
+        const QString sessSha = QString::fromLatin1(QCryptographicHash::hash(sessBytes, QCryptographicHash::Sha256).toHex());
+        {
+            QFile sf(QDir(dirPath).filePath(QStringLiteral("scan_session.json")));
+            ASSERT_TRUE(sf.open(QIODevice::WriteOnly));
+            ASSERT_EQ(sf.write(sessBytes), sessBytes.size());
+        }
+        QFile jf(QDir(dirPath).filePath(QStringLiteral("projections.committed.jsonl")));
+        ASSERT_TRUE(jf.open(QIODevice::WriteOnly));
+
+        std::vector<ct::recon::CommittedProjectionRecord> committed;
+        committed.reserve(static_cast<std::size_t>(totalFrames));
+        std::vector<float> frame(static_cast<std::size_t>(detRows) * detCols, 0.0f);
+        for (int k = 0; k < totalFrames; ++k) {
+            const double angDeg = 360.0 * static_cast<double>(k) / static_cast<double>(projsPerTurn);
+            const double angRad = angDeg * kPi / 180.0;
+            const double sz = szOrigin + dzStep * static_cast<double>(k);
+            const double dz = dzOrigin + dzStep * static_cast<double>(k);
+            const double zSrc = (refStr == QStringLiteral("FirstFrame"))
+                                    ? (sz - szOrigin)
+                                    : ((sz - szOrigin) - 0.5 * totalTravel);
+            const double ca = std::cos(angRad), sa = std::sin(angRad);
+            const double sx = sod * ca, sy = sod * sa;
+            std::fill(frame.begin(), frame.end(), 0.0f);
+            for (int r = 0; r < detRows; ++r) {
+                const double dv = (static_cast<double>(r) - vDirect) * psize;
+                for (int c = 0; c < detCols; ++c) {
+                    const double du = (static_cast<double>(c) - uDirect) * psize;
+                    const double px = (sod - sdd) * ca - du * sa;
+                    const double py = (sod - sdd) * sa + du * ca;
+                    const double pz = zSrc + dv;
+                    double rx = px - sx, ry = py - sy, rz = pz - zSrc;
+                    const double rn = std::sqrt(rx * rx + ry * ry + rz * rz);
+                    rx /= rn; ry /= rn; rz /= rn;
+                    double li = 0.0;
+                    for (const auto &sp : spheres) li += sp.mu * raySphereChord(sx, sy, zSrc, rx, ry, rz, sp);
+                    frame[static_cast<std::size_t>(r) * detCols + static_cast<std::size_t>(c)] = static_cast<float>(li);
+                }
+            }
+            const QString rel = QStringLiteral("Projections/Proj_%1.raw").arg(k + 1, 6, 10, QLatin1Char('0'));
+            const QByteArray rawBytes(reinterpret_cast<const char *>(frame.data()),
+                                      static_cast<int>(frame.size() * sizeof(float)));
+            QFile pf(QDir(dirPath).filePath(rel));
+            ASSERT_TRUE(pf.open(QIODevice::WriteOnly));
+            ASSERT_EQ(pf.write(rawBytes), rawBytes.size());
+            const QString sha = QString::fromLatin1(QCryptographicHash::hash(rawBytes, QCryptographicHash::Sha256).toHex());
+
+            ct::recon::CommittedProjectionRecord r;
+            r.schemaVersion = 1; r.runId = runId; r.projectionIndex = k + 1;
+            r.sourceFrameFirst = k + 1; r.sourceFrameLast = k + 1; r.averagedFrames = 1;
+            r.aggregationVersion = QStringLiteral("single-f32-v1");
+            r.relativePath = rel; r.pixelFormat = QStringLiteral("Float32");
+            r.storageContainer = QStringLiteral("raw");
+            r.width = detCols; r.height = detRows; r.byteLength = rawBytes.size(); r.sha256 = sha;
+            r.appliedCorrections = {true, true, true};
+            r.cumulativeAngleDeg = angDeg; r.szMm = sz; r.dzMm = dz; r.txMm = 0.0;
+            r.poseSource = ct::recon::PoseSource::Measured; r.poseTrusted = true;
+            committed.push_back(r);
+
+            QJsonObject rec{
+                {QStringLiteral("schemaVersion"), 1},
+                {QStringLiteral("runId"), runId},
+                {QStringLiteral("projectionIndex"), k + 1},
+                {QStringLiteral("sourceFrameRange"), QJsonArray{k + 1, k + 1}},
+                {QStringLiteral("averagedFrames"), 1},
+                {QStringLiteral("aggregationVersion"), QStringLiteral("single-f32-v1")},
+                {QStringLiteral("relativePath"), rel},
+                {QStringLiteral("pixelFormat"), QStringLiteral("Float32")},
+                {QStringLiteral("storageContainer"), QStringLiteral("raw")},
+                {QStringLiteral("width"), detCols},
+                {QStringLiteral("height"), detRows},
+                {QStringLiteral("byteLength"), rawBytes.size()},
+                {QStringLiteral("sha256"), sha},
+                {QStringLiteral("appliedCorrections"), QJsonObject{
+                    {QStringLiteral("offsetApplied"), true},
+                    {QStringLiteral("gainApplied"), true},
+                    {QStringLiteral("defectMapApplied"), true}}},
+                {QStringLiteral("cumulativeAngleDeg"), angDeg},
+                {QStringLiteral("szMm"), sz},
+                {QStringLiteral("dzMm"), dz},
+                {QStringLiteral("txMm"), 0.0},
+                {QStringLiteral("poseSource"), QStringLiteral("Measured")},
+                {QStringLiteral("poseTrusted"), true},
+            };
+            jf.write(QJsonDocument(rec).toJson(QJsonDocument::Compact) + "\n");
+        }
+        {
+            QJsonObject fin{
+                {QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session-final/v1")},
+                {QStringLiteral("schemaVersion"), 1},
+                {QStringLiteral("runId"), runId},
+                {QStringLiteral("status"), QStringLiteral("Completed")},
+                {QStringLiteral("scanSessionSha256"), sessSha},
+                {QStringLiteral("committedLogSha256"), ct::recon::computeCanonicalCommittedIndexSha256(committed)},
+                {QStringLiteral("plannedProjectionCount"), totalFrames},
+                {QStringLiteral("committedUniqueCount"), totalFrames},
+                {QStringLiteral("missingIndices"), QJsonArray{}},
+                {QStringLiteral("untrustedPoseCount"), 0},
+                {QStringLiteral("publishable"), true},
+                {QStringLiteral("abortReason"), QString()},
+            };
+            QFile ff(QDir(dirPath).filePath(QStringLiteral("session_final.json")));
+            ASSERT_TRUE(ff.open(QIODevice::WriteOnly));
+            ff.write(QJsonDocument(fin).toJson(QJsonDocument::Indented));
+        }
+    };
+
+    auto waitStudio = [](ct::detail::HelicalReconStudioDialog *dlg) {
+        QElapsedTimer et;
+        et.start();
+        while (dlg->isStudioBusy() && et.elapsed() < 30000) {
+            QApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(10);
+        }
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        ASSERT_FALSE(dlg->isStudioBusy());
+    };
+
+    // Part 1: Hot-swap A -> B at SAME path in ONE Studio window vs fresh Studio window B
+    const QString samePath = tmp.filePath(QStringLiteral("studio_same_path"));
+    const QString freshBPath = tmp.filePath(QStringLiteral("studio_fresh_b"));
+    const std::vector<Sphere> sphA = {{-3.5, 1.0, -1.0, 2.8, 0.25}, {2.5, -2.5, -1.0, 1.4, 0.14}};
+    const std::vector<Sphere> sphB = {{+3.5, 1.0, -1.0, 2.8, 0.25}, {-2.5, -2.5, -1.0, 1.4, 0.14}};
+    buildV1HelicalDir(samePath, QStringLiteral("hel-studio-a"), QStringLiteral("Midpoint"), sphA);
+    buildV1HelicalDir(freshBPath, QStringLiteral("hel-studio-b"), QStringLiteral("Midpoint"), sphB);
+
+    ct::helical::clearProjectionMemoryCache();
+    ct::recon::clearSessionV1PreviewCache();
+    const ct::recon::ReconRoiBox midRoi{-8.0, 8.0, -8.0, 8.0, -3.0, 3.0};
+
+    std::vector<std::vector<float>> prevA(3), hotB(3), freshB(3);
+    const std::array<double, 3> zs = {-1.25, -0.75, 0.0};
+    {
+        ct::detail::HelicalReconStudioDialog dlg(nullptr);
+        dlg.resize(1300, 820);
+        dlg.show();
+        pumpEvents(40);
+
+        dlg.loadDirectory(samePath);
+        waitStudio(&dlg);
+        ASSERT_TRUE(dlg.isDatasetLoadedInUi());
+        ASSERT_EQ(dlg.loadedV1RunIdInUi(), QStringLiteral("hel-studio-a"));
+        dlg.setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+        dlg.setRoiBoxInUi(midRoi);
+        for (int i = 0; i < 3; ++i) {
+            dlg.setPreviewZInUi(zs[static_cast<std::size_t>(i)]);
+            dlg.triggerPreviewSliceInUi();
+            waitStudio(&dlg);
+            ASSERT_TRUE(dlg.hasSliceCanvasImageInUi());
+            prevA[static_cast<std::size_t>(i)] = dlg.lastPreviewSlicePixelsInUi();
+            ASSERT_EQ(prevA[static_cast<std::size_t>(i)].size(), 1024u);
+        }
+
+        // Replace samePath in-place with B and reload in the SAME Studio window (NO manual cache clear!)
+        buildV1HelicalDir(samePath, QStringLiteral("hel-studio-b"), QStringLiteral("Midpoint"), sphB);
+        dlg.loadDirectory(samePath);
+        waitStudio(&dlg);
+        ASSERT_TRUE(dlg.isDatasetLoadedInUi());
+        ASSERT_EQ(dlg.loadedV1RunIdInUi(), QStringLiteral("hel-studio-b"));
+        dlg.setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+        dlg.setRoiBoxInUi(midRoi);
+        for (int i = 0; i < 3; ++i) {
+            dlg.setPreviewZInUi(zs[static_cast<std::size_t>(i)]);
+            dlg.triggerPreviewSliceInUi();
+            waitStudio(&dlg);
+            ASSERT_TRUE(dlg.hasSliceCanvasImageInUi());
+            hotB[static_cast<std::size_t>(i)] = dlg.lastPreviewSlicePixelsInUi();
+            ASSERT_EQ(hotB[static_cast<std::size_t>(i)].size(), 1024u);
+            if (i >= 1) {
+                const QString beTxt = dlg.lastPreviewBackendUsedInUi();
+                EXPECT_TRUE(beTxt.contains(QStringLiteral("RAM ")) && !beTxt.contains(QStringLiteral("RAM 0%")))
+                    << "Consecutive B preview must reuse RAM cache; backend=" << beTxt.toStdString();
+            }
+        }
+        dlg.close();
+        pumpEvents(30);
+    }
+
+    // Fresh Studio window on B with all caches cleared
+    ct::helical::clearProjectionMemoryCache();
+    ct::recon::clearSessionV1PreviewCache();
+    {
+        ct::detail::HelicalReconStudioDialog dlgFresh(nullptr);
+        dlgFresh.resize(1300, 820);
+        dlgFresh.show();
+        pumpEvents(40);
+        dlgFresh.loadDirectory(freshBPath);
+        waitStudio(&dlgFresh);
+        ASSERT_TRUE(dlgFresh.isDatasetLoadedInUi());
+        dlgFresh.setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+        dlgFresh.setRoiBoxInUi(midRoi);
+        for (int i = 0; i < 3; ++i) {
+            dlgFresh.setPreviewZInUi(zs[static_cast<std::size_t>(i)]);
+            dlgFresh.triggerPreviewSliceInUi();
+            waitStudio(&dlgFresh);
+            freshB[static_cast<std::size_t>(i)] = dlgFresh.lastPreviewSlicePixelsInUi();
+            ASSERT_EQ(freshB[static_cast<std::size_t>(i)].size(), 1024u);
+        }
+        dlgFresh.close();
+        pumpEvents(30);
+    }
+
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(hotB[static_cast<std::size_t>(i)], freshB[static_cast<std::size_t>(i)]) << "zIdx=" << i;
+        float maxDiffAB = 0.0f;
+        for (std::size_t p = 0; p < 1024u; ++p) {
+            maxDiffAB = std::max(maxDiffAB, std::abs(hotB[static_cast<std::size_t>(i)][p] - prevA[static_cast<std::size_t>(i)][p]));
+        }
+        EXPECT_GT(maxDiffAB, 0.2f) << "Hot-swapped B must differ strongly from A at zIdx=" << i;
+    }
+
+    // Part 2: FirstFrame Z=[8,14] mm real Studio preview at Z=10.75 & Z=11.25 vs official Float32 export
+    const QString ffPath = tmp.filePath(QStringLiteral("studio_first_frame"));
+    const QString ffOffOut = tmp.filePath(QStringLiteral("studio_ff_official"));
+    ASSERT_TRUE(QDir().mkpath(ffOffOut));
+    const std::vector<Sphere> sphFF = {{-3.2, 1.5, 11.0, 2.8, 0.24}, {3.2, -2.0, 11.0, 1.5, 0.15}};
+    buildV1HelicalDir(ffPath, QStringLiteral("hel-studio-ff"), QStringLiteral("FirstFrame"), sphFF);
+    const ct::recon::ReconRoiBox ffRoi{-8.0, 8.0, -8.0, 8.0, 8.0, 14.0};
+
+    ct::recon::ReconGeometry ffReq;
+    ffReq.modality = ct::recon::ReconModality::Helical;
+    ffReq.centerPolicy = ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect;
+    ffReq.voxelWidthMm = vox; ffReq.voxelHeightMm = vox;
+    ct::recon::ReconExportOptions ffExp;
+    ffExp.outputDir = ffOffOut;
+    ffExp.bitDepth = ct::recon::OutputBitDepth::Float32;
+    ffExp.autoEstimateWindow = false;
+    ffExp.skipExistingSlabs = false;
+    const auto offFF = ct::recon::exportSessionV1OfficialVolume(
+        ffPath, ffReq, ffRoi, ffExp, ct::recon::HardwareProfile::CpuOnly);
+    ASSERT_TRUE(offFF.batchResult.ok) << offFF.batchResult.errorText.toStdString();
+
+    ct::helical::clearProjectionMemoryCache();
+    ct::recon::clearSessionV1PreviewCache();
+    {
+        ct::detail::HelicalReconStudioDialog dlgFF(nullptr);
+        dlgFF.resize(1300, 820);
+        dlgFF.show();
+        pumpEvents(40);
+        dlgFF.loadDirectory(ffPath);
+        waitStudio(&dlgFF);
+        ASSERT_TRUE(dlgFF.isDatasetLoadedInUi());
+        dlgFF.setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+        dlgFF.setRoiBoxInUi(ffRoi);
+
+        for (const auto [sliceIdx, zPhys] : std::array<std::pair<int, double>, 2>{{{5, 10.75}, {6, 11.25}}}) {
+            dlgFF.setPreviewZInUi(zPhys);
+            dlgFF.triggerPreviewSliceInUi();
+            waitStudio(&dlgFF);
+            ASSERT_TRUE(dlgFF.hasSliceCanvasImageInUi());
+            const auto pix = dlgFF.lastPreviewSlicePixelsInUi();
+            ASSERT_EQ(pix.size(), 1024u);
+
+            ct::io::LoadedCtImage offImg;
+            QString err;
+            ASSERT_TRUE(ct::io::loadCtImageFile(
+                ct::recon::sessionSliceTiffPath(ffOffOut, ffExp.filePrefix, sliceIdx),
+                &offImg, &err, -1, ct::io::ImageDecodeOptions::forBatch()));
+            ASSERT_TRUE(offImg.native && offImg.native->type == ct::io::RawPixelType::Float32);
+            const auto *base = static_cast<const std::uint8_t *>(offImg.native->nativeDataPtr());
+            const std::size_t stride = offImg.native->nativeRowStrideBytes();
+            float maxVal = -1e30f, maxDiff = 0.0f;
+            for (int r = 0; r < 32; ++r) {
+                const auto *row = reinterpret_cast<const float *>(base + static_cast<std::size_t>(r) * stride);
+                for (int c = 0; c < 32; ++c) {
+                    const float pv = pix[static_cast<std::size_t>(r) * 32 + c];
+                    maxVal = std::max(maxVal, pv);
+                    maxDiff = std::max(maxDiff, std::abs(pv - row[c]));
+                }
+            }
+            EXPECT_GT(maxVal, 0.05f) << "FirstFrame Studio preview must NOT be all-zero at z=" << zPhys;
+            EXPECT_LT(maxDiff, 1e-4f) << "FirstFrame Studio preview must match official slice " << sliceIdx;
+        }
+        dlgFF.close();
         pumpEvents(30);
     }
 }

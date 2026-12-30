@@ -275,6 +275,7 @@ struct DatasetScanInfo {
     bool valid = false;
     bool hasMetadataFile = false;
     QString directory;
+    QString cacheIdentityToken; // Optional archive identity + load-generation token isolating preview cache
     ProjectionFormat format = ProjectionFormat::Auto;
     QStringList framePaths;
     std::vector<FrameLinearMapping> frameMappings; // Empty if identity

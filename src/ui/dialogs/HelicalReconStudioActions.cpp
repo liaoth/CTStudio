@@ -2,9 +2,11 @@
 
 #include "i18n/TranslatorLoader.h"
 #include "io/CtImageCodec.h"
+#include "processing/helical/HelicalProjectionCache.h"
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconRouter.h"
 #include "processing/recon/ReconSessionExportBridge.h"
+#include "processing/recon/ReconSessionPreview.h"
 #include "processing/recon/ReconVCenterCalibrator.h"
 #include "ui/components/ImageCanvas.h"
 #include "ui/components/UiPrimitives.h"
@@ -215,6 +217,9 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
             }
         }
         if (info.valid) {
+            info.cacheIdentityToken = info.isSessionV1Archive
+                                          ? QStringLiteral("v1|%1|%2|gen=%3").arg(info.sessionV1RunId, info.sessionV1Sha256).arg(gen)
+                                          : QStringLiteral("nonv1|%1|gen=%2").arg(cleanDir).arg(gen);
             geom.totalFrames = static_cast<int>(info.framePaths.size());
         }
         recon::DarkFlatCache dfCache;
@@ -241,6 +246,8 @@ void HelicalReconStudioDialog::onLoadAndBuildScouts() {
                     return;
                 }
                 if (archiveIdentityChanged || !reuseEdited) {
+                    helical::clearProjectionMemoryCache();
+                    recon::clearSessionV1PreviewCache();
                     dlg->clearPreviewAndCorState();
                 }
                 dlg->scanInfo_ = std::move(info);
@@ -349,11 +356,12 @@ void HelicalReconStudioDialog::onRunAutoCor() {
     opts.fineStepPx = corFineStepSpin_->value();
     opts.previewBinFactor = corBinCombo_->currentData().toInt();
 
+    const quint64 corGen = loadGeneration_;
     auto cancel = cancelFlag_;
     auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([alive, self, info, inputRoot, expId, geom, roi, dfCache = dfSnap, opts, profile, reqBackend, cancel]() mutable {
+    QThreadPool::globalInstance()->start([alive, self, corGen, info, inputRoot, expId, geom, roi, dfCache = dfSnap, opts, profile, reqBackend, cancel]() mutable {
         auto cb = [alive, self](const recon::ReconProgress &p) {
             postToStudioUi(alive, self, [p](HelicalReconStudioDialog *dlg) { dlg->updateStatusTelemetry(p); });
         };
@@ -404,9 +412,10 @@ void HelicalReconStudioDialog::onRunAutoCor() {
                 res.errorText = QStringLiteral("Canceled");
             }
         }
-        postToStudioUi(alive, self, [res = std::move(res), vRes = std::move(vRes), updatedScouts = std::move(updatedScouts),
+        postToStudioUi(alive, self, [corGen, res = std::move(res), vRes = std::move(vRes), updatedScouts = std::move(updatedScouts),
                                      finalVCenterPx, appliedDeltaZMm, corZ = opts.zMm, identityMismatch,
                                      dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
+                if (corGen != dlg->loadGeneration_) return;
                 if (dfUpdated) {
                     dlg->darkFlatCache_ = std::move(dfCache);
                     dlg->airSummaryLabel_->setText(dlg->darkFlatCache_.summary);
@@ -500,20 +509,29 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
     const double zMm = previewZSpin_->value();
     const auto profile = readHardwareProfile();
     const auto reqBackend = readBackendFromUi();
+    const quint64 previewGen = loadGeneration_;
     auto cancel = cancelFlag_;
     auto alive = dialogAlive_;
     QPointer<HelicalReconStudioDialog> self(this);
 
-    QThreadPool::globalInstance()->start([alive, self, info, inputRoot, expId, geom, roi, dfCache = dfSnap, zMm, profile, reqBackend, cancel]() mutable {
-        auto cb = [alive, self](const recon::ReconProgress &p) {
-            postToStudioUi(alive, self, [p](HelicalReconStudioDialog *dlg) { dlg->updateStatusTelemetry(p); });
+    QThreadPool::globalInstance()->start([alive, self, previewGen, info, inputRoot, expId, geom, roi, dfCache = dfSnap, zMm, profile, reqBackend, cancel]() mutable {
+        auto cb = [alive, self, previewGen](const recon::ReconProgress &p) {
+            postToStudioUi(alive, self, [previewGen, p](HelicalReconStudioDialog *dlg) {
+                if (previewGen == dlg->loadGeneration_) dlg->updateStatusTelemetry(p);
+            });
         };
         recon::ReconSliceResult res;
         bool dfUpdated = false;
         bool identityMismatch = false;
         QString dfErr;
-        if (!recon::verifyDatasetIdentityOnDisk(
-                info.isSessionV1Archive ? info.sessionV1RootDir : inputRoot, info.directory, expId, &dfErr)) {
+        if (info.isSessionV1Archive) {
+            // Session v1 preview uses the authoritative v1 pose/Z-convention/intensity-domain/direct-mapping path
+            // with per-(runId, sha256, loadGen) isolated preview cache.
+            auto prevRes = recon::reconstructSessionV1PreviewSlice(
+                info.sessionV1RootDir, geom, roi, zMm, profile, expId, info.cacheIdentityToken, cancel.get(), cb);
+            identityMismatch = prevRes.archiveIdentityMismatch;
+            res = std::move(prevRes.slice);
+        } else if (!recon::verifyDatasetIdentityOnDisk(inputRoot, info.directory, expId, &dfErr)) {
             identityMismatch = true;
             res.errorText = dfErr;
         } else if (!recon::ensureDarkFlatFields(info, geom, &dfCache, &dfErr, &dfUpdated)) {
@@ -523,7 +541,8 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
             res = be->reconstructSingleSlice(info, geom, roi, dfCache.darkPixels, dfCache.airPixels,
                                              zMm, profile, cancel.get(), cb);
         }
-        postToStudioUi(alive, self, [res = std::move(res), vox = geom.voxelWidthMm, identityMismatch, dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
+        postToStudioUi(alive, self, [previewGen, res = std::move(res), vox = geom.voxelWidthMm, identityMismatch, dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
+                if (previewGen != dlg->loadGeneration_) return;
                 if (dfUpdated) {
                     dlg->darkFlatCache_ = std::move(dfCache);
                     dlg->airSummaryLabel_->setText(dlg->darkFlatCache_.summary);

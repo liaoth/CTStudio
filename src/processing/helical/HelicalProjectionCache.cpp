@@ -267,7 +267,7 @@ QString makeDecodeTag(const DatasetScanInfo &info, const HelicalGeometryParams &
 }
 
 QString makeDatasetTag(const DatasetScanInfo &info, const HelicalGeometryParams &params) {
-    return QStringLiteral("%1|%2").arg(info.directory, makeDecodeTag(info, params));
+    return QStringLiteral("%1|%2|%3").arg(info.directory, info.cacheIdentityToken, makeDecodeTag(info, params));
 }
 
 std::uint64_t computeCacheBudgetBytes(const HardwareCaps &caps,

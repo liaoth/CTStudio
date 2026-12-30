@@ -1,3 +1,4 @@
+#include "io/CtImageCodec.h"
 #include "processing/recon/HelicalIncrementalSession.h"
 #include "processing/recon/LeapIncrementalSession.h"
 #include "processing/recon/LeapReconBackend.h"
@@ -8,6 +9,7 @@
 #include "processing/recon/ReconNonV1PublishInternal.h"
 #include "processing/recon/ReconRouter.h"
 #include "processing/recon/ReconSessionExportBridge.h"
+#include "processing/recon/ReconSessionPreview.h"
 #include "processing/recon/ReconSessionTypes.h"
 #include "processing/helical/HelicalDatasetIO.h"
 #include "processing/helical/HelicalEngine.h"
@@ -12603,6 +12605,290 @@ TEST(CtReconStreaming, NonV1HelicalVerifiedCacheIsolationPreventsPreviewPoisonin
             EXPECT_EQ(sExact.cacheHits(), 0U);
         }
     }
+}
+
+TEST(CtReconStreaming, SessionV1HelicalPreviewParityAcrossZConventionsDirectionsAndArchiveSwap) {
+    // Review 6554571668 P1:
+    //   1) Session V1 HelicalCBCT LineIntegral single-slice preview must reuse official measured poses,
+    //      Z convention (FirstFrame / Midpoint), direction (Upward / Downward), intensity domain
+    //      (no double -log on LineIntegral), and direct mapping (u/v=25.25/12).
+    //   2) Hot-switching archive A -> B at the SAME directory path with identical relative filenames
+    //      must never serve stale A projections, must match fresh B pixel-for-pixel, and consecutive
+    //      previews of the same B must still reuse the isolated V1 preview cache.
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+
+    constexpr int rawW = 56, rawH = 48;
+    constexpr int roiX = 4, roiY = 10, detCols = 48, detRows = 32;
+    constexpr int totalFrames = 72, projsPerTurn = 36;
+    constexpr double sod = 200.0, sdd = 400.0, psize = 1.0, vox = 0.5, pitch = 12.0;
+    constexpr double dzStep = pitch / static_cast<double>(projsPerTurn);
+    constexpr double szOrigin = 100.0, dzOrigin = 102.0;
+    constexpr double ppRawX = 28.5, ppRawY = 22.0, corRes = 0.75; // direct u/v = 25.25 / 12.0
+    constexpr double uDirect = (ppRawX - roiX) + corRes;
+    constexpr double vDirect = (ppRawY - roiY);
+
+    struct Sphere { double cx, cy, cz, r, mu; };
+    auto raySphereChord = [](double ox, double oy, double oz, double dx, double dy, double dz, const Sphere &s) -> double {
+        const double ex = ox - s.cx, ey = oy - s.cy, ez = oz - s.cz;
+        const double b = ex * dx + ey * dy + ez * dz;
+        const double c = ex * ex + ey * ey + ez * ez - s.r * s.r;
+        const double disc = b * b - c;
+        return (disc > 0.0) ? (2.0 * std::sqrt(disc)) : 0.0;
+    };
+
+    auto makeV1HelicalArchive = [&](const QString &dirPath, const QString &runId,
+                                    const QString &dirStr, const QString &refStr,
+                                    const std::vector<Sphere> &spheres) {
+        QDir(dirPath).removeRecursively();
+        ASSERT_TRUE(QDir().mkpath(dirPath));
+
+        const double dirSign = (dirStr == QStringLiteral("Upward")) ? 1.0 : -1.0;
+        const double totalTravel = dzStep * static_cast<double>(totalFrames - 1);
+
+        QJsonObject helObj;
+        helObj.insert(QStringLiteral("enabled"), true);
+        helObj.insert(QStringLiteral("plannedPitchMmPerTurn"), pitch);
+        helObj.insert(QStringLiteral("plannedTurns"), 2.0);
+        helObj.insert(QStringLiteral("helicalDir"), dirStr);
+        helObj.insert(QStringLiteral("zReferenceConvention"), refStr);
+        helObj.insert(QStringLiteral("szOriginMm"), szOrigin);
+        helObj.insert(QStringLiteral("dzOriginMm"), dzOrigin);
+        helObj.insert(QStringLiteral("szToObjectZSign"), 1);
+
+        ReconGeometry g;
+        g.modality = ReconModality::Helical;
+        g.sodMm = sod; g.sddMm = sdd;
+        g.detCols = detCols; g.detRows = detRows;
+        g.pixelWidthMm = psize; g.pixelHeightMm = psize;
+        g.voxelWidthMm = vox; g.voxelHeightMm = vox;
+        g.uCorPx = uDirect; g.vCenterPx = vDirect;
+        g.rotationDir = RotationDirection::Clockwise;
+
+        QJsonObject sessObj = buildCbctSessionJson(runId, g, totalFrames, projsPerTurn, 720.0);
+        sessObj.insert(QStringLiteral("scanKind"), QStringLiteral("HelicalCBCT"));
+        QJsonObject detObj = sessObj.value(QStringLiteral("detector")).toObject();
+        detObj.insert(QStringLiteral("rawWidth"), rawW);
+        detObj.insert(QStringLiteral("rawHeight"), rawH);
+        detObj.insert(QStringLiteral("roiX"), roiX);
+        detObj.insert(QStringLiteral("roiY"), roiY);
+        detObj.insert(QStringLiteral("roiWidth"), detCols);
+        detObj.insert(QStringLiteral("roiHeight"), detRows);
+        detObj.insert(QStringLiteral("outputWidth"), detCols);
+        detObj.insert(QStringLiteral("outputHeight"), detRows);
+        detObj.insert(QStringLiteral("principalPointRawX"), ppRawX);
+        detObj.insert(QStringLiteral("principalPointRawY"), ppRawY);
+        detObj.insert(QStringLiteral("corResidualPx"), corRes);
+        sessObj.insert(QStringLiteral("detector"), detObj);
+        QJsonObject traj = sessObj.value(QStringLiteral("plannedTrajectory")).toObject();
+        traj.insert(QStringLiteral("helical"), helObj);
+        sessObj.insert(QStringLiteral("plannedTrajectory"), traj);
+        QJsonObject vp = sessObj.value(QStringLiteral("validationPolicy")).toObject();
+        vp.insert(QStringLiteral("szDzSyncToleranceMm"), 0.05);
+        sessObj.insert(QStringLiteral("validationPolicy"), vp);
+
+        SessionWriterHelper w;
+        w.runDir = dirPath;
+        w.writeSessionJson(sessObj);
+
+        std::vector<float> frame(static_cast<std::size_t>(detRows) * detCols, 0.0f);
+        for (int k = 0; k < totalFrames; ++k) {
+            const double angDeg = 360.0 * static_cast<double>(k) / static_cast<double>(projsPerTurn);
+            const double angRad = angDeg * kPi / 180.0;
+            const double sz = szOrigin + dirSign * dzStep * static_cast<double>(k);
+            const double dz = dzOrigin + dirSign * dzStep * static_cast<double>(k);
+            const double zSrc = (refStr == QStringLiteral("FirstFrame"))
+                                    ? (sz - szOrigin)
+                                    : ((sz - szOrigin) - 0.5 * dirSign * totalTravel);
+            const double ca = std::cos(angRad), sa = std::sin(angRad);
+            // Match HelicalKatsevichCpu ray geometry: source at (sod*cos(a), sod*sin(a), zSrc)
+            const double sx = sod * ca, sy = sod * sa;
+            std::fill(frame.begin(), frame.end(), 0.0f);
+            for (int r = 0; r < detRows; ++r) {
+                const double dv = (static_cast<double>(r) - vDirect) * psize;
+                for (int c = 0; c < detCols; ++c) {
+                    const double du = (static_cast<double>(c) - uDirect) * psize;
+                    // Detector pixel position in world coords:
+                    const double px = (sod - sdd) * ca - du * sa;
+                    const double py = (sod - sdd) * sa + du * ca;
+                    const double pz = zSrc + dv;
+                    double rx = px - sx, ry = py - sy, rz = pz - zSrc;
+                    const double rn = std::sqrt(rx * rx + ry * ry + rz * rz);
+                    rx /= rn; ry /= rn; rz /= rn;
+                    double lineInt = 0.0;
+                    for (const auto &sp : spheres) {
+                        lineInt += sp.mu * raySphereChord(sx, sy, zSrc, rx, ry, rz, sp);
+                    }
+                    frame[static_cast<std::size_t>(r) * detCols + static_cast<std::size_t>(c)] = static_cast<float>(lineInt);
+                }
+            }
+            w.appendProjectionFloat32Raw(k + 1, frame, detCols, detRows, angDeg, sz, dz, 0.0);
+        }
+        w.writeFinalJson(QStringLiteral("Completed"), totalFrames, true);
+    };
+
+    auto pearsonCorr = [](const std::vector<float> &a, const std::vector<float> &b) -> double {
+        if (a.size() != b.size() || a.empty()) return 0.0;
+        double ma = 0.0, mb = 0.0;
+        for (std::size_t i = 0; i < a.size(); ++i) { ma += a[i]; mb += b[i]; }
+        ma /= static_cast<double>(a.size()); mb /= static_cast<double>(b.size());
+        double num = 0.0, da = 0.0, db = 0.0;
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            const double xa = a[i] - ma, xb = b[i] - mb;
+            num += xa * xb; da += xa * xa; db += xb * xb;
+        }
+        return (da > 1e-18 && db > 1e-18) ? (num / std::sqrt(da * db)) : 0.0;
+    };
+
+    auto loadSliceF32 = [](const QString &path, std::vector<float> *out) -> bool {
+        io::LoadedCtImage img;
+        QString err;
+        if (!io::loadCtImageFile(path, &img, &err, -1, io::ImageDecodeOptions::forBatch()) ||
+            !img.native || img.native->type != io::RawPixelType::Float32) {
+            return false;
+        }
+        const int w = img.native->width, h = img.native->height;
+        out->resize(static_cast<std::size_t>(w) * h);
+        const auto *base = static_cast<const std::uint8_t *>(img.native->nativeDataPtr());
+        const std::size_t stride = img.native->nativeRowStrideBytes();
+        for (int r = 0; r < h; ++r) {
+            std::memcpy(out->data() + static_cast<std::size_t>(r) * w, base + static_cast<std::size_t>(r) * stride,
+                        static_cast<std::size_t>(w) * sizeof(float));
+        }
+        return true;
+    };
+
+    // Part 1: Verify ALL 4 combinations (FirstFrame/Midpoint x Upward/Downward) vs official Float32 export
+    struct Combo {
+        QString dirStr;
+        QString refStr;
+        double zMin, zMax;
+        double centerZ;
+        int checkSliceA, checkSliceB;
+    };
+    const std::vector<Combo> combos = {
+        {QStringLiteral("Upward"), QStringLiteral("FirstFrame"), 8.0, 14.0, 11.0, 5, 6},
+        {QStringLiteral("Downward"), QStringLiteral("FirstFrame"), -14.0, -8.0, -11.0, 5, 6},
+        {QStringLiteral("Upward"), QStringLiteral("Midpoint"), -3.0, 3.0, -1.0, 3, 4},
+        {QStringLiteral("Downward"), QStringLiteral("Midpoint"), -3.0, 3.0, 1.0, 7, 8},
+    };
+    for (std::size_t ci = 0; ci < combos.size(); ++ci) {
+        const auto &cb = combos[ci];
+        const QString archDir = tmp.filePath(QStringLiteral("combo_%1").arg(ci));
+        const QString outOff = tmp.filePath(QStringLiteral("combo_out_%1").arg(ci));
+        ASSERT_TRUE(QDir().mkpath(outOff));
+        // Asymmetric dual spheres: primary sphere at (-3.0, +1.5, centerZ), marker at (+3.5, -2.5, centerZ)
+        const std::vector<Sphere> spheres = {
+            {-3.0, 1.5, cb.centerZ, 2.8, 0.22},
+            {3.5, -2.5, cb.centerZ, 1.5, 0.16},
+        };
+        makeV1HelicalArchive(archDir, QStringLiteral("combo-run-%1").arg(ci), cb.dirStr, cb.refStr, spheres);
+
+        const ReconDatasetInfo scanned = scanReconDataset(archDir);
+        ASSERT_TRUE(scanned.valid && scanned.isSessionV1Archive);
+        ReconGeometry reqG = scanned.detectedGeometry;
+        reqG.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+        reqG.voxelWidthMm = vox;
+        reqG.voxelHeightMm = vox;
+        const ReconRoiBox roi{-8.0, 8.0, -8.0, 8.0, cb.zMin, cb.zMax};
+
+        ReconExportOptions expF32;
+        expF32.outputDir = outOff;
+        expF32.bitDepth = OutputBitDepth::Float32;
+        expF32.autoEstimateWindow = false;
+        expF32.skipExistingSlabs = false;
+        expF32.writeMetadataJson = true;
+
+        const SessionV1ExpectedIdentity id{scanned.sessionV1RunId, scanned.sessionV1Sha256,
+                                           ExpectedDatasetKind::ConfirmedSessionV1};
+        const auto offOut = exportSessionV1OfficialVolume(archDir, reqG, roi, expF32, HardwareProfile::CpuOnly, nullptr, nullptr, id);
+        ASSERT_TRUE(offOut.batchResult.ok) << "ci=" << ci << " err=" << offOut.batchResult.errorText.toStdString();
+        ASSERT_EQ(offOut.batchResult.slicesWritten, 12);
+
+        clearSessionV1PreviewCache();
+        for (const int sliceIdx : {cb.checkSliceA, cb.checkSliceB}) {
+            const double zPhys = cb.zMin + (static_cast<double>(sliceIdx) + 0.5) * vox;
+            const auto prev = reconstructSessionV1PreviewSlice(
+                archDir, reqG, roi, zPhys, HardwareProfile::CpuOnly, id, scanned.cacheIdentityToken);
+            ASSERT_TRUE(prev.slice.ok) << "ci=" << ci << " slice=" << sliceIdx << " err=" << prev.slice.errorText.toStdString();
+            EXPECT_EQ(prev.slice.width, 32);
+            EXPECT_EQ(prev.slice.height, 32);
+            EXPECT_GT(prev.slice.maxVal, 0.05f) << "Preview must NOT be all-zero for ci=" << ci << " slice=" << sliceIdx;
+
+            std::vector<float> offPix;
+            const QString sliceFile = sessionSliceTiffPath(outOff, expF32.filePrefix, sliceIdx);
+            ASSERT_TRUE(loadSliceF32(sliceFile, &offPix));
+            ASSERT_EQ(prev.slice.pixels.size(), offPix.size());
+            float maxDiff = 0.0f;
+            for (std::size_t p = 0; p < offPix.size(); ++p) {
+                maxDiff = std::max(maxDiff, std::abs(prev.slice.pixels[p] - offPix[p]));
+            }
+            EXPECT_LT(maxDiff, 1e-4f) << "ci=" << ci << " slice=" << sliceIdx;
+            EXPECT_GT(pearsonCorr(prev.slice.pixels, offPix), 0.99999) << "ci=" << ci << " slice=" << sliceIdx;
+        }
+    }
+
+    // Part 2: Same-path hot-swap A -> B (Midpoint, identical relative filenames, different runId)
+    //         + consecutive same-B cache reuse verification
+    const QString hotDir = tmp.filePath(QStringLiteral("hot_swap_same_path"));
+    const QString freshBDir = tmp.filePath(QStringLiteral("fresh_b_path"));
+    const std::vector<Sphere> spheresA = {{-3.5, 1.0, -1.0, 2.8, 0.25}, {2.5, -2.5, -1.0, 1.4, 0.14}};
+    const std::vector<Sphere> spheresB = {{+3.5, 1.0, -1.0, 2.8, 0.25}, {-2.5, -2.5, -1.0, 1.4, 0.14}};
+    makeV1HelicalArchive(hotDir, QStringLiteral("run-swap-A"), QStringLiteral("Upward"), QStringLiteral("Midpoint"), spheresA);
+    makeV1HelicalArchive(freshBDir, QStringLiteral("run-swap-B"), QStringLiteral("Upward"), QStringLiteral("Midpoint"), spheresB);
+
+    const ReconRoiBox midRoi{-8.0, 8.0, -8.0, 8.0, -3.0, 3.0};
+    clearSessionV1PreviewCache();
+    const auto scanA = scanReconDataset(hotDir);
+    ASSERT_TRUE(scanA.valid && scanA.isSessionV1Archive);
+    ReconGeometry reqA = scanA.detectedGeometry;
+    reqA.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+    reqA.voxelWidthMm = vox; reqA.voxelHeightMm = vox;
+    const SessionV1ExpectedIdentity idA{scanA.sessionV1RunId, scanA.sessionV1Sha256, ExpectedDatasetKind::ConfirmedSessionV1};
+    const auto prevA = reconstructSessionV1PreviewSlice(hotDir, reqA, midRoi, -1.25, HardwareProfile::CpuOnly, idA, scanA.cacheIdentityToken);
+    ASSERT_TRUE(prevA.slice.ok);
+
+    // Replace hotDir in-place with B (same relative filenames, different runId) WITHOUT manually clearing cache
+    makeV1HelicalArchive(hotDir, QStringLiteral("run-swap-B"), QStringLiteral("Upward"), QStringLiteral("Midpoint"), spheresB);
+    const auto scanB = scanReconDataset(hotDir);
+    ASSERT_TRUE(scanB.valid && scanB.isSessionV1Archive);
+    ASSERT_EQ(scanB.sessionV1RunId, QStringLiteral("run-swap-B"));
+    ReconGeometry reqB = scanB.detectedGeometry;
+    reqB.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+    reqB.voxelWidthMm = vox; reqB.voxelHeightMm = vox;
+    const SessionV1ExpectedIdentity idB{scanB.sessionV1RunId, scanB.sessionV1Sha256, ExpectedDatasetKind::ConfirmedSessionV1};
+
+    const auto hotB1 = reconstructSessionV1PreviewSlice(hotDir, reqB, midRoi, -1.25, HardwareProfile::CpuOnly, idB, scanB.cacheIdentityToken);
+    ASSERT_TRUE(hotB1.slice.ok);
+    EXPECT_EQ(hotB1.previewCacheHits, 0U) << "First preview of reloaded B must NOT hit A's cached frames";
+    // Consecutive preview of SAME B at Z=-0.75 MUST reuse B's cached projections
+    const auto hotB2 = reconstructSessionV1PreviewSlice(hotDir, reqB, midRoi, -0.75, HardwareProfile::CpuOnly, idB, scanB.cacheIdentityToken);
+    ASSERT_TRUE(hotB2.slice.ok);
+    EXPECT_GT(hotB2.previewCacheHits, 0U) << "Consecutive preview of same B must reuse isolated V1 preview cache";
+
+    // Compare against completely fresh B with cleared cache
+    clearSessionV1PreviewCache();
+    const auto scanFreshB = scanReconDataset(freshBDir);
+    const SessionV1ExpectedIdentity idFreshB{scanFreshB.sessionV1RunId, scanFreshB.sessionV1Sha256, ExpectedDatasetKind::ConfirmedSessionV1};
+    const auto freshB1 = reconstructSessionV1PreviewSlice(freshBDir, reqB, midRoi, -1.25, HardwareProfile::CpuOnly, idFreshB, scanFreshB.cacheIdentityToken);
+    const auto freshB2 = reconstructSessionV1PreviewSlice(freshBDir, reqB, midRoi, -0.75, HardwareProfile::CpuOnly, idFreshB, scanFreshB.cacheIdentityToken);
+    ASSERT_TRUE(freshB1.slice.ok && freshB2.slice.ok);
+    EXPECT_EQ(hotB1.slice.pixels, freshB1.slice.pixels);
+    EXPECT_EQ(hotB2.slice.pixels, freshB2.slice.pixels);
+
+    // Verify B differs strongly from A and peak X shifted from left (<16) to right (>16)
+    auto peakCol = [](const std::vector<float> &pix, int w, int h) -> int {
+        float best = -1e30f; int bestC = -1;
+        for (int r = 0; r < h; ++r) {
+            for (int c = 0; c < w; ++c) {
+                const float v = pix[static_cast<std::size_t>(r) * w + c];
+                if (v > best) { best = v; bestC = c; }
+            }
+        }
+        return bestC;
+    };
+    EXPECT_LT(peakCol(prevA.slice.pixels, 32, 32), 16);
+    EXPECT_GT(peakCol(hotB1.slice.pixels, 32, 32), 16);
 }
 
 } // namespace ct::recon

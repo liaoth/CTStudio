@@ -120,11 +120,14 @@ public:
     void setVoxelSizeInUi(double v) { if (voxelSizeSpin_) voxelSizeSpin_->setValue(v); }
     void setUCorInUi(double u) { if (corSpin_) corSpin_->setValue(u); }
     void setVCenterInUi(double v) { if (vCenterSpin_) vCenterSpin_->setValue(v); }
+    void setPreviewZInUi(double zMm) { syncPreviewZUi(zMm); }
+    void setRoiBoxInUi(const recon::ReconRoiBox &roi) { applyRoiToUi(roi); }
     bool isDatasetLoadedInUi() const noexcept { return scanInfo_.valid; }
     void triggerAutoCorInUi() { onRunAutoCor(); }
     void triggerPreviewSliceInUi() { onPreviewSingleSlice(); }
     QSize lastPreviewSliceSizeInUi() const { return lastSlice_.ok ? QSize(lastSlice_.width, lastSlice_.height) : QSize(); }
     std::vector<float> lastPreviewSlicePixelsInUi() const { return lastSlice_.ok ? lastSlice_.pixels : std::vector<float>{}; }
+    QString lastPreviewBackendUsedInUi() const { return lastSlice_.ok ? lastSlice_.backendUsed : QString(); }
     void startStudioExportToDir(const QString &outDir) {
         if (outputDirEdit_) outputDirEdit_->setText(outDir);
         onStartBatchExport();

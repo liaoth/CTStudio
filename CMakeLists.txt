@@ -558,6 +558,7 @@ add_library(ct_recon STATIC
     src/processing/recon/LeapCorCalibrator.cpp
     src/processing/recon/ReconAcquisitionGeometry.cpp
     src/processing/recon/ReconSessionExportBridge.cpp
+    src/processing/recon/ReconSessionPreview.cpp
     src/processing/recon/ReconNonV1PublishInternal.h
     src/processing/recon/ReconNonV1FileProbe.cpp
     src/processing/recon/ReconNonV1StageVerifier.cpp

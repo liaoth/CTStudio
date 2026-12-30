@@ -462,6 +462,7 @@ struct ReconDatasetInfo {
     QString sessionV1RootDir;
     QString sessionV1RunId;
     QString sessionV1Sha256;
+    QString cacheIdentityToken; // Confirmed archive identity + load generation for preview cache isolation
     int sessionPlannedFrameCount = 0;
     double sessionPlannedAngularSpanDeg = 0.0;
     QString directory;
@@ -481,6 +482,7 @@ struct ReconDatasetInfo {
         s.valid = valid;
         s.hasMetadataFile = hasMetadataFile;
         s.directory = directory;
+        s.cacheIdentityToken = cacheIdentityToken;
         s.format = format;
         s.framePaths = framePaths;
         s.frameMappings = frameMappings;

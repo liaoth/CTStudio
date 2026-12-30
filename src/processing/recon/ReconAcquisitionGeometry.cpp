@@ -443,6 +443,7 @@ bool tryScanSessionV1ToDatasetInfo(const QString &sessionDir, ReconDatasetInfo *
     outInfo->sessionV1RootDir = h.runDir;
     outInfo->sessionV1RunId = h.runId;
     outInfo->sessionV1Sha256 = h.rawSessionSha256.trimmed().toLower();
+    outInfo->cacheIdentityToken = QStringLiteral("v1|%1|%2").arg(outInfo->sessionV1RunId, outInfo->sessionV1Sha256);
     outInfo->sessionPlannedFrameCount = h.plannedProjectionCount;
     outInfo->sessionPlannedAngularSpanDeg = h.plannedAngularSpanDeg;
     outInfo->directory = h.runDir;
