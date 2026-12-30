@@ -22,10 +22,17 @@ void bhcStrengthToPolyCoeffs(double strengthPct, double outCoeffs[3]) noexcept;
 // Estimates an approximate 0..100% strength value from polynomial coefficients.
 double bhcPolyCoeffsToStrengthPct(const double coeffs[3]) noexcept;
 
+// Initializes a BeamHardeningConfig from a material preset (sets preset, strengthPct, and polyCoeffs).
+void applyBhcMaterialPreset(BeamHardeningConfig *cfg, BhcMaterialPreset preset) noexcept;
+
 // Resolves effective polynomial coefficients for a BeamHardeningConfig:
-// uses custom polyCoeffs when preset == Custom or polyCoeffs differ from identity,
-// otherwise derives from strengthPct.
+// uses custom polyCoeffs when preset == Custom or polyCoeffs differ from identity at strengthPct == 0,
+// otherwise derives directly from strengthPct (preserving explicit 0% -> identity without falling back to preset).
 void resolveEffectiveBhcPolyCoeffs(const BeamHardeningConfig &cfg, double outCoeffs[3]) noexcept;
+
+// Resolves the pre-2622e4f3 (bdda95ea) polynomial coefficients regardless of cfg.enabled; used solely
+// for backward-compatible resume verification of non-V1 Helical V4 metadata where BHC was disabled.
+void resolveLegacyDisabledBhcPolyCoeffs(const BeamHardeningConfig &cfg, double outCoeffs[3]) noexcept;
 
 // Measures radial cupping error in a reconstructed 2D slice (smaller = flatter/less cupping).
 // Compares outer object rim vs inner object core attenuation inside the detected foreground mask.
@@ -59,5 +66,13 @@ bool loadSingleSinogram2DAttenuation(const ReconDatasetInfo &info,
                                      const std::vector<float> &airField,
                                      std::vector<float> *outAttenuation,
                                      QString *error = nullptr);
+
+// Parses Waygate / Phoenix X-ray .pca scan metadata (PlanarCT CL or CBCT).
+// Returns true when valid FOD/FDD geometry was extracted; sets *isLaminographyOut when Tilt > 0 or [PlanarCTReco] present.
+bool parsePhoenixPcaGeometry(const QString &pcaPath,
+                             ReconGeometry *geom,
+                             ReconRoiBox *suggestedRoiOut,
+                             bool *isLaminographyOut,
+                             QString *summaryOut = nullptr);
 
 } // namespace ct::recon

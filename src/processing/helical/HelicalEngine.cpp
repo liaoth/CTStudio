@@ -381,6 +381,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     const bool trackMeta = exportOpts.writeMetadataJson || exportOpts.skipExistingSlabs;
     QJsonObject baseMetaRoot;
     std::mutex metaMu;
+    std::vector<int> skippedIdx, recomputedIdx;
     if (trackMeta) {
         res.metadataJsonPath = QDir(exportOpts.outputDir).filePath(QStringLiteral("recon_metadata.json"));
         baseMetaRoot = buildReconMetadataJsonObject(info, params, roi, airField, exportOpts, sched, fMin, fMax,
@@ -407,6 +408,10 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     res.backendUsed = sched.summaryText;
 
     const OfflineSlabLedger initialLedger = ledger;
+    const HelicalSlabStreamHook testStreamHook = snapshotHelicalSlabStreamHookForTest();
+    auto verifiedBatchCache = (sched.batchProjCacheBudgetBytes > 0)
+                                  ? std::make_shared<VerifiedProjectionCache>(sched.batchProjCacheBudgetBytes)
+                                  : std::shared_ptr<VerifiedProjectionCache>{};
     auto workerLoop = [&](int workerIdx) {
 #ifdef CT_HELICAL_CUDA
         std::unique_ptr<cuda::HelicalCudaSession> gpuSess;
@@ -475,6 +480,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
             if (exportOpts.skipExistingSlabs && hasMatchingResumeMeta &&
                 verifyCommittedSlabOnDisk(initialLedger, exportOpts.outputDir, exportOpts.filePrefix,
                                           zIdx0, curNz, nx, ny, exportOpts.bitDepth)) {
+                { std::lock_guard<std::mutex> lk(metaMu); for (int k = 0; k < curNz; ++k) skippedIdx.push_back(zIdx0 + k); }
                 skippedSlices.fetch_add(curNz);
                 const int doneS = completedSlabs.fetch_add(1) + 1;
                 if (progressCb) {
@@ -503,45 +509,36 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
             for (int j = 0; j < nViews; ++j) fetchIndices.push_back(kLo + j);
             fetchIndices.push_back(std::min(params.totalFrames - 1, kLo + nViews));
 
-            const bool enableCache = (sched.batchProjCacheBudgetBytes > 0);
+            const bool enableCache = (verifiedBatchCache != nullptr);
+            if (testStreamHook) testStreamHook(s, -1);
             ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, enableCache, cancelFlag,
                                             /*forceExactFloat32Cache=*/true,
                                             sched.batchProjCacheBudgetBytes, readersPerWorker,
-                                            sched.prefetchQueueDepth, &expectedFrameRecords);
+                                            sched.prefetchQueueDepth, &expectedFrameRecords, verifiedBatchCache);
 
             std::size_t slabCacheHits = 0;
             std::size_t slabTotalFetches = 1;
 #ifdef CT_HELICAL_CUDA
             if (gpuSess) {
                 gpuSess->resetVolume();
-                std::string gErr;
-                QString ioErr;
+                std::string gErr; QString ioErr; bool streamCanceled = false;
                 std::shared_ptr<const std::vector<float>> f0;
-                if (!stream.next(0, &f0, &ioErr) || !gpuSess->uploadAndPreprocess(f0->data(), 0, &gErr)) {
-                    setError(!ioErr.isEmpty() ? ioErr : QString::fromStdString(gErr));
-                    return;
-                }
+                if (testStreamHook) testStreamHook(s, 0);
+                if (!stream.next(0, &f0, &ioErr, &streamCanceled)) { if (!streamCanceled) setError(ioErr); return; }
+                if (!gpuSess->uploadAndPreprocess(f0->data(), 0, &gErr)) { setError(QString::fromStdString(gErr)); return; }
                 int prevSlot = 0;
                 for (int j = 0; j < nViews; ++j) {
                     if (failed.load() || (cancelFlag && cancelFlag->load())) return;
                     const int k = kLo + j;
                     std::shared_ptr<const std::vector<float>> f1;
-                    if (!stream.next(static_cast<std::size_t>(j + 1), &f1, &ioErr)) {
-                        setError(ioErr);
-                        return;
-                    }
+                    if (testStreamHook) testStreamHook(s, j + 1);
+                    if (!stream.next(static_cast<std::size_t>(j + 1), &f1, &ioErr, &streamCanceled)) { if (!streamCanceled) setError(ioErr); return; }
                     const int nextSlot = 1 - prevSlot;
-                    if (!gpuSess->uploadAndPreprocess(f1->data(), nextSlot, &gErr)) {
-                        setError(QString::fromStdString(gErr));
-                        return;
-                    }
+                    if (!gpuSess->uploadAndPreprocess(f1->data(), nextSlot, &gErr)) { setError(QString::fromStdString(gErr)); return; }
                     double ang = 0.0, zSrc = 0.0;
                     computeViewPose(params, k, &ang, &zSrc);
                     if (!gpuSess->filterAndBackprojectSlab(prevSlot, nextSlot, ang, zSrc, roi.xMinMm, roi.yMinMm, z0,
-                                                           params.voxelSizeMm, tables.uCorPx, &gErr)) {
-                        setError(QString::fromStdString(gErr));
-                        return;
-                    }
+                                                           params.voxelSizeMm, tables.uCorPx, &gErr)) { setError(QString::fromStdString(gErr)); return; }
                     prevSlot = nextSlot;
                     if (progressCb && ((j + 1) % 60 == 0 || j + 1 == nViews)) {
                         ReconProgress pr;
@@ -614,19 +611,15 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
                 std::fill(cpuVolPtr, cpuVolPtr + static_cast<std::size_t>(curNz) * sliceStride, 0.0f);
                 std::shared_ptr<const std::vector<float>> f0, f1;
                 std::vector<float> p0, p1, filt;
-                QString err;
-                if (!stream.next(0, &f0, &err)) {
-                    setError(err);
-                    return;
-                }
+                QString err; bool streamCanceled = false;
+                if (testStreamHook) testStreamHook(s, 0);
+                if (!stream.next(0, &f0, &err, &streamCanceled)) { if (!streamCanceled) setError(err); return; }
                 preprocessProjectionCpu(f0->data(), airField.data(), params, &p0);
                 for (int j = 0; j < nViews; ++j) {
                     if (failed.load() || (cancelFlag && cancelFlag->load())) return;
                     const int k = kLo + j;
-                    if (!stream.next(static_cast<std::size_t>(j + 1), &f1, &err)) {
-                        setError(err);
-                        return;
-                    }
+                    if (testStreamHook) testStreamHook(s, j + 1);
+                    if (!stream.next(static_cast<std::size_t>(j + 1), &f1, &err, &streamCanceled)) { if (!streamCanceled) setError(err); return; }
                     preprocessProjectionCpu(f1->data(), airField.data(), params, &p1);
                     filterPairKatsevichCpu(p0.data(), p1.data(), params, tables, sched.cpuWorkerThreads, &filt);
                     double ang = 0.0, zSrc = 0.0;
@@ -658,7 +651,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
             const int slabHitPct = static_cast<int>(100.0 * static_cast<double>(slabCacheHits) / static_cast<double>(slabTotalFetches));
             auto runSlabWrite = [&failed, &u16WriteBufs, &f32WriteBufs, &params, &slicePathFor, &setError,
                                  &writtenSlices, &skippedSlices, &completedSlabs, &progressCb, &totalTimer,
-                                 &metaMu, &ledger, &baseMetaRoot, &res, &exportOpts, trackMeta,
+                                 &metaMu, &ledger, &recomputedIdx, &baseMetaRoot, &res, &exportOpts, trackMeta,
                                  writersPerWorker, isU16Out, sliceStride, nx, ny, numSlabs, totalSlices,
                                  writeBufIdx, zIdx0, curNz, nViews, slabMsPerView, slabHitPct]() {
                 std::atomic<int> nextWrite{0};
@@ -697,10 +690,8 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
                     QString cErr;
                     if (!computeAndCommitSlabSlices(res.metadataJsonPath, baseMetaRoot, &ledger,
                                                     exportOpts.outputDir, exportOpts.filePrefix,
-                                                    zIdx0, curNz, &cErr)) {
-                        setError(cErr);
-                        return;
-                    }
+                                                    zIdx0, curNz, &cErr)) { setError(cErr); return; }
+                    for (int k = 0; k < curNz; ++k) recomputedIdx.push_back(zIdx0 + k);
                 }
                 writtenSlices.fetch_add(curNz);
                 const int doneS = completedSlabs.fetch_add(1) + 1;
@@ -737,14 +728,18 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     workers.reserve(static_cast<std::size_t>(numWorkers));
     for (int w = 0; w < numWorkers; ++w) workers.emplace_back(workerLoop, w);
     for (auto &th : workers) th.join();
-    clearProjectionMemoryCache();
+    verifiedBatchCache.reset();
 
     res.slicesWritten = writtenSlices.load();
     res.slicesSkipped = skippedSlices.load();
     res.elapsedSec = static_cast<double>(totalTimer.elapsed()) * 0.001;
-    res.canceled = (cancelFlag && cancelFlag->load());
+    res.canceled = !failed.load() && (cancelFlag && cancelFlag->load());
     res.errorText = firstError;
     res.ok = !failed.load() && !res.canceled;
+    if (trackMeta && (res.ok || res.canceled)) {
+        populateExecutionProofFromLedger(&res.executionProof, info.directory, verifiedJobSig, verifiedContentDigest,
+                                         nx, ny, totalSlices, exportOpts.bitDepth, ledger, skippedIdx, recomputedIdx);
+    }
 
     {
         auto &snap = lastRunSnapshot();

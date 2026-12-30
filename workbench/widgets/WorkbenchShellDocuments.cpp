@@ -656,4 +656,81 @@ bool WorkbenchShell::splitDocumentRelative(const QString &instanceId,
     return activateDocument(instanceId);
 }
 
+void WorkbenchShell::setupRibbonCollapse() {
+    auto *ribbon = d_->window ? d_->window->ribbonBar() : nullptr;
+    if (!ribbon) return;
+    ribbon->setTabDoubleClickToMinimumMode(true);
+    auto *rightGroup = ribbon->activeRightButtonGroup();
+    if (rightGroup) {
+        rightGroup->setObjectName(QStringLiteral("RibbonRightButtonGroup"));
+        rightGroup->setIconSize(QSize(14, 14));
+        d_->ribbonCollapseAction = new QAction(this);
+        d_->ribbonCollapseAction->setObjectName(QStringLiteral("RibbonCollapseAction"));
+        connect(d_->ribbonCollapseAction, &QAction::triggered, this, [this]() {
+            setRibbonCollapsed(!isRibbonCollapsed());
+        });
+        rightGroup->addAction(d_->ribbonCollapseAction);
+        if (auto *btn = rightGroup->widgetForAction(d_->ribbonCollapseAction)) {
+            btn->setObjectName(QStringLiteral("RibbonCollapseButton"));
+            btn->setFixedSize(26, 24);
+            btn->setCursor(Qt::PointingHandCursor);
+#if SARIBBON_USE_3RDPARTY_FRAMELESSHELPER
+            if (d_->window) {
+                d_->window->setFramelessHitTestVisible(rightGroup, true);
+                d_->window->setFramelessHitTestVisible(btn, true);
+            }
+#endif
+        }
+    }
+
+    d_->ribbonCollapseShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+F1")), d_->window);
+    d_->ribbonCollapseShortcut->setContext(Qt::WindowShortcut);
+    connect(d_->ribbonCollapseShortcut, &QShortcut::activated, this, [this]() {
+        setRibbonCollapsed(!isRibbonCollapsed());
+    });
+
+    connect(ribbon, &SARibbonBar::ribbonModeChanged, this, [this](SARibbonBar::RibbonMode mode) {
+        const bool collapsed = (mode == SARibbonBar::MinimumRibbonMode);
+        d_->settings.setValue(QStringLiteral("shell"), QStringLiteral("ribbonCollapsed"), collapsed);
+        syncRibbonCollapseUi();
+        emit ribbonCollapsedChanged(collapsed);
+    });
+
+    const bool savedCollapsed =
+        d_->settings.value(QStringLiteral("shell"), QStringLiteral("ribbonCollapsed"), false).toBool();
+    if (savedCollapsed) {
+        ribbon->setMinimumMode(true);
+    }
+    syncRibbonCollapseUi();
+}
+
+void WorkbenchShell::syncRibbonCollapseUi() {
+    if (!d_->ribbonCollapseAction) return;
+    const bool collapsed = isRibbonCollapsed();
+    QIcon icon = collapsed ? d_->chromeIcons.ribbonExpand : d_->chromeIcons.ribbonCollapse;
+    if (icon.isNull() && d_->window) {
+        icon = d_->window->style()->standardIcon(
+            collapsed ? QStyle::SP_TitleBarUnshadeButton : QStyle::SP_TitleBarShadeButton);
+    }
+    d_->ribbonCollapseAction->setIcon(icon);
+    d_->ribbonCollapseAction->setText(collapsed ? tr("Expand the Ribbon") : tr("Collapse the Ribbon"));
+    d_->ribbonCollapseAction->setToolTip(
+        collapsed ? tr("Expand the Ribbon (Ctrl+F1)") : tr("Collapse the Ribbon (Ctrl+F1)"));
+}
+
+void WorkbenchShell::setRibbonCollapsed(bool collapsed) {
+    auto *ribbon = d_->window ? d_->window->ribbonBar() : nullptr;
+    if (!ribbon) return;
+    if (ribbon->isMinimumMode() == collapsed) {
+        syncRibbonCollapseUi();
+        return;
+    }
+    ribbon->setMinimumMode(collapsed);
+}
+
+bool WorkbenchShell::isRibbonCollapsed() const {
+    auto *ribbon = d_->window ? d_->window->ribbonBar() : nullptr;
+    return ribbon && ribbon->isMinimumMode();
+}
+
 } // namespace workbench

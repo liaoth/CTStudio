@@ -4,6 +4,7 @@
 #include "io/CtImageCodec.h"
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconRouter.h"
+#include "processing/recon/ReconSessionExportBridge.h"
 #include "ui/components/ImageCanvas.h"
 #include "ui/components/UiPrimitives.h"
 #include "ui/theme/IconManager.h"
@@ -276,6 +277,8 @@ void HelicalReconStudioDialog::buildBatchQueueTab() {
             entry.enabled = checked;
         } else if (c == 3) {
             entry.autoCor = checked;
+            entry.centerPolicy = checked ? recon::ReconCenterPolicy::AutoCalibrate
+                                         : recon::ReconCenterPolicy::ManualFixed;
             if (!checked && entry.manualCorPx <= 0.01) {
                 entry.manualCorPx = (entry.calibratedCorPx > 0.01) ? entry.calibratedCorPx
                                                                    : ((entry.initialCorPx > 0.01) ? entry.initialCorPx : corSpin_->value());
@@ -336,6 +339,15 @@ void HelicalReconStudioDialog::addScanDirectoriesToBatchQueue(const QStringList 
             item.manualCorPx = item.initialCorPx;
             item.manualRoi = probe.suggestedRoi;
             item.summaryText = probe.metadataSourceSummary;
+            if (probe.isSessionV1Archive) {
+                item.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedSessionV1;
+                item.expectedSessionV1RunId = probe.sessionV1RunId;
+                item.expectedSessionV1Sha256 = probe.sessionV1Sha256;
+            } else {
+                item.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedNonV1;
+                item.expectedSessionV1RunId.clear();
+                item.expectedSessionV1Sha256.clear();
+            }
         } else {
             item.state = recon::BatchQueueItemState::Failed;
             item.errorText = probe.errorText;
@@ -386,9 +398,14 @@ void HelicalReconStudioDialog::updateBatchQueueRow(int row) {
                                   : (it.hasMetadataFile ? ct::i18n::tr("Auto") : ct::i18n::tr("Needs Params"));
     batchQueueTable_->setItem(row, 2, ui::makeReadOnlyItem(paramText));
 
-    auto *autoCorItem = new QTableWidgetItem(it.autoCor ? ct::i18n::tr("Auto") : ct::i18n::tr("Manual"));
+    const QString corModeText =
+        (it.centerPolicy == recon::ReconCenterPolicy::AcquisitionGeometryDirect)
+            ? ct::i18n::tr("AcqGeom")
+            : (it.autoCor ? ct::i18n::tr("Auto") : ct::i18n::tr("Manual"));
+    auto *autoCorItem = new QTableWidgetItem(corModeText);
     autoCorItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
-    autoCorItem->setCheckState(it.autoCor ? Qt::Checked : Qt::Unchecked);
+    autoCorItem->setCheckState(it.autoCor && it.centerPolicy != recon::ReconCenterPolicy::AcquisitionGeometryDirect
+                                   ? Qt::Checked : Qt::Unchecked);
     batchQueueTable_->setItem(row, 3, autoCorItem);
 
     QString roiCellText = it.autoRoi ? ct::i18n::tr("Auto") : ct::i18n::tr("Manual");
@@ -534,6 +551,8 @@ void HelicalReconStudioDialog::onBatchRemoveSelected() {
     const int r = batchQueueTable_ ? batchQueueTable_->currentRow() : -1;
     if (r < 0 || r >= static_cast<int>(batchQueueItems_.size())) return;
     batchQueueItems_.erase(batchQueueItems_.begin() + r);
+    // Detach queue-row binding only; keep baseGeometry_ intact for whatever projection
+    // dataset remains loaded in the Studio (onBatchSaveConfigToRow isolates target TX).
     if (editingBatchRow_ == r) editingBatchRow_ = -1;
     else if (editingBatchRow_ > r) --editingBatchRow_;
     refreshBatchQueueTable();
@@ -564,14 +583,22 @@ void HelicalReconStudioDialog::loadBatchItemForEditing(int row) {
     editingBatchRow_ = row;
     const auto &it = batchQueueItems_[static_cast<std::size_t>(row)];
     if (it.useCustomGeometry) {
-        applyGeometryToUi(it.customGeometry);
-        if (!it.autoCor && it.manualCorPx > 0.01) corSpin_->setValue(it.manualCorPx);
+        recon::ReconGeometry g = it.customGeometry;
+        g.centerPolicy = it.centerPolicy;
+        applyGeometryToUi(g);
+        if (it.centerPolicy == recon::ReconCenterPolicy::ManualFixed && it.manualCorPx > 0.01) {
+            corSpin_->setValue(it.manualCorPx);
+        }
         if (!it.autoRoi && it.manualRoi.widthMm() > 1e-4 && it.manualRoi.heightMm() > 1e-4 &&
             it.manualRoi.depthMm() > 1e-4) {
             applyRoiToUi(it.manualRoi);
         }
         keepUiParamsOnNextLoad_ = true;
     } else {
+        if (centerPolicyCombo_) {
+            const int idx = centerPolicyCombo_->findData(static_cast<int>(it.centerPolicy));
+            if (idx >= 0) centerPolicyCombo_->setCurrentIndex(idx);
+        }
         keepUiParamsOnNextLoad_ = false;
     }
     pendingBatchEditApply_ = true;
@@ -588,18 +615,72 @@ void HelicalReconStudioDialog::onBatchSaveConfigToRow() {
     if (row < 0 || row >= static_cast<int>(batchQueueItems_.size())) return;
 
     auto &it = batchQueueItems_[static_cast<std::size_t>(row)];
-    const recon::ReconGeometry g = readGeometryFromUi();
+    recon::ReconGeometry g = readGeometryFromUi();
+    // Always restore authoritative per-scan TX stage offset & scan-kind from the target row's own archive
+    // so an earlier "Apply to All" or another scan's UI state can NEVER erase or cross-contaminate TX!
+    const auto probe = recon::scanReconDataset(it.inputDir, g.forceRawBinary);
+    if (probe.valid && (probe.isSessionV1Archive || probe.detectedGeometry.txOffset.enabled ||
+                        std::abs(probe.detectedGeometry.txOffset.mechanicalOffsetMm()) > 1e-6)) {
+        recon::applySharedTemplatePreservingScanHardware(g, probe, &g, /*preserveVoxelAndManualCenter=*/true);
+    } else if (probe.valid && probe.hasMetadataFile &&
+               (g.txOffset.enabled || std::abs(g.txOffset.mechanicalOffsetMm()) > 1e-6)) {
+        g.txOffset = recon::TxOffsetConfig{};
+        g.offsetScan = probe.detectedGeometry.offsetScan;
+    } else if (!probe.valid) {
+        if (it.useCustomGeometry) {
+            g.txOffset = it.customGeometry.txOffset;
+        } else if (row != editingBatchRow_) {
+            g.txOffset = recon::TxOffsetConfig{};
+        }
+    }
+    // Bind confirmed archive identity to the queue row: when saving the row actively loaded in
+    // Studio, adopt the loaded scanInfo_ identity (clearing stale v1 binding if the operator
+    // explicitly reloaded this row as a non-v1 dataset such as plain TIFF and re-confirmed it);
+    // otherwise preserve any previously confirmed identity (initializing from probe only if unset).
+    const bool matchesLoadedStudioRow =
+        scanInfo_.valid && isLoadedInputMatchingCurrentDir() &&
+        (QDir::cleanPath(it.inputDir) == QDir::cleanPath(scanInputRootDir_) ||
+         QDir::cleanPath(it.inputDir) == QDir::cleanPath(scanInfo_.directory) ||
+         (scanInfo_.isSessionV1Archive && !scanInfo_.sessionV1RootDir.isEmpty() &&
+          QDir::cleanPath(it.inputDir) == QDir::cleanPath(scanInfo_.sessionV1RootDir)));
+    if (matchesLoadedStudioRow) {
+        if (scanInfo_.isSessionV1Archive) {
+            it.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedSessionV1;
+            it.expectedSessionV1RunId = scanInfo_.sessionV1RunId;
+            it.expectedSessionV1Sha256 = scanInfo_.sessionV1Sha256;
+        } else {
+            it.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedNonV1;
+            it.expectedSessionV1RunId.clear();
+            it.expectedSessionV1Sha256.clear();
+        }
+    } else if (!it.expectedIdentity().hasExpectation() && probe.valid) {
+        if (probe.isSessionV1Archive) {
+            it.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedSessionV1;
+            it.expectedSessionV1RunId = probe.sessionV1RunId;
+            it.expectedSessionV1Sha256 = probe.sessionV1Sha256;
+        } else {
+            it.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedNonV1;
+            it.expectedSessionV1RunId.clear();
+            it.expectedSessionV1Sha256.clear();
+        }
+    }
     const double curCor = corSpin_->value();
     const recon::ReconRoiBox curRoi = readRoiFromUi();
 
+    // Single source of truth for centerPolicy <-> autoCor round-trip synchronization:
+    // strictly honor the operator's selected Center Mode dropdown (Auto / Direct / Manual).
+    const recon::ReconCenterPolicy effPolicy = g.centerPolicy;
+    g.centerPolicy = effPolicy;
+
     it.useCustomGeometry = true;
     it.customGeometry = g;
+    it.centerPolicy = effPolicy;
+    it.autoCor = (effPolicy == recon::ReconCenterPolicy::AutoCalibrate);
     it.inferredModality = g.modality;
     it.manualCorPx = curCor;
     it.manualRoi = curRoi;
 
     if (row == editingBatchRow_) {
-        if (std::abs(curCor - editingLoadedCorPx_) > 1e-3) it.autoCor = false;
         const bool roiChanged =
             std::abs(curRoi.xMinMm - editingLoadedRoi_.xMinMm) > 1e-3 ||
             std::abs(curRoi.xMaxMm - editingLoadedRoi_.xMaxMm) > 1e-3 ||
@@ -619,22 +700,23 @@ void HelicalReconStudioDialog::onBatchSaveConfigToRow() {
     } else {
         it.volumeDimsText.clear();
     }
-    if (it.state == recon::BatchQueueItemState::Failed) {
-        const auto probe = recon::scanReconDataset(it.inputDir, g.forceRawBinary);
-        if (probe.valid) {
-            it.frameCount = static_cast<int>(probe.framePaths.size());
-            it.state = recon::BatchQueueItemState::Pending;
-            it.errorText.clear();
-        }
+    if (it.state == recon::BatchQueueItemState::Failed && probe.valid) {
+        it.frameCount = static_cast<int>(probe.framePaths.size());
+        it.state = recon::BatchQueueItemState::Pending;
+        it.errorText.clear();
     }
     updateBatchQueueRow(row);
     updateBatchQueueControls();
     if (telemetryLabel_) {
+        const QString corModeStr =
+            (it.centerPolicy == recon::ReconCenterPolicy::AcquisitionGeometryDirect)
+                ? ct::i18n::tr("AcqGeom")
+                : (it.autoCor ? ct::i18n::tr("Auto") : QStringLiteral("%1 px").arg(it.manualCorPx, 0, 'f', 2));
         telemetryLabel_->setText(
             ct::i18n::tr("Saved Studio config to queue item #%1 (%2): COR=%3 · ROI=%4")
                 .arg(row + 1)
                 .arg(it.displayName)
-                .arg(it.autoCor ? ct::i18n::tr("Auto") : QStringLiteral("%1 px").arg(it.manualCorPx, 0, 'f', 2))
+                .arg(corModeStr)
                 .arg(it.autoRoi ? ct::i18n::tr("Auto") : it.volumeDimsText));
     }
 }
@@ -643,17 +725,35 @@ void HelicalReconStudioDialog::onBatchApplyGeometryToAll() {
     if (busy_ || batchQueueItems_.empty()) return;
     const recon::ReconGeometry tpl = readGeometryFromUi();
     for (auto &it : batchQueueItems_) {
-        recon::ReconGeometry g = tpl;
-        if (it.initialCorPx > 0.01 && g.detCols == it.customGeometry.detCols) {
-            g.uCorPx = it.initialCorPx;
+        const auto probe = recon::scanReconDataset(it.inputDir, tpl.forceRawBinary);
+        recon::ReconGeometry g;
+        recon::applySharedTemplatePreservingScanHardware(tpl, probe, &g);
+        if (!probe.valid && it.useCustomGeometry) {
+            g.txOffset = it.customGeometry.txOffset;
+            g.offsetScan = it.customGeometry.offsetScan;
         }
+        g.centerPolicy = tpl.centerPolicy;
         it.useCustomGeometry = true;
         it.customGeometry = g;
+        it.centerPolicy = tpl.centerPolicy;
+        it.autoCor = (tpl.centerPolicy == recon::ReconCenterPolicy::AutoCalibrate);
         it.inferredModality = g.modality;
-        if (it.state == recon::BatchQueueItemState::Failed) {
-            const auto probe = recon::scanReconDataset(it.inputDir, g.forceRawBinary);
-            if (probe.valid) {
-                it.frameCount = static_cast<int>(probe.framePaths.size());
+        if (probe.valid) {
+            it.frameCount = static_cast<int>(probe.framePaths.size());
+            it.initialCorPx = g.uCorPx;
+            it.initialVCenterPx = g.vCenterPx;
+            if (!it.expectedIdentity().hasExpectation()) {
+                if (probe.isSessionV1Archive) {
+                    it.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedSessionV1;
+                    it.expectedSessionV1RunId = probe.sessionV1RunId;
+                    it.expectedSessionV1Sha256 = probe.sessionV1Sha256;
+                } else {
+                    it.expectedDatasetKind = recon::ExpectedDatasetKind::ConfirmedNonV1;
+                    it.expectedSessionV1RunId.clear();
+                    it.expectedSessionV1Sha256.clear();
+                }
+            }
+            if (it.state == recon::BatchQueueItemState::Failed) {
                 it.state = recon::BatchQueueItemState::Pending;
                 it.errorText.clear();
             }

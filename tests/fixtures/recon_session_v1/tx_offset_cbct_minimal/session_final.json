@@ -1,0 +1,14 @@
+{
+  "schema": "ctstudio-recon-session-final/v1",
+  "schemaVersion": 1,
+  "runId": "fixture_tx_offset_cbct_001",
+  "status": "Completed",
+  "scanSessionSha256": "b675affab02edf0e14f34c724e5b896f6b6df0bc2441d2a5e1abef9373f97862",
+  "committedLogSha256": "2f022d97a0f3808a3f83a226b3388e921e12779bc32d6b2d3879d207acb90187",
+  "plannedProjectionCount": 4,
+  "committedUniqueCount": 4,
+  "missingIndices": [],
+  "untrustedPoseCount": 0,
+  "publishable": true,
+  "abortReason": ""
+}

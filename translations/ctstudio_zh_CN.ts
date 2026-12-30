@@ -1528,6 +1528,14 @@ Unable to preview</source>
         <translation>恢复默认</translation>
     </message>
     <message>
+        <source>Collapse Ribbon</source>
+        <translation>折叠功能区</translation>
+    </message>
+    <message>
+        <source>Collapse or expand the Ribbon command bar (Ctrl+F1)</source>
+        <translation>折叠或展开功能区命令栏 (Ctrl+F1)</translation>
+    </message>
+    <message>
         <source>Restore Layout</source>
         <translation>恢复布局</translation>
     </message>
@@ -5554,6 +5562,8 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Reconstructing Slice...</source><translation>正在重建单层...</translation></message>
     <message><source>%1×%2 · Z=%3 mm · COR=%4 px · %5 (%6 s) · [%7, %8]</source><translation>%1×%2 · Z=%3 mm · COR=%4 px · %5（%6 秒）· [%7, %8]</translation></message>
     <message><source>Preview Ready</source><translation>预览完成</translation></message>
+    <message><source>Preview Ready (Deferred Artifacts)</source><translation>预览完成（含延后伪影项）</translation></message>
+    <message><source> · Deferred (pending full scan): %1</source><translation> · 暂未应用（需全帧完成）：%1</translation></message>
     <message><source>Preview Failed</source><translation>预览失败</translation></message>
     <message><source>Exporting...</source><translation>正在全量导出...</translation></message>
     <message><source>Helical CT Volume Reconstruction</source><translation>螺旋 CT 全量切片重建</translation></message>
@@ -5567,6 +5577,7 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Inspecting COR = %1 px (zoom/pan preserved across tiles; click 'Preview Slice' for 1x full res)</source><translation>正在放大查看 COR = %1 px（切换候选保持缩放位置；点击“单层预览”可看 1× 全分辨率）</translation></message>
     <message><source>COR calibrated: %1 · Click tiles below to zoom-compare edges</source><translation>COR 自动标定完成：%1 · 滚轮放大边缘并点击下方缩略图可即时切换对比</translation></message>
     <message><source>COR Candidate</source><translation>COR 候选预览</translation></message>
+    <message><source>COR Candidate Visual Strip</source><translation>COR 候选切片对比条</translation></message>
     <message><source>COR = %1 px · %2×%3 · Z=%4 mm · S=%5 (scroll to zoom, click tiles below to compare)</source><translation>COR = %1 px · %2×%3 · Z=%4 mm · 锐度 S=%5（滚轮可放大边缘，点选下方缩略图即时对比）</translation></message>
     <message><source>Collapse COR Strip</source><translation>收起对比条</translation></message>
     <message><source>Expand COR Strip</source><translation>展开对比条</translation></message>
@@ -5605,6 +5616,22 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Dark / Air / COR</source><translation>校正/COR</translation></message>
     <message><source>Dark Field Mode</source><translation>暗场模式</translation></message>
     <message><source>Detector Center (v)</source><translation>探测器纵向中心 (v)</translation></message>
+    <message><source>Auto Image Calibration (vCenter + COR)</source><translation>自动图像标定（纵向主点 + COR）</translation></message>
+    <message><source>Acquisition Geometry (Direct)</source><translation>采集几何直用（免标定）</translation></message>
+    <message><source>Use Acquisition Geometry (Raw Size + ROI, No Search)</source><translation>使用采集几何（原图尺寸 + ROI，免图像标定）</translation></message>
+    <message><source>Acquisition Geometry Direct: image search disabled (u/v locked).</source><translation>采集几何直用：已禁用图像搜索（u/v 已锁定）。</translation></message>
+    <message><source>Manual fixed u/v mode (no image search).</source><translation>手动固定 u/v 模式（不跑图像搜索）。</translation></message>
+    <message><source>Manual Fixed (u / v)</source><translation>手动固定（u / v）</translation></message>
+    <message><source>Source: Auto / Manual</source><translation>来源：自动 / 手动</translation></message>
+    <message><source>Center Mode</source><translation>中心标定模式</translation></message>
+    <message><source>Center Source</source><translation>中心来源与数值</translation></message>
+    <message><source>Acquisition Geometry Direct (load scan with raw size + ROI)</source><translation>采集几何直用（请加载含原图尺寸与 ROI 的扫描目录）</translation></message>
+    <message><source>%1 · u=%2 px, v=%3 px</source><translation>%1 · u=%2 px，v=%3 px</translation></message>
+    <message><source>Auto Image Calibration</source><translation>自动图像标定</translation></message>
+    <message><source>Manual Fixed</source><translation>手动固定</translation></message>
+    <message><source>Acquisition Geometry Direct mode is active: image-based vCenter/COR search is disabled.</source><translation>当前为「使用采集几何（免图像标定）」模式：已禁跑图像纵向主点与 COR 搜索。</translation></message>
+    <message><source>Invalid Geometry</source><translation>几何参数无效</translation></message>
+    <message><source>AcqGeom</source><translation>采集几何</translation></message>
     <message><source>Detector Tilt</source><translation>探测器平面倾角</translation></message>
     <message><source>Dual-Material Iterative (Unavailable)</source><translation>双材料迭代 iBHC（未启用）</translation></message>
     <message><source>Enable Beam Hardening Correction (BHC)</source><translation>启用射束硬化修正（BHC）</translation></message>
@@ -5797,6 +5824,10 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Dual Color (Cyan Primary + Amber Mirrored)</source><translation>双色叠加 (青=主视角 + 橙=镜像)</translation></message>
     <message><source>Primary Angles Only</source><translation>仅主视角</translation></message>
     <message><source>Mirrored Opposite Only</source><translation>仅镜像对向</translation></message>
+    <message><source>Reload Required</source><translation>需重新加载</translation></message>
+    <message><source>Loading new directory...</source><translation>正在加载新目录...</translation></message>
+    <message><source>Input directory is not loaded or failed to load; please reload a valid dataset first.</source><translation>输入目录尚未成功加载或加载失败，请先重新加载有效数据集。</translation></message>
+    <message><source>Queued row archive changed on disk: loaded fresh geometry &amp; default ROI; please re-confirm ROI and save row.</source><translation>队列行对应归档已在磁盘变更：已载入新归档默认几何与 ROI，请重新核对 ROI 并保存该行。</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

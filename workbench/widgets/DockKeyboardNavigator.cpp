@@ -35,6 +35,7 @@ void WorkbenchShell::setChromeIcons(const ChromeIcons &icons) {
         d_->documentHost->addButton()->setIcon(icons.addDocument);
     for (const auto &document : d_->documents)
         if (document.dock) decorateDocumentTab(document.dock);
+    syncRibbonCollapseUi();
 }
 
 void WorkbenchShell::setInterfaceScale(int percent) {

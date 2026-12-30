@@ -653,9 +653,9 @@ void ImageModule::setActiveToolMode(ImageCanvas::ToolMode mode) {
     activeToolMode_ = mode;
     auto *img = activeImage();
     if (!img || !img->canvas()) {
-        detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Please open or select an image window first"), true);
-        syncActiveImageUi();
-        return;
+        if (mode != ImageCanvas::ToolMode::Pan)
+            detail::reportModuleStatus(shell_, QCoreApplication::translate("CtStudio", "Please open or select an image window first"), true);
+        syncActiveImageUi(); return;
     }
     img->canvas()->setToolMode(mode);
     if (mode == ImageCanvas::ToolMode::Profile) {
@@ -949,7 +949,7 @@ void ImageModule::registerWith(workbench::WorkbenchContext &context) {
         fileExplorer_, {DockLocation::Left, QStringLiteral("explorer"), 248, 240});
     ensureToolPanelsRegistered(context);
 
-    buildImageRibbon(context);
+    buildImageRibbon(context); registerReconStudioAndWorkspaceExtras(context);
 
     auto *guide = new EmptyWorkspaceGuideWidget(shell_, alive_);
     shell_.setEmptyWorkspaceWidget(guide);

@@ -234,6 +234,7 @@ QString computeReconJobSignatureFromDigest(const DatasetScanInfo &info, const He
     addInt(params.projsPerTurn);
     addInt(params.totalFrames);
     addDbl(params.uCorPx);
+    addDbl(params.effectiveVCenterPx());
     addInt(static_cast<int>(params.rotationDir));
     addInt(static_cast<int>(params.helicalDir));
     addInt(params.verticalFlip ? 1 : 0);
@@ -290,20 +291,12 @@ QString computeReconJobSignature(const DatasetScanInfo &info,
     return computeReconJobSignatureFromDigest(info, params, roi, airField, exportOpts, allReadable, digest);
 }
 
-bool verifyResumeCompatibility(const QString &outputDir,
-                               const DatasetScanInfo &info,
-                               const HelicalGeometryParams &params,
-                               const HelicalRoiBox &roi,
-                               const std::vector<float> &airField,
-                               const HelicalExportOptions &exportOpts,
-                               bool *hasMatchingMetadata,
-                               float *savedFloatMin,
-                               float *savedFloatMax,
-                               QString *error,
-                               OfflineSlabLedger *outLedger,
-                               QString *outContentDigest,
-                               QString *outJobSignature,
-                               std::vector<CommittedSliceRecord> *outFrameRecords) {
+bool verifyResumeCompatibility(const QString &outputDir, const DatasetScanInfo &info,
+                               const HelicalGeometryParams &params, const HelicalRoiBox &roi,
+                               const std::vector<float> &airField, const HelicalExportOptions &exportOpts,
+                               bool *hasMatchingMetadata, float *savedFloatMin, float *savedFloatMax,
+                               QString *error, OfflineSlabLedger *outLedger, QString *outContentDigest,
+                               QString *outJobSignature, std::vector<CommittedSliceRecord> *outFrameRecords) {
     if (hasMatchingMetadata) *hasMatchingMetadata = false;
     const QDir dir(outputDir);
     if (!dir.exists()) return true;
@@ -358,7 +351,16 @@ bool verifyResumeCompatibility(const QString &outputDir,
     const bool hasValidLedger = parseOfflineSlabLedgerFromJson(obj, &parsedLedger);
     const bool contentMatches = allReadable && expectedContentDigest.size() == 64 &&
                                 savedContentDigest.size() == 64 && (savedContentDigest == expectedContentDigest);
-    const bool sigMatches = !savedSig.isEmpty() && (savedSig == expectedSig);
+    QString matchedSig = expectedSig;
+    bool sigMatches = !savedSig.isEmpty() && (savedSig == expectedSig);
+    if (!sigMatches && !savedSig.isEmpty() && !params.bhcEnabled && params.hasLegacyDisabledBhcPolyCoeffs) {
+        HelicalGeometryParams legacyParams = params;
+        legacyParams.bhcEnabled = false;
+        for (int i = 0; i < 3; ++i) legacyParams.bhcPolyCoeffs[i] = params.legacyDisabledBhcPolyCoeffs[i];
+        const QString legacyOffSig = computeReconJobSignatureFromDigest(
+            info, legacyParams, roi, airField, exportOpts, allReadable, expectedContentDigest);
+        if (savedSig == legacyOffSig) { sigMatches = true; matchedSig = legacyOffSig; }
+    }
     const bool dimsMatch = obj.value(QStringLiteral("sliceWidth")).toInt(-1) == expectedNx &&
                            obj.value(QStringLiteral("sliceHeight")).toInt(-1) == expectedNy &&
                            obj.value(QStringLiteral("totalSlices")).toInt(-1) == expectedNz &&
@@ -392,7 +394,7 @@ bool verifyResumeCompatibility(const QString &outputDir,
     }
     if (outLedger) *outLedger = std::move(parsedLedger);
     if (outContentDigest) *outContentDigest = expectedContentDigest;
-    if (outJobSignature) *outJobSignature = expectedSig;
+    if (outJobSignature) *outJobSignature = matchedSig;
     if (outFrameRecords) *outFrameRecords = std::move(frameRecs);
     if (hasMatchingMetadata) *hasMatchingMetadata = true;
     return true;
@@ -563,7 +565,7 @@ OrthogonalScoutResult buildOrthogonalHelicalScouts(const DatasetScanInfo &info,
         outImg.assign(static_cast<std::size_t>(res.width) * res.height, 0.0f);
         if (frames.empty()) return;
         const double corCol = flipCor ? (static_cast<double>(params.detCols - 1) - params.uCorPx) : params.uCorPx;
-        const double midRow = 0.5 * static_cast<double>(params.detRows - 1);
+        const double midRow = params.effectiveVCenterPx();
 
         for (int iy = 0; iy < res.height; ++iy) {
             const double zMm = res.zMaxMm - (static_cast<double>(iy) + 0.5) * res.mmPerPxZ;
@@ -750,6 +752,7 @@ QJsonObject buildReconMetadataJsonObject(const DatasetScanInfo &info, const Heli
     obj.insert(QStringLiteral("projsPerTurn"), params.projsPerTurn);
     obj.insert(QStringLiteral("totalFrames"), params.totalFrames);
     obj.insert(QStringLiteral("uCorPx"), params.uCorPx);
+    obj.insert(QStringLiteral("vCenterPx"), params.effectiveVCenterPx());
     obj.insert(QStringLiteral("rotationClockwise"), params.rotationDir == RotationDirection::Clockwise);
     obj.insert(QStringLiteral("helicalUpward"), params.helicalDir == HelicalDirection::Upward);
     obj.insert(QStringLiteral("verticalFlip"), params.verticalFlip);

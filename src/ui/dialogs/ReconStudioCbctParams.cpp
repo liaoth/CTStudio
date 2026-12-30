@@ -58,8 +58,10 @@ QWidget *HelicalReconStudioDialog::buildModalityBar() {
     modLbl->setObjectName(QStringLiteral("PanelField"));
     modalityCombo_ = makeCbctCombo();
     modalityCombo_->setObjectName(QStringLiteral("HelicalReconModalityCombo"));
-    modalityCombo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    modalityCombo_->setMinimumWidth(250);
+    modalityCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    modalityCombo_->setMinimumContentsLength(12);
+    modalityCombo_->setMinimumWidth(135);
+    modalityCombo_->setMaximumWidth(280);
     modalityCombo_->addItem(ct::i18n::tr("Cone-Beam (CBCT · LEAP)"),
                             static_cast<int>(recon::ReconModality::ConeBeam));
     modalityCombo_->addItem(ct::i18n::tr("Helical (Native Katsevich)"),
@@ -73,8 +75,10 @@ QWidget *HelicalReconStudioDialog::buildModalityBar() {
     beLbl->setObjectName(QStringLiteral("PanelField"));
     backendCombo_ = makeCbctCombo();
     backendCombo_->setObjectName(QStringLiteral("HelicalReconBackendCombo"));
-    backendCombo_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    backendCombo_->setMinimumWidth(195);
+    backendCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    backendCombo_->setMinimumContentsLength(10);
+    backendCombo_->setMinimumWidth(115);
+    backendCombo_->setMaximumWidth(220);
     backendCombo_->addItem(ct::i18n::tr("Auto (Recommended)"), static_cast<int>(recon::ReconBackendKind::Auto));
     backendCombo_->addItem(ct::i18n::tr("LEAP CUDA"), static_cast<int>(recon::ReconBackendKind::LeapCuda));
     backendCombo_->addItem(ct::i18n::tr("LEAP CPU"), static_cast<int>(recon::ReconBackendKind::LeapCpu));
@@ -88,10 +92,10 @@ QWidget *HelicalReconStudioDialog::buildModalityBar() {
     modalityNoticeLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
     row->addWidget(modLbl);
-    row->addWidget(modalityCombo_);
+    row->addWidget(modalityCombo_, 2);
     row->addWidget(beLbl);
-    row->addWidget(backendCombo_);
-    row->addWidget(modalityNoticeLabel_, 1);
+    row->addWidget(backendCombo_, 1);
+    row->addWidget(modalityNoticeLabel_, 2);
 
     connect(modalityCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this]() {
         updateModalityControlStates();
@@ -129,7 +133,6 @@ void HelicalReconStudioDialog::buildCbctGeometrySection(QFormLayout *fGeom) {
     cf->setRowWrapPolicy(QFormLayout::DontWrapRows);
     cf->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
 
-    vCenterSpin_ = makeCbctDblSpin(0.0, 16384.0, 511.5, 2, 0.5, QStringLiteral(" px"));
     detTiltSpin_ = makeCbctDblSpin(-45.0, 45.0, 0.0, 3, 0.05, QStringLiteral(" deg"));
     startAngleSpin_ = makeCbctDblSpin(-3600.0, 3600.0, 0.0, 2, 1.0, QStringLiteral(" deg"));
     angularSpanSpin_ = makeCbctDblSpin(1.0, 3600.0, 360.0, 2, 1.0, QStringLiteral(" deg"));
@@ -169,7 +172,6 @@ void HelicalReconStudioDialog::buildCbctGeometrySection(QFormLayout *fGeom) {
     projectorModelCombo_->addItem(ct::i18n::tr("Voxel-Driven"),
                                   static_cast<int>(recon::ProjectorModel::VoxelDriven));
 
-    cf->addRow(ct::i18n::tr("Detector Center (v)"), vCenterSpin_);
     cf->addRow(ct::i18n::tr("Detector Tilt"), detTiltSpin_);
     cf->addRow(ct::i18n::tr("Start Angle"), startAngleSpin_);
     cf->addRow(ct::i18n::tr("Angular Span"), angularSpanSpin_);
@@ -372,14 +374,41 @@ void HelicalReconStudioDialog::updateModalityControlStates() {
         }
     }
     updateArtifactControlStates();
+    updateV1ArchiveFieldLocks();
+}
+
+void HelicalReconStudioDialog::updateV1ArchiveFieldLocks() {
+    const bool lockHw = scanInfo_.valid && scanInfo_.isSessionV1Archive;
+    const bool en = !lockHw;
+    for (QWidget *w : std::initializer_list<QWidget *>{
+             sodSpin_, sddSpin_, pixelSizeSpin_, totalFramesSpin_, detRowsSpin_, detColsSpin_,
+             rotDirCombo_, vFlipCheck_, detTiltSpin_, startAngleSpin_, angularSpanSpin_,
+             anglesCsvEdit_, anglesCsvBrowseBtn_, offsetScanCheck_,
+             pitchSpin_, turnsSpin_, projsPerTurnSpin_, helicalDirCombo_,
+             rawForceBinaryCheck_, rawHeaderBytesSpin_, rawPixelTypeCombo_, rawBigEndianCheck_,
+             darkModeCombo_, airModeCombo_, airDriftCheck_, airBorderSpin_}) {
+        if (w) w->setEnabled(en);
+    }
+    if (modalityCombo_) modalityCombo_->setEnabled(!busy_ && en);
+    if (lockHw) {
+        for (QWidget *w : std::initializer_list<QWidget *>{
+                 darkFileEdit_, darkBrowseBtn_, darkFixedSpin_,
+                 airStartSpin_, airEndSpin_, airFileEdit_, airBrowseBtn_, airFixedSpin_}) {
+            if (w) w->setEnabled(false);
+        }
+    } else {
+        updateDarkModeControlStates();
+        updateAirModeControlStates();
+    }
 }
 
 void HelicalReconStudioDialog::updateDarkModeControlStates() {
     if (!darkModeCombo_) return;
+    const bool lockHw = scanInfo_.valid && scanInfo_.isSessionV1Archive;
     const auto dm = static_cast<recon::DarkFieldMode>(darkModeCombo_->currentData().toInt());
-    if (darkFileEdit_) darkFileEdit_->setEnabled(dm == recon::DarkFieldMode::ExternalFile);
-    if (darkBrowseBtn_) darkBrowseBtn_->setEnabled(dm == recon::DarkFieldMode::ExternalFile);
-    if (darkFixedSpin_) darkFixedSpin_->setEnabled(dm == recon::DarkFieldMode::FixedScalar);
+    if (darkFileEdit_) darkFileEdit_->setEnabled(!lockHw && dm == recon::DarkFieldMode::ExternalFile);
+    if (darkBrowseBtn_) darkBrowseBtn_->setEnabled(!lockHw && dm == recon::DarkFieldMode::ExternalFile);
+    if (darkFixedSpin_) darkFixedSpin_->setEnabled(!lockHw && dm == recon::DarkFieldMode::FixedScalar);
 }
 
 void HelicalReconStudioDialog::onBrowseDarkFile() {
@@ -446,6 +475,61 @@ void HelicalReconStudioDialog::onBrowseModularPosesCsv() {
     }
     if (telemetryLabel_) {
         telemetryLabel_->setText(ct::i18n::tr("Imported %1 CL view poses from CSV").arg(loadedModularPoses_.size()));
+    }
+}
+
+void HelicalReconStudioDialog::updateCenterPolicyUi() {
+    if (!centerPolicyCombo_) return;
+    const auto policy = static_cast<recon::ReconCenterPolicy>(centerPolicyCombo_->currentData().toInt());
+    const bool direct = (policy == recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+    const bool allowSearch = (policy == recon::ReconCenterPolicy::AutoCalibrate);
+    for (QWidget *w : std::initializer_list<QWidget *>{
+             corUseProjInitCheck_, corCoarseHalfSpin_, corCoarseStepSpin_,
+             corFineHalfSpin_, corFineStepSpin_, corBinCombo_}) {
+        if (w) w->setEnabled(allowSearch);
+    }
+    if (corSpin_) corSpin_->setEnabled(!direct);
+    if (vCenterSpin_) vCenterSpin_->setEnabled(!direct);
+    for (QPushButton *b : corNudgeBtns_) {
+        if (b) b->setEnabled(!direct);
+    }
+    if (autoCorBtn_) autoCorBtn_->setEnabled(!busy_ && isLoadedInputMatchingCurrentDir() && !direct);
+    if (corResultLabel_) {
+        if (direct) {
+            corResultLabel_->setText(ct::i18n::tr("Acquisition Geometry Direct: image search disabled (u/v locked)."));
+        } else if (!allowSearch) {
+            corResultLabel_->setText(ct::i18n::tr("Manual fixed u/v mode (no image search)."));
+        } else if (lastCorCandidates_.empty()) {
+            corResultLabel_->setText(ct::i18n::tr("Enter COR manually or run One-Click COR."));
+        }
+    }
+    if (direct && scanInfo_.valid) {
+        double u = 0.0, v = 0.0;
+        recon::CorCenterSource src = recon::CorCenterSource::LockedManual;
+        QString note, err;
+        if (recon::resolveAcquisitionDirectCenter(scanInfo_.acquisitionGeometry, readGeometryFromUi(), &u, &v, &src, &note, &err)) {
+            syncingUi_ = true;
+            corSpin_->setValue(u);
+            if (vCenterSpin_) vCenterSpin_->setValue(v);
+            syncingUi_ = false;
+            if (centerSourceLabel_) {
+                centerSourceLabel_->setText(note);
+                centerSourceLabel_->setToolTip(note);
+            }
+        } else if (centerSourceLabel_) {
+            centerSourceLabel_->setText(err);
+            centerSourceLabel_->setToolTip(err);
+        }
+    } else if (centerSourceLabel_) {
+        const double u = corSpin_ ? corSpin_->value() : 0.0;
+        const double v = vCenterSpin_ ? vCenterSpin_->value() : 0.0;
+        const QString txt =
+            direct ? ct::i18n::tr("Acquisition Geometry Direct (load scan with raw size + ROI)")
+                   : ct::i18n::tr("%1 · u=%2 px, v=%3 px")
+                         .arg(allowSearch ? ct::i18n::tr("Auto Image Calibration") : ct::i18n::tr("Manual Fixed"))
+                         .arg(u, 0, 'f', 2).arg(v, 0, 'f', 2);
+        centerSourceLabel_->setText(txt);
+        centerSourceLabel_->setToolTip(txt);
     }
 }
 

@@ -1,0 +1,14 @@
+{
+  "schema": "ctstudio-recon-session-final/v1",
+  "schemaVersion": 1,
+  "runId": "fixture_helical_001",
+  "status": "Completed",
+  "scanSessionSha256": "44815ea09e5e441c1b88c89fca8028c955e496f76841a8c09dd6f5c263510d7d",
+  "committedLogSha256": "97b26ebfa221af99287c06e586656385dd185cfc804d97c0ba29397a13ac0581",
+  "plannedProjectionCount": 4,
+  "committedUniqueCount": 4,
+  "missingIndices": [],
+  "untrustedPoseCount": 0,
+  "publishable": true,
+  "abortReason": ""
+}

@@ -175,8 +175,19 @@ public:
         resolveEffectiveBhcPolyCoeffs(effG.artifacts.bhc, effG.artifacts.bhc.polyCoeffs);
         const std::vector<float> effAir = buildHelicalStripeAdjustedAirField(info, effG, airField, cancelFlag);
         const HardwareProfile eff = forceCpu_ ? HardwareProfile::CpuOnly : profile;
+        helical::HelicalGeometryParams hParams = effG.toHelicalParams();
+        if (!hParams.bhcEnabled) {
+            double legacyCoeffs[3] = {1.0, 0.0, 0.0};
+            resolveLegacyDisabledBhcPolyCoeffs(geom.artifacts.bhc, legacyCoeffs);
+            if (std::abs(legacyCoeffs[0] - hParams.bhcPolyCoeffs[0]) > 1e-9 ||
+                std::abs(legacyCoeffs[1] - hParams.bhcPolyCoeffs[1]) > 1e-9 ||
+                std::abs(legacyCoeffs[2] - hParams.bhcPolyCoeffs[2]) > 1e-9) {
+                hParams.hasLegacyDisabledBhcPolyCoeffs = true;
+                for (int i = 0; i < 3; ++i) hParams.legacyDisabledBhcPolyCoeffs[i] = legacyCoeffs[i];
+            }
+        }
         return helical::reconstructVolumeBatch(
-            info.toHelicalScanInfo(), effG.toHelicalParams(), roi.toHelicalRoi(),
+            info.toHelicalScanInfo(), hParams, roi.toHelicalRoi(),
             effAir, exportOpts.toHelicalExport(), eff, overrides, cancelFlag, progressCb);
     }
 

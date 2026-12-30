@@ -1528,6 +1528,14 @@ Unable to preview</translation>
         <translation>Restore Defaults</translation>
     </message>
     <message>
+        <source>Collapse Ribbon</source>
+        <translation>Collapse Ribbon</translation>
+    </message>
+    <message>
+        <source>Collapse or expand the Ribbon command bar (Ctrl+F1)</source>
+        <translation>Collapse or expand the Ribbon command bar (Ctrl+F1)</translation>
+    </message>
+    <message>
         <source>Restore Layout</source>
         <translation>Restore Layout</translation>
     </message>
@@ -5511,6 +5519,8 @@ Verification evidence: %5</translation></message>
     <message><source>Reconstructing Slice...</source><translation>Reconstructing Slice...</translation></message>
     <message><source>%1×%2 · Z=%3 mm · COR=%4 px · %5 (%6 s) · [%7, %8]</source><translation>%1×%2 · Z=%3 mm · COR=%4 px · %5 (%6 s) · [%7, %8]</translation></message>
     <message><source>Preview Ready</source><translation>Preview Ready</translation></message>
+    <message><source>Preview Ready (Deferred Artifacts)</source><translation>Preview Ready (Deferred Artifacts)</translation></message>
+    <message><source> · Deferred (pending full scan): %1</source><translation> · Deferred (pending full scan): %1</translation></message>
     <message><source>Preview Failed</source><translation>Preview Failed</translation></message>
     <message><source>Exporting...</source><translation>Exporting...</translation></message>
     <message><source>Helical CT Volume Reconstruction</source><translation>Helical CT Volume Reconstruction</translation></message>
@@ -5524,6 +5534,7 @@ Verification evidence: %5</translation></message>
     <message><source>Inspecting COR = %1 px (zoom/pan preserved across tiles; click 'Preview Slice' for 1x full res)</source><translation>Inspecting COR = %1 px (zoom/pan preserved across tiles; click 'Preview Slice' for 1x full res)</translation></message>
     <message><source>COR calibrated: %1 · Click tiles below to zoom-compare edges</source><translation>COR calibrated: %1 · Click tiles below to zoom-compare edges</translation></message>
     <message><source>COR Candidate</source><translation>COR Candidate</translation></message>
+    <message><source>COR Candidate Visual Strip</source><translation>COR Candidate Visual Strip</translation></message>
     <message><source>COR = %1 px · %2×%3 · Z=%4 mm · S=%5 (scroll to zoom, click tiles below to compare)</source><translation>COR = %1 px · %2×%3 · Z=%4 mm · S=%5 (scroll to zoom, click tiles below to compare)</translation></message>
     <message><source>Collapse COR Strip</source><translation>Collapse COR Strip</translation></message>
     <message><source>Expand COR Strip</source><translation>Expand COR Strip</translation></message>
@@ -5562,6 +5573,22 @@ Verification evidence: %5</translation></message>
     <message><source>Dark / Air / COR</source><translation>Dark / Air / COR</translation></message>
     <message><source>Dark Field Mode</source><translation>Dark Field Mode</translation></message>
     <message><source>Detector Center (v)</source><translation>Detector Center (v)</translation></message>
+    <message><source>Auto Image Calibration (vCenter + COR)</source><translation>Auto Image Calibration (vCenter + COR)</translation></message>
+    <message><source>Acquisition Geometry (Direct)</source><translation>Acquisition Geometry (Direct)</translation></message>
+    <message><source>Use Acquisition Geometry (Raw Size + ROI, No Search)</source><translation>Use Acquisition Geometry (Raw Size + ROI, No Search)</translation></message>
+    <message><source>Acquisition Geometry Direct: image search disabled (u/v locked).</source><translation>Acquisition Geometry Direct: image search disabled (u/v locked).</translation></message>
+    <message><source>Manual fixed u/v mode (no image search).</source><translation>Manual fixed u/v mode (no image search).</translation></message>
+    <message><source>Manual Fixed (u / v)</source><translation>Manual Fixed (u / v)</translation></message>
+    <message><source>Source: Auto / Manual</source><translation>Source: Auto / Manual</translation></message>
+    <message><source>Center Mode</source><translation>Center Mode</translation></message>
+    <message><source>Center Source</source><translation>Center Source</translation></message>
+    <message><source>Acquisition Geometry Direct (load scan with raw size + ROI)</source><translation>Acquisition Geometry Direct (load scan with raw size + ROI)</translation></message>
+    <message><source>%1 · u=%2 px, v=%3 px</source><translation>%1 · u=%2 px, v=%3 px</translation></message>
+    <message><source>Auto Image Calibration</source><translation>Auto Image Calibration</translation></message>
+    <message><source>Manual Fixed</source><translation>Manual Fixed</translation></message>
+    <message><source>Acquisition Geometry Direct mode is active: image-based vCenter/COR search is disabled.</source><translation>Acquisition Geometry Direct mode is active: image-based vCenter/COR search is disabled.</translation></message>
+    <message><source>Invalid Geometry</source><translation>Invalid Geometry</translation></message>
+    <message><source>AcqGeom</source><translation>AcqGeom</translation></message>
     <message><source>Detector Tilt</source><translation>Detector Tilt</translation></message>
     <message><source>Dual-Material Iterative (Unavailable)</source><translation>Dual-Material Iterative (Unavailable)</translation></message>
     <message><source>Enable Beam Hardening Correction (BHC)</source><translation>Enable Beam Hardening Correction (BHC)</translation></message>
@@ -5754,6 +5781,10 @@ Verification evidence: %5</translation></message>
     <message><source>Dual Color (Cyan Primary + Amber Mirrored)</source><translation>Dual Color (Cyan Primary + Amber Mirrored)</translation></message>
     <message><source>Primary Angles Only</source><translation>Primary Angles Only</translation></message>
     <message><source>Mirrored Opposite Only</source><translation>Mirrored Opposite Only</translation></message>
+    <message><source>Reload Required</source><translation>Reload Required</translation></message>
+    <message><source>Loading new directory...</source><translation>Loading new directory...</translation></message>
+    <message><source>Input directory is not loaded or failed to load; please reload a valid dataset first.</source><translation>Input directory is not loaded or failed to load; please reload a valid dataset first.</translation></message>
+    <message><source>Queued row archive changed on disk: loaded fresh geometry &amp; default ROI; please re-confirm ROI and save row.</source><translation>Queued row archive changed on disk: loaded fresh geometry &amp; default ROI; please re-confirm ROI and save row.</translation></message>
 </context>
 <context>
     <name>CtDynamic</name>

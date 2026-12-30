@@ -3,6 +3,7 @@
 // Widget-free automated multi-scan CT batch reconstruction queue (Helical & CBCT).
 // Strictly Qt6::Core / Qt6::Gui only (NO QWidget, NO LEAP headers).
 
+#include "processing/recon/ReconSessionExportBridge.h"
 #include "processing/recon/ReconTypes.h"
 
 #include <QJsonObject>
@@ -42,19 +43,38 @@ struct BatchQueueItem {
     bool hasMetadataFile = false;   // False for headerless TIFF/RAW until user supplies geometry
     bool useCustomGeometry = false; // Use `customGeometry` (including modality & RAW settings) instead of auto-scan
     ReconGeometry customGeometry;
-    bool autoCor = true;            // False -> use `manualCorPx` directly without auto COR calibration
+    ReconCenterPolicy centerPolicy = ReconCenterPolicy::AutoCalibrate; // AutoCalibrate / AcquisitionGeometryDirect / ManualFixed
+    bool autoCor = true;            // When centerPolicy==AutoCalibrate: false -> use `manualCorPx` directly without auto COR calibration
     double manualCorPx = 0.0;
     bool autoRoi = true;            // False -> use `manualRoi` directly without 4-angle auto ROI
     ReconRoiBox manualRoi;
+
+    // Confirmed dataset kind & immutable ctstudio-recon-session/v1 archive identity.
+    ExpectedDatasetKind expectedDatasetKind = ExpectedDatasetKind::Unconfirmed;
+    QString expectedSessionV1RunId;
+    QString expectedSessionV1Sha256;
+
+    SessionV1ExpectedIdentity expectedIdentity() const {
+        return {expectedSessionV1RunId, expectedSessionV1Sha256, expectedDatasetKind};
+    }
 
     ReconModality inferredModality = ReconModality::Helical;
     int frameCount = 0;
     QString volumeDimsText;
     double initialCorPx = 0.0;
     double calibratedCorPx = 0.0;
+    double initialVCenterPx = 0.0;
+    double calibratedVCenterPx = 0.0;
     double corZMm = 0.0;
     bool usedFallbackCor = false;
+    QString centerSourceText;
+    int vCenterSearchCalls = 0;
+    int corSearchCalls = 0;
     ReconRoiBox usedRoi;
+    double axialRayReachMinMm = 0.0;
+    double axialRayReachMaxMm = 0.0;
+    int uncoveredSliceCount = 0;
+    QString coverageSummaryText;
 
     int slicesWritten = 0;
     int slicesSkipped = 0;
@@ -63,6 +83,30 @@ struct BatchQueueItem {
     QString backendUsed;
     QString summaryText;
     QString errorText;
+
+    // Reset per-run execution outputs & diagnostics while preserving confirmed archive identity,
+    // operator recipe/overrides, and output policy.
+    void clearRunOutputs() {
+        errorText.clear();
+        summaryText.clear();
+        centerSourceText.clear();
+        usedFallbackCor = false;
+        vCenterSearchCalls = 0;
+        corSearchCalls = 0;
+        calibratedCorPx = 0.0;
+        calibratedVCenterPx = 0.0;
+        usedRoi = {};
+        slicesWritten = 0;
+        slicesSkipped = 0;
+        totalSlices = 0;
+        elapsedSec = 0.0;
+        backendUsed.clear();
+        volumeDimsText.clear();
+        axialRayReachMinMm = 0.0;
+        axialRayReachMaxMm = 0.0;
+        uncoveredSliceCount = 0;
+        coverageSummaryText.clear();
+    }
 };
 
 struct BatchQueueOptions {

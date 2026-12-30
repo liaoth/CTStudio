@@ -54,7 +54,7 @@ OrthogonalRoiCanvas::OrthogonalRoiCanvas(AxisKind axis, QWidget *parent)
       primaryAngleDeg_(axis == AxisKind::Front0DegYZ ? 0 : 90),
       oppositeAngleDeg_(axis == AxisKind::Front0DegYZ ? 180 : 270) {
     setObjectName(QStringLiteral("HelicalOrthogonalRoiCanvas"));
-    setMinimumSize(220, 320);
+    setMinimumSize(120, 64);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setMouseTracking(true);
 }
@@ -193,7 +193,7 @@ QString OrthogonalRoiCanvas::currentPlaceholderText() const {
             .arg(primaryAngleDeg_)
             .arg(oppositeAngleDeg_);
     }
-    if (height() < 150 || width() < 260) {
+    if (height() < 165 || width() < 280) {
         return ct::i18n::tr("Load projections to build scouts and drag 3D ROI.");
     }
     return ct::i18n::tr("Select a projection directory and click 'Load / Build Scouts' to inspect full-height orthogonal projections and drag the 3D ROI box.");
@@ -280,9 +280,13 @@ void OrthogonalRoiCanvas::clearScout() {
     dataHeight_ = 0;
     primaryPixels_.clear();
     oppositePixels_.clear();
+    primaryAngleDeg_ = (axis_ == AxisKind::Front0DegYZ) ? 0 : 90;
+    oppositeAngleDeg_ = (axis_ == AxisKind::Front0DegYZ) ? 180 : 270;
     hasValidZGuides_ = false;
     scoutLoaded_ = false;
+    dragMode_ = DragMode::None;
     image_ = QImage();
+    unsetCursor();
     update();
 }
 
@@ -612,7 +616,7 @@ void OrthogonalRoiCanvas::mouseDoubleClickEvent(QMouseEvent *event) {
 
 CorCandidateStripWidget::CorCandidateStripWidget(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("HelicalCorStripWidget"));
-    setMinimumHeight(112);
+    setMinimumHeight(88);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setMouseTracking(true);
     setFocusPolicy(Qt::ClickFocus);
@@ -691,7 +695,7 @@ void CorCandidateStripWidget::paintEvent(QPaintEvent *) {
 
     if (tiles_.empty()) {
         p.setPen(palette().color(QPalette::PlaceholderText));
-        p.drawText(rect().adjusted(10, 4, -10, -4), Qt::AlignCenter,
+        p.drawText(rect().adjusted(10, 4, -10, -4), Qt::AlignCenter | Qt::TextWordWrap,
                    ct::i18n::tr("Click 'One-Click COR' to sweep candidate rotation centers and visually pick the sharpest tile."));
         return;
     }

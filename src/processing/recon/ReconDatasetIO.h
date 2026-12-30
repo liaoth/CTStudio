@@ -1,7 +1,7 @@
 #pragma once
 
 // Unified CT dataset discovery (CBCT + Helical), metadata parsers (CTStudio output-geometry.json,
-// geometry.json, angles.csv, .rvct 256B header, config.tsk, header.ini, report.json, TIFF/RAW),
+// geometry.json, angles.csv, .rvct 256B header, header.ini, report.json, TIFF/RAW),
 // dark/flat caching with strict size/mtime invalidation, CBCT 4-angle orthogonal scouts,
 // and resume-safe job signature verification. Widget-free (Qt6::Core + Qt6::Gui + ct_image_io).
 
@@ -16,6 +16,12 @@
 #include <vector>
 
 namespace ct::recon {
+
+// Resolves the leaf projection directory and its associated metadata directory (parent dir when
+// inputDir directly contains projection frames, or inputDir itself when frames live in a standard
+// child subfolder such as Projections/ or Projection Data/). Shared by scanReconDataset() and
+// verifyDatasetIdentityOnDisk() so directory & RAW-extension rules never diverge.
+QString resolveProjectionDir(const QString &inputDir, bool forceRawBinary = false, QString *parentMetaDir = nullptr);
 
 // Scans a dataset root or projection directory (automatically checks Projection Data/ and Projections/).
 // Auto-infers ConeBeam vs Helical modality based on pitch/turns metadata.

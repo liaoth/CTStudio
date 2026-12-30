@@ -12,6 +12,17 @@
 #include "ui/dialogs/BatchStudio.h"
 #include "ui/dialogs/HelicalReconPreviewWidgets.h"
 #include "ui/dialogs/HelicalReconStudio.h"
+#include "ui/dialogs/HelicalReconStudioInternal.h"
+#include "processing/recon/ReconSessionTypes.h"
+#include "processing/recon/ReconSessionCheckpoint.h"
+#include "processing/recon/ReconSessionExportBridge.h"
+#include "processing/recon/ReconSessionPreview.h"
+#include "processing/helical/HelicalDatasetIO.h"
+#include "processing/helical/HelicalProjectionCache.h"
+#include "processing/recon/LeapReconBackend.h"
+#include "io/CtImageCodec.h"
+#include <QCryptographicHash>
+#include <QThread>
 #include "ui/dialogs/ImageToolDialogs.h"
 #include "ui/dialogs/LoginDialog.h"
 #include "ui/dialogs/SettingsDialog.h"
@@ -1980,8 +1991,9 @@ TEST(CtVisual, HelicalReconStudioRendersCleanlyInDarkAndLight) {
     ASSERT_TRUE(shell.commands().execute(QStringLiteral("ct.recon.helical")));
     pumpEvents(120);
 
-    QDialog *studio = ct::findHelicalReconStudio(shell.window());
+    QWidget *studio = ct::findHelicalReconStudio(shell.window());
     ASSERT_NE(studio, nullptr);
+    EXPECT_EQ(studio, shell.documentWidget(QStringLiteral("recon.studio")));
     EXPECT_TRUE(studio->isVisible());
 
     const QString realDir = qEnvironmentVariable("CT_HELICAL_REAL_VISUAL_DIR");
@@ -2024,6 +2036,26 @@ TEST(CtVisual, HelicalReconStudioRendersCleanlyInDarkAndLight) {
             ptabs->setCurrentIndex(ti);
             pumpEvents(80);
             EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("recon-studio-cbct-tab%1-dark.png").arg(ti))));
+        }
+        // Standalone 1300x800 Direct-mode check for review 6541726490 UI item:
+        // verify BOTH centerSourceLabel_ and corResultLabel_ have real non-zero painted width & height!
+        if (auto *studioDlg = dynamic_cast<ct::detail::HelicalReconStudioDialog *>(studio)) {
+            shell.window()->resize(1300, 800);
+            ptabs->setCurrentIndex(1);
+            studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+            pumpEvents(100);
+            EXPECT_TRUE(studioDlg->isCenterSourceVisibleInUi());
+            EXPECT_GE(studioDlg->centerSourceLabelSizeInUi().width(), 160);
+            EXPECT_GE(studioDlg->centerSourceLabelSizeInUi().height(), 16);
+            EXPECT_FALSE(studioDlg->centerSourceTextInUi().trimmed().isEmpty());
+            EXPECT_TRUE(studioDlg->isCorResultVisibleInUi());
+            EXPECT_GE(studioDlg->corResultLabelSizeInUi().width(), 160);
+            EXPECT_GE(studioDlg->corResultLabelSizeInUi().height(), 16);
+            EXPECT_FALSE(studioDlg->corResultTextInUi().trimmed().isEmpty());
+            EXPECT_TRUE(studio->grab().save(QDir(outDir).filePath(QStringLiteral("recon-studio-direct-standalone-1300x800-dark.png"))));
+            studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AutoCalibrate);
+            shell.window()->resize(1440, 860);
+            pumpEvents(60);
         }
         ptabs->setCurrentIndex(0);
         pumpEvents(60);
@@ -2097,7 +2129,1478 @@ TEST(CtVisual, HelicalReconStudioRendersCleanlyInDarkAndLight) {
     EXPECT_LT(meanLuminance(darkImg), 110.0);
     EXPECT_GT(meanLuminance(lightCbctImg), 170.0);
     EXPECT_GT(meanLuminance(lightImg), 170.0);
-    studio->close();
+    shell.closeDocument(QStringLiteral("recon.studio"));
+    pumpEvents(60);
+}
+
+TEST(CtVisual, DockedReconStudioAndRibbonCollapse) {
+    const QString outDir = visualOutputDir();
+    auto &tm = ct::ui::ThemeManager::instance();
+    const int prevMode = tm.mode();
+    const auto restoreTheme = qScopeGuard([&]() { tm.applyAppearance(prevMode); });
+
+    workbench::WorkbenchShell shell(ct::ui::WorkspaceLayout::createApplicationInfo());
+    ct::ui::WorkspaceLayout::bindShellThemeAndChrome(shell);
+    ct::ImageModule images(shell);
+    ASSERT_TRUE(shell.registerModule(images));
+    shell.setRibbonCollapsed(false);
+    shell.window()->resize(1440, 860);
+    shell.window()->show();
+    tm.applyAppearance(2); // Dark
+    pumpEvents(100);
+
+    // 1) Open CT Reconstruction as a single-instance docked document tab
+    ASSERT_TRUE(shell.commands().execute(QStringLiteral("ct.recon.helical")));
+    pumpEvents(120);
+    QWidget *studio = shell.documentWidget(QStringLiteral("recon.studio"));
+    ASSERT_NE(studio, nullptr);
+    EXPECT_EQ(studio, ct::findHelicalReconStudio(shell.window()));
+    EXPECT_EQ(shell.activeDocumentId(), QStringLiteral("recon.studio"));
+    // Re-executing activates existing tab without creating a duplicate
+    ASSERT_TRUE(shell.commands().execute(QStringLiteral("ct.recon.helical")));
+    pumpEvents(60);
+    EXPECT_EQ(shell.documentIds().count(QStringLiteral("recon.studio")), 1);
+
+    auto *ribbon = shell.window()->findChild<QWidget *>(QStringLiteral("SARibbonBar"));
+    if (!ribbon) ribbon = shell.window()->findChild<QWidget *>(QStringLiteral("RibbonCollapseButton"));
+    auto *collapseBtn = shell.window()->findChild<QToolButton *>(QStringLiteral("RibbonCollapseButton"));
+    ASSERT_NE(collapseBtn, nullptr);
+    EXPECT_TRUE(collapseBtn->isVisible());
+    EXPECT_FALSE(shell.isRibbonCollapsed());
+
+    const int expandedStudioH = studio->height();
+    EXPECT_TRUE(shell.window()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("docked-recon-ribbon-expanded-dark.png"))));
+
+    // 2) Collapse Ribbon via the right-edge button and verify workspace expands + workspace action stays synced
+    collapseBtn->click();
+    pumpEvents(140);
+    EXPECT_TRUE(shell.isRibbonCollapsed());
+    if (QAction *wsAct = shell.commands().action(QStringLiteral("ct.workspace.ribbon_collapse"))) {
+        EXPECT_TRUE(wsAct->isChecked());
+    }
+    EXPECT_GT(studio->height(), expandedStudioH + 40);
+    EXPECT_TRUE(shell.window()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("docked-recon-ribbon-collapsed-dark.png"))));
+
+    // 2b) With NO image window open, triggering Esc/Pan must NOT raise an error status,
+    //     and floating the sole recon.studio document must succeed cleanly.
+    shell.showStatusMessage(QString(), false, 0);
+    EXPECT_TRUE(shell.commands().execute(QStringLiteral("ct.measure.pan")));
+    pumpEvents(60);
+    if (auto *msgLabel = shell.window()->findChild<QLabel *>(QStringLiteral("WorkbenchStatus_message"))) {
+        EXPECT_FALSE(msgLabel->property("error").toBool());
+    }
+    ASSERT_TRUE(shell.floatDocument(QStringLiteral("recon.studio")));
+    pumpEvents(100);
+    EXPECT_NE(qobject_cast<ads::CFloatingDockContainer *>(studio->window()), nullptr);
+    ASSERT_TRUE(shell.dockDocument(QStringLiteral("recon.studio")));
+    pumpEvents(100);
+
+    // 3) Split docked CT Reconstruction Studio side-by-side with an image document
+    QString imgId;
+    ASSERT_TRUE(images.openSample(0, &imgId));
+    pumpEvents(100);
+    ASSERT_TRUE(shell.splitDocument(QStringLiteral("recon.studio"), Qt::Horizontal));
+    pumpEvents(140);
+    EXPECT_GE(shell.documentAreaCount(), 2);
+    // Verify narrow-split scout canvases are not clipped by splitter and empty-state text fits vertically
+    {
+        const auto canvases = studio->findChildren<ct::detail::OrthogonalRoiCanvas *>();
+        ASSERT_EQ(canvases.size(), 2);
+        for (auto *cv : canvases) {
+            ASSERT_NE(cv, nullptr);
+            EXPECT_TRUE(cv->isVisible());
+            const QRect visRect = cv->visibleRegion().boundingRect();
+            EXPECT_GE(visRect.height(), cv->height() - 2) << "Scout canvas clipped by parent splitter";
+            const QRectF textBox = QRectF(cv->rect()).adjusted(12.0, 26.0, -12.0, -8.0);
+            const QRectF textBounds = QFontMetricsF(cv->font()).boundingRect(
+                textBox, Qt::AlignCenter | Qt::TextWordWrap, cv->currentPlaceholderText());
+            EXPECT_LE(textBounds.height(), textBox.height() + 1.0)
+                << "Empty-state text overflows canvas height in narrow split pane";
+        }
+    }
+    EXPECT_TRUE(shell.window()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("docked-recon-split-image-dark.png"))));
+
+    // 3b) Real Qt studio batch queue TX-offset preservation (+6 / -6 / 0 mm) on ROI-only edit + cross-row isolation
+    {
+        auto *studioDlg = dynamic_cast<ct::detail::HelicalReconStudioDialog *>(studio);
+        ASSERT_NE(studioDlg, nullptr);
+        QTemporaryDir txTmp;
+        ASSERT_TRUE(txTmp.isValid());
+
+        auto makeTxGeom = [](double txActualMm) {
+            ct::recon::ReconGeometry g;
+            g.modality = ct::recon::ReconModality::ConeBeam;
+            g.sodMm = 160.0;
+            g.sddMm = 320.0;
+            g.detCols = 64;
+            g.detRows = 64;
+            g.pixelWidthMm = 1.6;
+            g.pixelHeightMm = 1.6;
+            g.voxelWidthMm = 0.8;
+            g.voxelHeightMm = 0.8;
+            g.uCorPx = 33.5;
+            g.vCenterPx = 28.5;
+            g.totalFrames = 36;
+            g.projsPerTurn = 36;
+            g.angularSpanDeg = 360.0;
+            g.verticalFlip = false;
+            g.forceRawBinary = true;
+            g.rawPixelType = ct::recon::RawProjectionPixelType::Float32;
+            g.rawHeaderBytes = 0;
+            g.darkFlat.airMode = ct::recon::AirFieldMode::FixedScalar;
+            g.darkFlat.airFixedValue = 20000.0;
+            g.darkFlat.perViewAirDriftNorm = false;
+            g.txOffset.txCenterMm = -201.53;
+            g.txOffset.txActualMm = txActualMm;
+            g.txOffset.txSignToDetectorU = +1;
+            g.txOffset.enabled = (std::abs(txActualMm - g.txOffset.txCenterMm) > 1e-6);
+            g.offsetScan = g.txOffset.enabled;
+            return g;
+        };
+
+        const ct::recon::ReconRoiBox fullRoi{-25.6, 25.6, -25.6, 25.6, -25.6, 25.6};
+        const ct::recon::ReconRoiBox manualRoi{4.0, 16.0, -15.0, -3.0, -1.0, 11.0};
+        const int nx = fullRoi.nx(0.8), ny = fullRoi.ny(0.8), nz = fullRoi.nz(0.8);
+        std::vector<float> vol(static_cast<std::size_t>(nx) * ny * nz, 0.0f);
+        for (int iz = 0; iz < nz; ++iz) {
+            const double z = fullRoi.zMinMm + (iz + 0.5) * 0.8;
+            if (z < 1.0 || z > 9.0) continue;
+            for (int iy = 0; iy < ny; ++iy) {
+                const double y = fullRoi.yMinMm + (iy + 0.5) * 0.8;
+                if (y < -13.0 || y > -5.0) continue;
+                for (int ix = 0; ix < nx; ++ix) {
+                    const double x = fullRoi.xMinMm + (ix + 0.5) * 0.8;
+                    if (x >= 6.0 && x <= 14.0) {
+                        vol[(static_cast<std::size_t>(iz) * ny + static_cast<std::size_t>(iy)) * nx + ix] = 0.08f;
+                    }
+                }
+            }
+        }
+
+        ct::recon::LeapReconBackend leapCpu(/*forceCpu=*/true);
+        const std::vector<double> txActuals = {-195.53, -207.53, -201.53}; // +6, -6, 0 mm
+        std::vector<ct::recon::BatchQueueItem> queueItems;
+        for (std::size_t k = 0; k < txActuals.size(); ++k) {
+            ct::recon::BatchQueueItem item;
+            item.displayName = QStringLiteral("tx_item_%1").arg(k);
+            item.inputDir = txTmp.filePath(item.displayName);
+            item.useCustomGeometry = true;
+            item.customGeometry = makeTxGeom(txActuals[k]);
+            item.autoCor = false;
+            item.manualCorPx = 33.5;
+            item.autoRoi = false;
+            item.manualRoi = fullRoi;
+            queueItems.push_back(item);
+        }
+        studioDlg->setBatchQueueItems(queueItems, 0);
+
+        for (int row = 0; row < 3; ++row) {
+            const auto origGeom = studioDlg->batchQueueItems()[static_cast<std::size_t>(row)].customGeometry;
+            studioDlg->setBatchQueueItems(studioDlg->batchQueueItems(), row);
+            studioDlg->applyGeometryToUi(origGeom);
+            studioDlg->applyRoiToUi(manualRoi);
+            studioDlg->saveConfigToBatchRow();
+            const auto &saved = studioDlg->batchQueueItems()[static_cast<std::size_t>(row)];
+            EXPECT_EQ(saved.customGeometry.txOffset.enabled, origGeom.txOffset.enabled);
+            EXPECT_NEAR(saved.customGeometry.txOffset.effectiveTauMm(), origGeom.txOffset.effectiveTauMm(), 1e-6);
+            EXPECT_NEAR(saved.manualRoi.xMinMm, manualRoi.xMinMm, 1e-3);
+            EXPECT_NEAR(saved.manualRoi.yMinMm, manualRoi.yMinMm, 1e-3);
+        }
+
+        // Verify +6 mm saved geometry matches original projections in both scouts and CPU volume reconstruction
+        {
+            const auto &savedPos = studioDlg->batchQueueItems()[0].customGeometry;
+            const auto fp = leapCpu.forwardProjectVolume(savedPos, fullRoi, vol, ct::recon::HardwareProfile::CpuOnly);
+            ASSERT_TRUE(fp.ok);
+            QDir().mkpath(txTmp.filePath(QStringLiteral("tx_proj_pos6")));
+            ct::recon::ReconDatasetInfo ds;
+            ds.valid = true;
+            ds.directory = txTmp.filePath(QStringLiteral("tx_proj_pos6"));
+            ds.format = ct::recon::ProjectionFormat::RawBinary;
+            ds.inferredModality = ct::recon::ReconModality::ConeBeam;
+            const std::size_t fn = 64 * 64;
+            for (int f = 0; f < savedPos.totalFrames; ++f) {
+                std::vector<float> raw(fn);
+                for (std::size_t i = 0; i < fn; ++i) raw[i] = 20000.0f * std::exp(-fp.projections[static_cast<std::size_t>(f) * fn + i]);
+                const QString p = QDir(ds.directory).filePath(QStringLiteral("p_%1.raw").arg(f, 3, 10, QLatin1Char('0')));
+                QFile outF(p);
+                ASSERT_TRUE(outF.open(QIODevice::WriteOnly));
+                outF.write(reinterpret_cast<const char *>(raw.data()), static_cast<qint64>(raw.size() * sizeof(float)));
+                ds.framePaths.push_back(p);
+            }
+            ds.detectedGeometry = savedPos;
+            const std::vector<float> air(fn, 20000.0f);
+            const auto sc = leapCpu.buildOrthogonalScouts(ds, savedPos, {}, air);
+            ASSERT_TRUE(sc.ok);
+            const auto sl = leapCpu.reconstructSingleSlice(ds, savedPos, manualRoi, {}, air, 5.0, ct::recon::HardwareProfile::CpuOnly);
+            ASSERT_TRUE(sl.ok);
+            double sum = 0.0;
+            int cnt = 0;
+            for (int iy = 0; iy < sl.height; ++iy) {
+                const double y = manualRoi.yMinMm + (iy + 0.5) * savedPos.voxelWidthMm;
+                if (y < -12.0 || y > -6.0) continue;
+                for (int ix = 0; ix < sl.width; ++ix) {
+                    const double x = manualRoi.xMinMm + (ix + 0.5) * savedPos.voxelWidthMm;
+                    if (x >= 7.0 && x <= 13.0) {
+                        sum += sl.pixels[static_cast<std::size_t>(iy) * sl.width + ix];
+                        ++cnt;
+                    }
+                }
+            }
+            ASSERT_GT(cnt, 20);
+            EXPECT_GT(sum / static_cast<double>(cnt), 0.055) << "Saved +6 mm TX geometry must reconstruct block without tau loss";
+        }
+
+        // Cross-row isolation: applying geometry from row 0 (+6 mm) to all must NOT copy +6 mm TX onto rows 1 (-6 mm) or 2 (0 mm)
+        studioDlg->applyGeometryToUi(studioDlg->batchQueueItems()[0].customGeometry);
+        studioDlg->applyGeometryToAllBatchRows();
+        EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.txOffset.effectiveTauMm(), +6.0, 1e-6);
+        EXPECT_NEAR(studioDlg->batchQueueItems()[1].customGeometry.txOffset.effectiveTauMm(), -6.0, 1e-6);
+        EXPECT_NEAR(studioDlg->batchQueueItems()[2].customGeometry.txOffset.effectiveTauMm(), 0.0, 1e-6);
+        EXPECT_FALSE(studioDlg->batchQueueItems()[2].customGeometry.txOffset.enabled);
+
+        // 3c) Real Qt Studio UI: Direct-before-load persistence, locked edits, mixed TX+Circular Apply-to-All,
+        //     Direct<->Auto<->Manual single-row round-trip, and Aborted TX v1 official export rejection!
+        {
+            auto makeV1Dir = [&](const QString &path, bool tx, bool aborted, const QString &runId = QString()) {
+                QDir().mkpath(QDir(path).filePath(QStringLiteral("Projections")));
+                std::vector<float> pix(80 * 48, 36000.0f);
+                // Put an axially asymmetric feature on upper rows (y in [4..15]) so shifting vCenterPx
+                // produces a real, measurable difference in reconstructed slices.
+                for (int y = 4; y < 16; ++y) {
+                    for (int x = 30; x < 50; ++x) pix[static_cast<std::size_t>(y) * 80 + x] = 18000.0f;
+                }
+                const QString effectiveRunId = runId.isEmpty() ? (tx ? QStringLiteral("ui_tx") : QStringLiteral("ui_circ")) : runId;
+                QJsonObject det{
+                    {QStringLiteral("model"), QStringLiteral("Varex")},
+                    {QStringLiteral("modeId"), QStringLiteral("M0")},
+                    {QStringLiteral("binX"), 1}, {QStringLiteral("binY"), 1},
+                    {QStringLiteral("rawWidth"), 80}, {QStringLiteral("rawHeight"), 64},
+                    {QStringLiteral("pixelWidthMm"), 1.0}, {QStringLiteral("pixelHeightMm"), 1.0},
+                    {QStringLiteral("clockwiseDegrees"), 0},
+                    {QStringLiteral("flipX"), false}, {QStringLiteral("flipY"), false},
+                    {QStringLiteral("roi"), QJsonArray{0, 16, 80, 48}},
+                    {QStringLiteral("opticalPrincipalPointRawPx"), QJsonArray{39.5, 31.5}},
+                    {QStringLiteral("principalPointOutputPx"), QJsonArray{39.5, 15.5}},
+                    {QStringLiteral("corInitMode"), QStringLiteral("PendingAuto")},
+                    {QStringLiteral("corResidualPx"), 0.0}};
+                QJsonObject geomObj{{QStringLiteral("geomCalibVersion"), QStringLiteral("cal-ui")},
+                                    {QStringLiteral("sodMm"), 200.0}, {QStringLiteral("sddMm"), 400.0},
+                                    {QStringLiteral("detector"), det}};
+                if (tx) {
+                    geomObj.insert(QStringLiteral("tx"),
+                                   QJsonObject{{QStringLiteral("txCenterMm"), 120.0},
+                                               {QStringLiteral("txActualMm"), 130.0},
+                                               {QStringLiteral("txSignToDetectorU"), 1},
+                                               {QStringLiteral("txPoseSource"), QStringLiteral("Measured")},
+                                               {QStringLiteral("txPoseTrusted"), true}});
+                }
+                QJsonObject root{
+                    {QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session/v1")},
+                    {QStringLiteral("schemaVersion"), 1},
+                    {QStringLiteral("runId"), effectiveRunId},
+                    {QStringLiteral("scanKind"), tx ? QStringLiteral("TxOffsetCBCT") : QStringLiteral("CircularCBCT")},
+                    {QStringLiteral("plannedTrajectory"),
+                     QJsonObject{{QStringLiteral("plannedProjectionCount"), 36},
+                                 {QStringLiteral("projsPerTurn"), 36},
+                                 {QStringLiteral("plannedStartAngleDeg"), 0.0},
+                                 {QStringLiteral("plannedAngularSpanDeg"), 360.0},
+                                 {QStringLiteral("rotationDir"), QStringLiteral("CW")}}},
+                    {QStringLiteral("geometry"), geomObj},
+                    {QStringLiteral("intensity"),
+                     QJsonObject{{QStringLiteral("domain"), QStringLiteral("CorrectedCounts")},
+                                 {QStringLiteral("pixelType"), QStringLiteral("UInt16")},
+                                 {QStringLiteral("storageContainer"), QStringLiteral("tiff")},
+                                 {QStringLiteral("calibrationScale"), QJsonObject{{QStringLiteral("effectiveAirI0"), 40000.0}}},
+                                 {QStringLiteral("appliedCorrections"),
+                                  QJsonObject{{QStringLiteral("offsetApplied"), true},
+                                              {QStringLiteral("gainApplied"), true},
+                                              {QStringLiteral("defectMapApplied"), true}}}}}};
+                const QByteArray sessBytes = QJsonDocument(root).toJson(QJsonDocument::Indented);
+                QFile sf(QDir(path).filePath(QStringLiteral("scan_session.json")));
+                ASSERT_TRUE(sf.open(QIODevice::WriteOnly));
+                sf.write(sessBytes);
+                sf.close();
+
+                QFile::remove(QDir(path).filePath(QStringLiteral("projections.committed.jsonl")));
+                std::vector<ct::recon::CommittedProjectionRecord> committed;
+                for (int i = 0; i < 36; ++i) {
+                    const QString rel = QStringLiteral("Projections/P_%1.tif").arg(i + 1, 4, 10, QLatin1Char('0'));
+                    const QString abs = QDir(path).filePath(rel);
+                    ASSERT_TRUE(ct::helical::saveSliceTiffUInt16(abs, pix.data(), 80, 48, 1.0, 0.0f, 65535.0f));
+                    QFile tf(abs);
+                    ASSERT_TRUE(tf.open(QIODevice::ReadOnly));
+                    const QByteArray tb = tf.readAll();
+                    const QString sha = QString::fromLatin1(QCryptographicHash::hash(tb, QCryptographicHash::Sha256).toHex());
+                    ct::recon::CommittedProjectionRecord rec;
+                    rec.schemaVersion = 1;
+                    rec.runId = effectiveRunId;
+                    rec.projectionIndex = i + 1;
+                    rec.sourceFrameFirst = i + 1;
+                    rec.sourceFrameLast = i + 1;
+                    rec.averagedFrames = 1;
+                    rec.aggregationVersion = QStringLiteral("v1");
+                    rec.relativePath = rel;
+                    rec.pixelFormat = QStringLiteral("UInt16");
+                    rec.storageContainer = QStringLiteral("tiff");
+                    rec.width = 80; rec.height = 48;
+                    rec.byteLength = tb.size();
+                    rec.sha256 = sha;
+                    rec.appliedCorrections = {true, true, true};
+                    rec.cumulativeAngleDeg = static_cast<double>(i) * 10.0;
+                    rec.txMm = tx ? 130.0 : 0.0;
+                    rec.poseSource = ct::recon::PoseSource::Measured;
+                    rec.poseTrusted = true;
+                    rec.timeSource = QStringLiteral("HardwareExposureSync");
+                    committed.push_back(rec);
+                    QJsonObject line{
+                        {QStringLiteral("schemaVersion"), 1},
+                        {QStringLiteral("runId"), effectiveRunId},
+                        {QStringLiteral("projectionIndex"), i + 1},
+                        {QStringLiteral("sourceFrameRange"), QJsonArray{i + 1, i + 1}},
+                        {QStringLiteral("averagedFrames"), 1},
+                        {QStringLiteral("aggregationVersion"), QStringLiteral("v1")},
+                        {QStringLiteral("relativePath"), rel},
+                        {QStringLiteral("pixelFormat"), QStringLiteral("UInt16")},
+                        {QStringLiteral("storageContainer"), QStringLiteral("tiff")},
+                        {QStringLiteral("width"), 80}, {QStringLiteral("height"), 48},
+                        {QStringLiteral("byteLength"), tb.size()},
+                        {QStringLiteral("sha256"), sha},
+                        {QStringLiteral("appliedCorrections"), QJsonObject{{QStringLiteral("offsetApplied"), true},
+                                                                           {QStringLiteral("gainApplied"), true},
+                                                                           {QStringLiteral("defectMapApplied"), true}}},
+                        {QStringLiteral("cumulativeAngleDeg"), rec.cumulativeAngleDeg},
+                        {QStringLiteral("szMm"), 0.0}, {QStringLiteral("dzMm"), 0.0},
+                        {QStringLiteral("txMm"), rec.txMm},
+                        {QStringLiteral("poseSource"), QStringLiteral("Measured")},
+                        {QStringLiteral("poseTrusted"), true},
+                        {QStringLiteral("timeSource"), rec.timeSource}};
+                    QFile jf(QDir(path).filePath(QStringLiteral("projections.committed.jsonl")));
+                    ASSERT_TRUE(jf.open(QIODevice::WriteOnly | QIODevice::Append));
+                    jf.write(QJsonDocument(line).toJson(QJsonDocument::Compact) + "\n");
+                }
+                QJsonObject fin{
+                    {QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session-final/v1")},
+                    {QStringLiteral("schemaVersion"), 1},
+                    {QStringLiteral("runId"), effectiveRunId},
+                    {QStringLiteral("status"), aborted ? QStringLiteral("Aborted") : QStringLiteral("Completed")},
+                    {QStringLiteral("scanSessionSha256"), QString::fromLatin1(QCryptographicHash::hash(sessBytes, QCryptographicHash::Sha256).toHex())},
+                    {QStringLiteral("committedLogSha256"), ct::recon::computeCanonicalCommittedIndexSha256(committed)},
+                    {QStringLiteral("plannedProjectionCount"), 36},
+                    {QStringLiteral("committedUniqueCount"), 36},
+                    {QStringLiteral("missingIndices"), QJsonArray{}},
+                    {QStringLiteral("untrustedPoseCount"), 0},
+                    {QStringLiteral("publishable"), !aborted}};
+                QFile ff(QDir(path).filePath(QStringLiteral("session_final.json")));
+                ASSERT_TRUE(ff.open(QIODevice::WriteOnly));
+                ff.write(QJsonDocument(fin).toJson(QJsonDocument::Indented));
+            };
+
+            auto waitStudio = [&]() {
+                for (int w = 0; w < 400 && studioDlg->isStudioBusy(); ++w) {
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    QThread::msleep(10);
+                }
+                pumpEvents(40);
+            };
+
+            const QString txDir = txTmp.filePath(QStringLiteral("v1_ui_tx_aborted"));
+            const QString txGoodDir = txTmp.filePath(QStringLiteral("v1_ui_tx_good"));
+            const QString badDir = txTmp.filePath(QStringLiteral("v1_ui_malformed_B"));
+            const QString circDir = txTmp.filePath(QStringLiteral("v1_ui_circ"));
+            const QString abOutDir = txTmp.filePath(QStringLiteral("v1_ui_aborted_out"));
+            makeV1Dir(txDir, true, true, QStringLiteral("ui_tx_aborted"));
+            makeV1Dir(txGoodDir, true, false, QStringLiteral("ui_tx_good_A"));
+            makeV1Dir(circDir, false, false, QStringLiteral("ui_circ"));
+
+            // Pre-select Direct BEFORE loading directory -> must stay Direct & immediately show (39.5, 15.5) with locked edits!
+            shell.window()->resize(1300, 800);
+            pumpEvents(60);
+            studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+            studioDlg->loadDirectory(txDir);
+            waitStudio();
+            EXPECT_EQ(studioDlg->centerPolicyInUi(), ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+            EXPECT_FALSE(studioDlg->isAutoCorButtonEnabled());
+            EXPECT_TRUE(studioDlg->isCenterEditLocked());
+            EXPECT_TRUE(studioDlg->isHardwareGeomLockedInUi());
+            EXPECT_NEAR(studioDlg->readGeometryFromUi().uCorPx, 39.5, 1e-6);
+            EXPECT_NEAR(studioDlg->readGeometryFromUi().vCenterPx, 15.5, 1e-6);
+            EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("39.500")));
+            EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("15.500")));
+
+            // Verify real rendered geometry (width >= 120, height >= 16, visible) of centerSourceLabel_ & corResultLabel_ at 1300x800!
+            studioDlg->selectParamTabInUi(1); // Dark / Air / COR tab
+            pumpEvents(80);
+            EXPECT_TRUE(studioDlg->isCenterSourceVisibleInUi());
+            EXPECT_GE(studioDlg->centerSourceLabelSizeInUi().width(), 120);
+            EXPECT_GE(studioDlg->centerSourceLabelSizeInUi().height(), 16);
+            EXPECT_TRUE(studioDlg->isCorResultVisibleInUi());
+            EXPECT_GE(studioDlg->corResultLabelSizeInUi().width(), 120);
+            EXPECT_GE(studioDlg->corResultLabelSizeInUi().height(), 16);
+            EXPECT_TRUE(shell.window()->grab().save(
+                QDir(outDir).filePath(QStringLiteral("recon-studio-direct-labels-1300x800-dark.png"))));
+
+            // Studio official export on Aborted TX v1 archive MUST fail cleanly with 0 TIFFs & 0 recon_metadata.json!
+            QDir().mkpath(abOutDir);
+            studioDlg->startStudioExportToDir(abOutDir);
+            waitStudio();
+            EXPECT_TRUE(QDir(abOutDir).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+            EXPECT_FALSE(QFileInfo::exists(QDir(abOutDir).filePath(QStringLiteral("recon_metadata.json"))));
+
+            // Blocker #1 regression (review 6541726490) + Medium #3 (review 6544040379):
+            // A succeeds -> preview slice -> B fails (malformed '{') -> export/preview disabled, BOTH scout canvases
+            // AND slice canvas cleared (verified visually in 1300x800 screenshot!), clicking export yields 0 TIFFs / 0 metadata ->
+            // repair B & reload -> exports strictly B (NEVER A)!
+            studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+            studioDlg->loadDirectory(txGoodDir);
+            waitStudio();
+            EXPECT_TRUE(studioDlg->isExportButtonEnabled());
+            EXPECT_TRUE(studioDlg->isPreviewButtonEnabled());
+            EXPECT_TRUE(studioDlg->hasScoutCanvasImageInUi());
+            studioDlg->triggerPreviewSliceInUi();
+            waitStudio();
+            EXPECT_TRUE(studioDlg->hasSliceCanvasImageInUi());
+
+            QDir().mkpath(badDir);
+            {
+                QFile bf(QDir(badDir).filePath(QStringLiteral("scan_session.json")));
+                ASSERT_TRUE(bf.open(QIODevice::WriteOnly));
+                bf.write("{");
+            }
+            studioDlg->loadDirectory(badDir);
+            waitStudio();
+            EXPECT_FALSE(studioDlg->isExportButtonEnabled()) << "Failed directory load MUST disable export";
+            EXPECT_FALSE(studioDlg->isPreviewButtonEnabled()) << "Failed directory load MUST disable preview";
+            EXPECT_FALSE(studioDlg->hasScoutCanvasImageInUi()) << "Failed directory load MUST clear orthogonal scout canvases";
+            EXPECT_FALSE(studioDlg->hasSliceCanvasImageInUi()) << "Failed directory load MUST clear single-slice preview canvas";
+            studioDlg->selectViewTabInUi(0); // Orthogonal scout canvases tab
+            pumpEvents(60);
+            EXPECT_TRUE(shell.window()->grab().save(
+                QDir(outDir).filePath(QStringLiteral("recon-studio-load-failed-cleared-1300x800-dark.png"))));
+            const QString failedOutDir = txTmp.filePath(QStringLiteral("v1_ui_failed_B_out"));
+            QDir().mkpath(failedOutDir);
+            studioDlg->startStudioExportToDir(failedOutDir);
+            waitStudio();
+            EXPECT_TRUE(QDir(failedOutDir).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+            EXPECT_FALSE(QFileInfo::exists(QDir(failedOutDir).filePath(QStringLiteral("recon_metadata.json"))));
+
+            // Same-path archive replacement regression (review 6544040379 Blocker #1):
+            // 1) Load standalone circular B baseline to capture reference scout canvases;
+            // 2) Load TX archive A (runId=archive-A, tau=10) at samePathDir;
+            // 3) Replace samePathDir with circular B (runId=archive-B, tau=0) WITHOUT reloading -> export MUST fail (0 files);
+            // 4) Reload samePathDir -> UI tau MUST become 0, offsetScan=false, scout canvases MUST match B baseline;
+            // 5) Replace samePathDir with SAME runId=archive-B but modified header (TX tau=10) WITHOUT reloading -> export MUST fail (0 files);
+            // 6) Reload -> UI tau MUST become 10 and SHA-256 must update!
+            {
+                const QString baseBDir = txTmp.filePath(QStringLiteral("v1_ui_baseline_B"));
+                const QString sameSlotDir = txTmp.filePath(QStringLiteral("v1_ui_same_slot"));
+                makeV1Dir(baseBDir, false, false, QStringLiteral("archive-B"));
+                studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+                studioDlg->loadDirectory(baseBDir);
+                waitStudio();
+                const QImage refFrontB = studioDlg->frontScoutRenderedImageInUi();
+                const QImage refSideB = studioDlg->sideScoutRenderedImageInUi();
+                ASSERT_FALSE(refFrontB.isNull());
+                ASSERT_FALSE(refSideB.isNull());
+
+                makeV1Dir(sameSlotDir, true, false, QStringLiteral("archive-A"));
+                studioDlg->loadDirectory(sameSlotDir);
+                waitStudio();
+                EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("archive-A"));
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 10.0, 1e-6);
+
+                // Preview A BEFORE replacing with B (review 6544493142 High-Priority #2) AND save queue row (Blocker #1)
+                const ct::recon::ReconRoiBox swapRoi{-20.0, 20.0, -20.0, 20.0, -3.0, 3.0};
+                studioDlg->applyRoiToUi(swapRoi);
+                studioDlg->setVoxelSizeInUi(1.0);
+                studioDlg->triggerPreviewSliceInUi();
+                waitStudio();
+                ASSERT_TRUE(studioDlg->hasSliceCanvasImageInUi());
+                const auto previewPixelsA = studioDlg->lastPreviewSlicePixelsInUi();
+                ASSERT_FALSE(previewPixelsA.empty());
+
+                ct::recon::BatchQueueItem savedRowA;
+                savedRowA.inputDir = sameSlotDir;
+                savedRowA.displayName = QStringLiteral("archive-A");
+                savedRowA.autoRoi = false;
+                savedRowA.manualRoi = swapRoi;
+                studioDlg->setBatchQueueItems({savedRowA}, 0);
+                studioDlg->applyGeometryToAllBatchRows();
+                studioDlg->saveConfigToBatchRow();
+                ASSERT_EQ(studioDlg->batchQueueItems().size(), 1u);
+                const ct::recon::BatchQueueItem frozenSavedRowA = studioDlg->batchQueueItems()[0];
+                EXPECT_EQ(frozenSavedRowA.expectedSessionV1RunId, QStringLiteral("archive-A"));
+                EXPECT_FALSE(frozenSavedRowA.expectedSessionV1Sha256.isEmpty());
+
+                // Replace in-place with archive-B (different runId, tau=0) WITHOUT reloading ->
+                // BOTH Studio direct export AND saved batch-queue row MUST fail with 0 TIFFs / 0 metadata!
+                QDir(sameSlotDir).removeRecursively();
+                makeV1Dir(sameSlotDir, false, false, QStringLiteral("archive-B"));
+                {
+                    QTemporaryDir qSwapOut;
+                    ASSERT_TRUE(qSwapOut.isValid());
+                    ct::recon::BatchQueueItem runRow = frozenSavedRowA;
+                    runRow.outputDir = qSwapOut.path();
+                    ct::recon::BatchQueueOptions qOpts;
+                    qOpts.exportTemplate.backend = ct::recon::ReconBackendKind::LeapCpu;
+                    qOpts.hardwareProfile = ct::recon::HardwareProfile::CpuOnly;
+                    qOpts.preferredBackend = ct::recon::ReconBackendKind::LeapCpu;
+                    const auto qSum = ct::recon::runReconBatchQueue({runRow}, qOpts);
+                    EXPECT_EQ(qSum.failedItems, 1);
+                    EXPECT_EQ(qSum.completedItems, 0);
+                    EXPECT_TRUE(QDir(qSwapOut.path()).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                    EXPECT_FALSE(QFileInfo::exists(QDir(qSwapOut.path()).filePath(QStringLiteral("recon_metadata.json"))));
+                }
+                const QString swapOut1 = txTmp.filePath(QStringLiteral("v1_ui_swap_out1"));
+                QDir().mkpath(swapOut1);
+                studioDlg->startStudioExportToDir(swapOut1);
+                waitStudio();
+                EXPECT_TRUE(QDir(swapOut1).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                EXPECT_FALSE(QFileInfo::exists(QDir(swapOut1).filePath(QStringLiteral("recon_metadata.json"))));
+                EXPECT_FALSE(studioDlg->isExportButtonEnabled());
+
+                // Explicitly reload sameSlotDir -> must adopt B's tau=0, offsetScan=false, identical scout canvases,
+                // AND MUST clear old A single-slice preview & disable Open-in-Main-Window BEFORE new preview!
+                studioDlg->loadDirectory(sameSlotDir);
+                waitStudio();
+                EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("archive-B"));
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 0.0, 1e-6);
+                EXPECT_FALSE(studioDlg->readGeometryFromUi().offsetScan);
+                EXPECT_EQ(studioDlg->frontScoutRenderedImageInUi(), refFrontB);
+                EXPECT_EQ(studioDlg->sideScoutRenderedImageInUi(), refSideB);
+                EXPECT_FALSE(studioDlg->hasSliceCanvasImageInUi()) << "Reloading new archive at same path MUST clear stale single-slice preview";
+                EXPECT_TRUE(studioDlg->lastPreviewSliceSizeInUi().isEmpty());
+                EXPECT_FALSE(studioDlg->isOpenInMainWindowEnabled());
+                // Re-preview B with same ROI & Z -> pixels MUST differ from A's preview!
+                studioDlg->applyRoiToUi(swapRoi);
+                studioDlg->setVoxelSizeInUi(1.0);
+                studioDlg->triggerPreviewSliceInUi();
+                waitStudio();
+                ASSERT_TRUE(studioDlg->hasSliceCanvasImageInUi());
+                const auto previewPixelsB = studioDlg->lastPreviewSlicePixelsInUi();
+                ASSERT_EQ(previewPixelsB.size(), previewPixelsA.size());
+                float maxPreviewDiff = 0.0f;
+                for (std::size_t k = 0; k < previewPixelsB.size(); ++k) {
+                    maxPreviewDiff = std::max(maxPreviewDiff, std::abs(previewPixelsB[k] - previewPixelsA[k]));
+                }
+                EXPECT_GT(maxPreviewDiff, 1e-4f) << "New B preview must reflect B rather than A";
+                const QString shaB1 = studioDlg->loadedV1Sha256InUi();
+
+                // Replace in-place with SAME runId="archive-B" but modified header (TX tau=10) WITHOUT reloading -> export refused!
+                QDir(sameSlotDir).removeRecursively();
+                makeV1Dir(sameSlotDir, true, false, QStringLiteral("archive-B"));
+                const QString swapOut2 = txTmp.filePath(QStringLiteral("v1_ui_swap_out2"));
+                QDir().mkpath(swapOut2);
+                studioDlg->startStudioExportToDir(swapOut2);
+                waitStudio();
+                EXPECT_TRUE(QDir(swapOut2).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                EXPECT_FALSE(QFileInfo::exists(QDir(swapOut2).filePath(QStringLiteral("recon_metadata.json"))));
+
+                // Reload -> must adopt modified header (tau=10) & updated SHA-256!
+                studioDlg->loadDirectory(sameSlotDir);
+                waitStudio();
+                EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("archive-B"));
+                EXPECT_NE(studioDlg->loadedV1Sha256InUi(), shaB1);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 10.0, 1e-6);
+            }
+
+            // Repair B into a valid circular v1 archive -> reload -> export -> MUST export B's runId & tau=0!
+            makeV1Dir(badDir, false, false, QStringLiteral("ui_B_repaired"));
+            studioDlg->loadDirectory(badDir);
+            waitStudio();
+            EXPECT_TRUE(studioDlg->isExportButtonEnabled());
+            const ct::recon::ReconRoiBox testRoi{-20.0, 20.0, -20.0, 20.0, -3.0, 3.0};
+            studioDlg->applyRoiToUi(testRoi);
+            studioDlg->setVoxelSizeInUi(1.0); // 40x40x6
+            studioDlg->triggerPreviewSliceInUi();
+            waitStudio();
+            EXPECT_EQ(studioDlg->lastPreviewSliceSizeInUi(), QSize(40, 40));
+
+            const QString repairedOutDir = txTmp.filePath(QStringLiteral("v1_ui_repaired_B_out"));
+            QDir().mkpath(repairedOutDir);
+            studioDlg->startStudioExportToDir(repairedOutDir);
+            waitStudio();
+            {
+                QFile mf(QDir(repairedOutDir).filePath(QStringLiteral("recon_metadata.json")));
+                ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+                const QJsonObject meta = QJsonDocument::fromJson(mf.readAll()).object();
+                EXPECT_EQ(meta.value(QStringLiteral("runId")).toString(), QStringLiteral("ui_B_repaired"));
+                EXPECT_NEAR(meta.value(QStringLiteral("txEffectiveTauMm")).toDouble(), 0.0, 1e-6);
+                EXPECT_EQ(meta.value(QStringLiteral("sliceWidth")).toInt(), 40);
+                EXPECT_EQ(meta.value(QStringLiteral("sliceHeight")).toInt(), 40);
+                EXPECT_EQ(meta.value(QStringLiteral("exportedSlices")).toInt(), 6);
+                EXPECT_NEAR(meta.value(QStringLiteral("voxelWidthMm")).toDouble(), 1.0, 1e-6);
+            }
+
+            // Reload txGoodDir for mixed-queue & ManualFixed V test
+            studioDlg->loadDirectory(txGoodDir);
+            waitStudio();
+            studioDlg->applyRoiToUi(testRoi);
+            studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+            studioDlg->setVoxelSizeInUi(1.0);
+            studioDlg->setUCorInUi(40.25);
+            studioDlg->setVCenterInUi(20.25);
+            // Review 6544897851 Low #3: centerSourceLabel_ MUST update live when manual u or v changes!
+            EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("40.25")))
+                << studioDlg->centerSourceTextInUi().toStdString();
+            EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("20.25")))
+                << studioDlg->centerSourceTextInUi().toStdString();
+            studioDlg->setUCorInUi(41.50);
+            studioDlg->setVCenterInUi(19.75);
+            EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("41.50")))
+                << studioDlg->centerSourceTextInUi().toStdString();
+            EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("19.75")))
+                << studioDlg->centerSourceTextInUi().toStdString();
+            studioDlg->setUCorInUi(40.25);
+            studioDlg->setVCenterInUi(20.25);
+            const QString manVOutDir = txTmp.filePath(QStringLiteral("v1_ui_man_v20_out"));
+            QDir().mkpath(manVOutDir);
+            studioDlg->startStudioExportToDir(manVOutDir);
+            waitStudio();
+            {
+                QFile mf(QDir(manVOutDir).filePath(QStringLiteral("recon_metadata.json")));
+                ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+                const QJsonObject meta = QJsonDocument::fromJson(mf.readAll()).object();
+                EXPECT_EQ(meta.value(QStringLiteral("runId")).toString(), QStringLiteral("ui_tx_good_A"));
+                EXPECT_NEAR(meta.value(QStringLiteral("effectiveUCorPx")).toDouble(), 40.25, 1e-6);
+                EXPECT_NEAR(meta.value(QStringLiteral("effectiveVCenterPx")).toDouble(), 20.25, 1e-6);
+                EXPECT_EQ(meta.value(QStringLiteral("sliceWidth")).toInt(), 40);
+                EXPECT_EQ(meta.value(QStringLiteral("exportedSlices")).toInt(), 6);
+            }
+
+            // Review 6544897851 High #1 & Medium #2:
+            //   (a) Batch row switching A -> B -> A -> Save without editing MUST preserve A's custom
+            //       ManualFixed (u=40.25, v=20.25, voxel=1.0, 40x40x6) AND Direct (voxel=1.0, 40x40x6) recipes!
+            //   (b) Re-running a completed batch row via real Qt startBatchQueueToRootInUi after on-disk swap
+            //       A -> B MUST fail with 0 slicesWritten / 0 totalSlices in 2nd batch_recon_summary.json,
+            //       and loading that swapped row for editing MUST NOT carry old A manual U/V/voxel/ROI onto B!
+            {
+                ct::recon::BatchQueueItem rowA, rowB;
+                rowA.inputDir = txGoodDir; rowA.displayName = QStringLiteral("ui_tx_good_A");
+                rowA.autoRoi = false; rowA.manualRoi = testRoi;
+                rowB.inputDir = circDir; rowB.displayName = QStringLiteral("ui_circ");
+                rowB.autoRoi = false; rowB.manualRoi = testRoi;
+                studioDlg->setBatchQueueItems({rowA, rowB}, 0);
+                studioDlg->saveConfigToBatchRow(); // Saves A with ManualFixed u=40.25, v=20.25, voxel=1.0
+
+                const QString run1Root = txTmp.filePath(QStringLiteral("v1_ui_switch_man_run1"));
+                QDir().mkpath(run1Root);
+                studioDlg->startBatchQueueToRootInUi(run1Root, false);
+                waitStudio();
+                QByteArray run1Slice0Bytes;
+                {
+                    const QString aOut = studioDlg->batchQueueItems()[0].outputDir;
+                    ASSERT_FALSE(aOut.isEmpty());
+                    QFile mf(QDir(aOut).filePath(QStringLiteral("recon_metadata.json")));
+                    ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+                    const QJsonObject meta = QJsonDocument::fromJson(mf.readAll()).object();
+                    EXPECT_NEAR(meta.value(QStringLiteral("effectiveUCorPx")).toDouble(), 40.25, 1e-6);
+                    EXPECT_NEAR(meta.value(QStringLiteral("effectiveVCenterPx")).toDouble(), 20.25, 1e-6);
+                    EXPECT_NEAR(meta.value(QStringLiteral("voxelWidthMm")).toDouble(), 1.0, 1e-6);
+                    EXPECT_EQ(meta.value(QStringLiteral("sliceWidth")).toInt(), 40);
+                    EXPECT_EQ(meta.value(QStringLiteral("exportedSlices")).toInt(), 6);
+                    const QStringList tifs = QDir(aOut).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files, QDir::Name);
+                    ASSERT_EQ(tifs.size(), 6);
+                    QFile tf(QDir(aOut).filePath(tifs.first()));
+                    ASSERT_TRUE(tf.open(QIODevice::ReadOnly));
+                    run1Slice0Bytes = tf.readAll();
+                }
+
+                // Switch A -> B -> A -> Save WITHOUT editing anything!
+                studioDlg->loadBatchRowForEditingInUi(1);
+                waitStudio();
+                EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("ui_circ"));
+                studioDlg->loadBatchRowForEditingInUi(0);
+                waitStudio();
+                EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("ui_tx_good_A"));
+                EXPECT_EQ(studioDlg->centerPolicyInUi(), ct::recon::ReconCenterPolicy::ManualFixed);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().uCorPx, 40.25, 1e-6);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().vCenterPx, 20.25, 1e-6);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().voxelWidthMm, 1.0, 1e-6);
+                EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("40.25")));
+                EXPECT_TRUE(studioDlg->centerSourceTextInUi().contains(QStringLiteral("20.25")));
+                studioDlg->saveConfigToBatchRow();
+                EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.uCorPx, 40.25, 1e-6);
+                EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.vCenterPx, 20.25, 1e-6);
+                EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.voxelWidthMm, 1.0, 1e-6);
+
+                const QString run2Root = txTmp.filePath(QStringLiteral("v1_ui_switch_man_run2"));
+                QDir().mkpath(run2Root);
+                studioDlg->startBatchQueueToRootInUi(run2Root, false);
+                waitStudio();
+                {
+                    const QString aOut2 = studioDlg->batchQueueItems()[0].outputDir;
+                    ASSERT_FALSE(aOut2.isEmpty());
+                    QFile mf(QDir(aOut2).filePath(QStringLiteral("recon_metadata.json")));
+                    ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+                    const QJsonObject meta = QJsonDocument::fromJson(mf.readAll()).object();
+                    EXPECT_NEAR(meta.value(QStringLiteral("effectiveUCorPx")).toDouble(), 40.25, 1e-6);
+                    EXPECT_NEAR(meta.value(QStringLiteral("effectiveVCenterPx")).toDouble(), 20.25, 1e-6);
+                    EXPECT_NEAR(meta.value(QStringLiteral("voxelWidthMm")).toDouble(), 1.0, 1e-6);
+                    EXPECT_EQ(meta.value(QStringLiteral("sliceWidth")).toInt(), 40);
+                    EXPECT_EQ(meta.value(QStringLiteral("exportedSlices")).toInt(), 6);
+                    const QStringList tifs = QDir(aOut2).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files, QDir::Name);
+                    ASSERT_EQ(tifs.size(), 6);
+                    QFile tf(QDir(aOut2).filePath(tifs.first()));
+                    ASSERT_TRUE(tf.open(QIODevice::ReadOnly));
+                    EXPECT_EQ(tf.readAll(), run1Slice0Bytes) << "A->B->A->Save without editing must produce bit-identical formal output";
+                }
+
+                // Direct mode: A (Direct, voxel=1.0) -> B -> A -> Save without editing -> preserves voxel=1.0 & 40x40x6!
+                studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+                studioDlg->setVoxelSizeInUi(1.0);
+                studioDlg->applyRoiToUi(testRoi);
+                studioDlg->saveConfigToBatchRow();
+                studioDlg->loadBatchRowForEditingInUi(1);
+                waitStudio();
+                studioDlg->loadBatchRowForEditingInUi(0);
+                waitStudio();
+                EXPECT_EQ(studioDlg->centerPolicyInUi(), ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().uCorPx, 39.5, 1e-6);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().vCenterPx, 15.5, 1e-6);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().voxelWidthMm, 1.0, 1e-6);
+                studioDlg->saveConfigToBatchRow();
+                const QString runDirRoot = txTmp.filePath(QStringLiteral("v1_ui_switch_direct_run"));
+                QDir().mkpath(runDirRoot);
+                studioDlg->startBatchQueueToRootInUi(runDirRoot, false);
+                waitStudio();
+                {
+                    const QString aOutD = studioDlg->batchQueueItems()[0].outputDir;
+                    ASSERT_FALSE(aOutD.isEmpty());
+                    QFile mf(QDir(aOutD).filePath(QStringLiteral("recon_metadata.json")));
+                    ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+                    const QJsonObject meta = QJsonDocument::fromJson(mf.readAll()).object();
+                    EXPECT_NEAR(meta.value(QStringLiteral("effectiveUCorPx")).toDouble(), 39.5, 1e-6);
+                    EXPECT_NEAR(meta.value(QStringLiteral("effectiveVCenterPx")).toDouble(), 15.5, 1e-6);
+                    EXPECT_NEAR(meta.value(QStringLiteral("voxelWidthMm")).toDouble(), 1.0, 1e-6);
+                    EXPECT_EQ(meta.value(QStringLiteral("sliceWidth")).toInt(), 40);
+                    EXPECT_EQ(meta.value(QStringLiteral("exportedSlices")).toInt(), 6);
+                }
+
+                // Real Qt batch rerun after archive swap (Completed -> Swap A->B -> Rerun into empty root -> Failed with 0 slicesWritten/0 totalSlices)
+                const QString swapSlot = txTmp.filePath(QStringLiteral("v1_ui_batch_rerun_slot"));
+                makeV1Dir(swapSlot, true, false, QStringLiteral("batch_rerun_A"));
+                studioDlg->loadDirectory(swapSlot);
+                waitStudio();
+                studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+                studioDlg->setVoxelSizeInUi(1.0);
+                studioDlg->setUCorInUi(40.25);
+                studioDlg->setVCenterInUi(20.25);
+                studioDlg->applyRoiToUi(testRoi);
+                ct::recon::BatchQueueItem rSlot;
+                rSlot.inputDir = swapSlot; rSlot.displayName = QStringLiteral("batch_rerun_slot");
+                rSlot.autoRoi = false; rSlot.manualRoi = testRoi;
+                studioDlg->setBatchQueueItems({rSlot}, 0);
+                studioDlg->saveConfigToBatchRow();
+
+                const QString bOut1 = txTmp.filePath(QStringLiteral("v1_ui_batch_rerun_out1"));
+                QDir().mkpath(bOut1);
+                studioDlg->startBatchQueueToRootInUi(bOut1, false);
+                waitStudio();
+                {
+                    QFile sf(QDir(bOut1).filePath(QStringLiteral("batch_recon_summary.json")));
+                    ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+                    const QJsonObject itObj = QJsonDocument::fromJson(sf.readAll()).object().value(QStringLiteral("items")).toArray().at(0).toObject();
+                    EXPECT_EQ(itObj.value(QStringLiteral("state")).toString(), QStringLiteral("Completed"));
+                    EXPECT_EQ(itObj.value(QStringLiteral("slicesWritten")).toInt(), 6);
+                    EXPECT_EQ(itObj.value(QStringLiteral("totalSlices")).toInt(), 6);
+                }
+
+                // Swap archive on disk A -> B, then rerun full queue into a fresh empty output root!
+                QDir(swapSlot).removeRecursively();
+                makeV1Dir(swapSlot, false, false, QStringLiteral("batch_rerun_B"));
+                const QString bOut2 = txTmp.filePath(QStringLiteral("v1_ui_batch_rerun_out2"));
+                QDir().mkpath(bOut2);
+                studioDlg->startBatchQueueToRootInUi(bOut2, false);
+                waitStudio();
+                {
+                    QFile sf(QDir(bOut2).filePath(QStringLiteral("batch_recon_summary.json")));
+                    ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+                    const QJsonObject root = QJsonDocument::fromJson(sf.readAll()).object();
+                    EXPECT_EQ(root.value(QStringLiteral("failedItems")).toInt(), 1);
+                    EXPECT_EQ(root.value(QStringLiteral("completedItems")).toInt(), 0);
+                    const QJsonObject itObj = root.value(QStringLiteral("items")).toArray().at(0).toObject();
+                    EXPECT_EQ(itObj.value(QStringLiteral("state")).toString(), QStringLiteral("Failed"));
+                    EXPECT_EQ(itObj.value(QStringLiteral("slicesWritten")).toInt(), 0);
+                    EXPECT_EQ(itObj.value(QStringLiteral("slicesSkipped")).toInt(), 0);
+                    EXPECT_EQ(itObj.value(QStringLiteral("totalSlices")).toInt(), 0);
+                    const QString subOut = studioDlg->batchQueueItems()[0].outputDir;
+                    if (!subOut.isEmpty()) {
+                        EXPECT_TRUE(QDir(subOut).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                        EXPECT_FALSE(QFileInfo::exists(QDir(subOut).filePath(QStringLiteral("recon_metadata.json"))));
+                    }
+                    EXPECT_TRUE(QDir(bOut2).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                }
+
+                // Load swapped row 0 for editing -> MUST NOT carry old A manual U/V/voxel onto B!
+                studioDlg->loadBatchRowForEditingInUi(0);
+                waitStudio();
+                EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("batch_rerun_B"));
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().uCorPx, 39.5, 1e-6);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().vCenterPx, 15.5, 1e-6);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().voxelWidthMm, 0.5, 1e-6);
+                EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 0.0, 1e-6);
+                // Re-confirm ROI/voxel for B, save row, and verify 3rd batch run succeeds cleanly on B!
+                studioDlg->applyRoiToUi(testRoi);
+                studioDlg->setVoxelSizeInUi(1.0);
+                studioDlg->saveConfigToBatchRow();
+                const QString bOut3 = txTmp.filePath(QStringLiteral("v1_ui_batch_rerun_out3"));
+                QDir().mkpath(bOut3);
+                studioDlg->startBatchQueueToRootInUi(bOut3, false);
+                waitStudio();
+                {
+                    QFile sf(QDir(bOut3).filePath(QStringLiteral("batch_recon_summary.json")));
+                    ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+                    const QJsonObject itObj = QJsonDocument::fromJson(sf.readAll()).object().value(QStringLiteral("items")).toArray().at(0).toObject();
+                    EXPECT_EQ(itObj.value(QStringLiteral("state")).toString(), QStringLiteral("Completed"));
+                    EXPECT_EQ(itObj.value(QStringLiteral("slicesWritten")).toInt(), 6);
+                }
+
+                // Review 6545697511 High-Priority: v1 TX archive (tau=10) replaced on disk by plain circular
+                // TIFF + geometry.json B (NO scan_session.json):
+                //   1) Build standalone baseline B directly in Studio (tau=0, offsetScan=false, ManualFixed 40.25/20.25, voxel=1.0, 40x40x6);
+                //   2) Queue & save TX v1 A, swap slot on disk to plain TIFF B:
+                //      - Pre-reload: Batch Queue, Studio Preview, and Studio Export ALL fail (0 TIFFs, 0 metadata);
+                //      - Load swapped row for editing: MUST reject stale v1 binding BEFORE format branching,
+                //        reset tau=0 / offsetScan=false / B's fresh defaults, match baseline B scouts (no TX ghosting),
+                //        and keep Batch Queue blocked until operator explicitly re-confirms & saves;
+                //      - After re-confirming B & saving row: BOTH Studio Direct Export AND Batch Queue produce
+                //        tau=0 / offsetScan=false / 40x40x6 TIFFs bit-identical to standalone baseline B!
+                {
+                    auto makePlainCircularTiffDir = [&](const QString &path) {
+                        QDir(path).removeRecursively();
+                        QDir().mkpath(QDir(path).filePath(QStringLiteral("Projections")));
+                        ct::recon::ReconGeometry gRef;
+                        gRef.modality = ct::recon::ReconModality::ConeBeam;
+                        gRef.sodMm = 200.0; gRef.sddMm = 400.0;
+                        gRef.pixelWidthMm = 1.0; gRef.pixelHeightMm = 1.0;
+                        gRef.voxelWidthMm = 1.0; gRef.voxelHeightMm = 1.0;
+                        gRef.detCols = 80; gRef.detRows = 48;
+                        gRef.totalFrames = 36; gRef.startAngleDeg = 0.0; gRef.angularSpanDeg = 360.0;
+                        gRef.rotationDir = ct::recon::RotationDirection::Clockwise;
+                        gRef.verticalFlip = false;
+                        gRef.uCorPx = 39.5; gRef.vCenterPx = 23.5;
+                        gRef.anglesDeg.resize(36);
+                        for (int i = 0; i < 36; ++i) gRef.anglesDeg[static_cast<std::size_t>(i)] = static_cast<double>(i) * 10.0;
+
+                        const ct::recon::ReconRoiBox pRoi{-18.0, 18.0, -18.0, 18.0, -4.0, 4.0};
+                        const int pNx = pRoi.nx(1.0), pNy = pRoi.ny(1.0), pNz = pRoi.nz(1.0);
+                        std::vector<float> pVol(static_cast<std::size_t>(pNx) * pNy * pNz, 0.0f);
+                        for (int iz = 0; iz < pNz; ++iz) {
+                            for (int iy = 0; iy < pNy; ++iy) {
+                                const double y = pRoi.yMinMm + (iy + 0.5) * 1.0;
+                                for (int ix = 0; ix < pNx; ++ix) {
+                                    const double x = pRoi.xMinMm + (ix + 0.5) * 1.0;
+                                    const double r2 = x * x + y * y;
+                                    const double pin2 = (x - 6.0) * (x - 6.0) + (y + 4.0) * (y + 4.0);
+                                    float mu = 0.0f;
+                                    if (r2 <= 13.0 * 13.0) mu = 0.025f;
+                                    if (pin2 <= 2.5 * 2.5) mu = 0.075f;
+                                    pVol[(static_cast<std::size_t>(iz) * pNy + iy) * pNx + ix] = mu;
+                                }
+                            }
+                        }
+                        const auto fpB = leapCpu.forwardProjectVolume(gRef, pRoi, pVol, ct::recon::HardwareProfile::CpuOnly);
+                        ASSERT_TRUE(fpB.ok);
+                        const QJsonObject gJson{
+                            {QStringLiteral("modality"), QStringLiteral("ConeBeam")},
+                            {QStringLiteral("sodMm"), 200.0}, {QStringLiteral("sddMm"), 400.0},
+                            {QStringLiteral("pixelWidthMm"), 1.0}, {QStringLiteral("pixelHeightMm"), 1.0},
+                            {QStringLiteral("voxelWidthMm"), 0.5}, {QStringLiteral("voxelHeightMm"), 0.5},
+                            {QStringLiteral("detCols"), 80}, {QStringLiteral("detRows"), 48},
+                            {QStringLiteral("totalFrames"), 36}, {QStringLiteral("startAngleDeg"), 0.0},
+                            {QStringLiteral("angularSpanDeg"), 360.0}, {QStringLiteral("rotationDir"), QStringLiteral("CW")},
+                            {QStringLiteral("verticalFlip"), false}, {QStringLiteral("uCorPx"), 39.5}, {QStringLiteral("vCenterPx"), 23.5}};
+                        QFile gf(QDir(path).filePath(QStringLiteral("geometry.json")));
+                        ASSERT_TRUE(gf.open(QIODevice::WriteOnly));
+                        gf.write(QJsonDocument(gJson).toJson(QJsonDocument::Indented));
+                        const std::size_t fnB = 80u * 48u;
+                        for (int i = 0; i < 36; ++i) {
+                            std::vector<float> pixB(fnB, 0.0f);
+                            for (std::size_t k = 0; k < fnB; ++k) {
+                                pixB[k] = static_cast<float>(std::clamp(
+                                    40000.0 * std::exp(-static_cast<double>(fpB.projections[static_cast<std::size_t>(i) * fnB + k])),
+                                    1.0, 65535.0));
+                            }
+                            ASSERT_TRUE(ct::helical::saveSliceTiffUInt16(
+                                QDir(path).filePath(QStringLiteral("Projections/P_%1.tif").arg(i + 1, 4, 10, QLatin1Char('0'))),
+                                pixB.data(), 80, 48, 1.0, 0.0f, 65535.0f));
+                        }
+                    };
+
+                    auto readAllTiffBytes = [](const QString &dir) {
+                        std::vector<QByteArray> out;
+                        const QStringList tifs = QDir(dir).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files, QDir::Name);
+                        for (const QString &t : tifs) {
+                            QFile f(QDir(dir).filePath(t));
+                            if (f.open(QIODevice::ReadOnly)) out.push_back(f.readAll());
+                        }
+                        return out;
+                    };
+
+                    // 1) Standalone baseline B opened directly in Studio
+                    const QString plainBaseDir = txTmp.filePath(QStringLiteral("v1_mix_plain_B_baseline"));
+                    makePlainCircularTiffDir(plainBaseDir);
+                    studioDlg->loadDirectory(plainBaseDir);
+                    waitStudio();
+                    EXPECT_TRUE(studioDlg->loadedV1RunIdInUi().isEmpty());
+                    EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 0.0, 1e-6);
+                    EXPECT_FALSE(studioDlg->readGeometryFromUi().offsetScan);
+                    const QImage refPlainFrontB = studioDlg->frontScoutRenderedImageInUi();
+                    const QImage refPlainSideB = studioDlg->sideScoutRenderedImageInUi();
+                    ASSERT_FALSE(refPlainFrontB.isNull());
+                    ASSERT_FALSE(refPlainSideB.isNull());
+
+                    studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+                    studioDlg->setVoxelSizeInUi(1.0);
+                    studioDlg->setUCorInUi(40.25);
+                    studioDlg->setVCenterInUi(20.25);
+                    studioDlg->applyRoiToUi(testRoi);
+                    const QString baseOutDir = txTmp.filePath(QStringLiteral("v1_mix_plain_B_base_out"));
+                    QDir().mkpath(baseOutDir);
+                    studioDlg->startStudioExportToDir(baseOutDir);
+                    waitStudio();
+                    const auto baseTiffs = readAllTiffBytes(baseOutDir);
+                    ASSERT_EQ(baseTiffs.size(), 6u);
+                    {
+                        QFile mf(QDir(baseOutDir).filePath(QStringLiteral("recon_metadata.json")));
+                        ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+                        const QJsonObject meta = QJsonDocument::fromJson(mf.readAll()).object();
+                        EXPECT_NEAR(meta.value(QStringLiteral("txEffectiveTauMm")).toDouble(), 0.0, 1e-6);
+                        EXPECT_FALSE(meta.value(QStringLiteral("txOffsetEnabled")).toBool());
+                        EXPECT_FALSE(meta.value(QStringLiteral("offsetScan")).toBool());
+                        EXPECT_EQ(meta.value(QStringLiteral("sliceWidth")).toInt(), 40);
+                        EXPECT_EQ(meta.value(QStringLiteral("totalSlices")).toInt(), 6);
+                        EXPECT_NEAR(meta.value(QStringLiteral("uCorPx")).toDouble(), 40.25, 1e-6);
+                        EXPECT_NEAR(meta.value(QStringLiteral("vCenterPx")).toDouble(), 20.25, 1e-6);
+                    }
+
+                    // 2) Queue & save TX v1 archive-A (tau=10, ManualFixed u=40.25, v=20.25, voxel=1.0, testRoi)
+                    const QString mixSlotDir = txTmp.filePath(QStringLiteral("v1_mix_slot"));
+                    makeV1Dir(mixSlotDir, true, false, QStringLiteral("mix_v1_A"));
+                    studioDlg->loadDirectory(mixSlotDir);
+                    waitStudio();
+                    EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("mix_v1_A"));
+                    EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 10.0, 1e-6);
+                    studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+                    studioDlg->setVoxelSizeInUi(1.0);
+                    studioDlg->setUCorInUi(40.25);
+                    studioDlg->setVCenterInUi(20.25);
+                    studioDlg->applyRoiToUi(testRoi);
+                    ct::recon::BatchQueueItem mixRow;
+                    mixRow.inputDir = mixSlotDir; mixRow.displayName = QStringLiteral("mix_slot");
+                    mixRow.autoRoi = false; mixRow.manualRoi = testRoi;
+                    studioDlg->setBatchQueueItems({mixRow}, 0);
+                    studioDlg->saveConfigToBatchRow();
+                    ASSERT_EQ(studioDlg->batchQueueItems()[0].expectedSessionV1RunId, QStringLiteral("mix_v1_A"));
+
+                    // 3) Replace mixSlotDir on disk with plain circular TIFF + geometry.json B (NO v1 manifest!)
+                    makePlainCircularTiffDir(mixSlotDir);
+
+                    // 3a) Pre-reload: Batch Queue, Studio Preview, and Studio Direct Export MUST ALL refuse with 0 output!
+                    const QString mixPreQOut = txTmp.filePath(QStringLiteral("v1_mix_pre_queue_out"));
+                    QDir().mkpath(mixPreQOut);
+                    studioDlg->startBatchQueueToRootInUi(mixPreQOut, false);
+                    waitStudio();
+                    {
+                        QFile sf(QDir(mixPreQOut).filePath(QStringLiteral("batch_recon_summary.json")));
+                        ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+                        const QJsonObject root = QJsonDocument::fromJson(sf.readAll()).object();
+                        EXPECT_EQ(root.value(QStringLiteral("failedItems")).toInt(), 1);
+                        const QJsonObject itObj = root.value(QStringLiteral("items")).toArray().at(0).toObject();
+                        EXPECT_EQ(itObj.value(QStringLiteral("slicesWritten")).toInt(), 0);
+                        EXPECT_EQ(itObj.value(QStringLiteral("totalSlices")).toInt(), 0);
+                    }
+                    studioDlg->triggerPreviewSliceInUi();
+                    waitStudio();
+                    EXPECT_FALSE(studioDlg->hasSliceCanvasImageInUi());
+                    EXPECT_FALSE(studioDlg->isExportButtonEnabled());
+                    const QString mixPreStudioOut = txTmp.filePath(QStringLiteral("v1_mix_pre_studio_out"));
+                    QDir().mkpath(mixPreStudioOut);
+                    studioDlg->startStudioExportToDir(mixPreStudioOut);
+                    waitStudio();
+                    EXPECT_TRUE(QDir(mixPreStudioOut).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                    EXPECT_FALSE(QFileInfo::exists(QDir(mixPreStudioOut).filePath(QStringLiteral("recon_metadata.json"))));
+
+                    // 3b) Load swapped row 0 for editing -> MUST reject v1 binding BEFORE format branching,
+                    //     clear stale TX tau=10 & offsetScan=true, NOT carry old manual u/v/voxel/ROI,
+                    //     render ghost-free baseline B scouts, and keep Queue blocked until explicitly saved!
+                    studioDlg->loadBatchRowForEditingInUi(0);
+                    waitStudio();
+                    EXPECT_TRUE(studioDlg->loadedV1RunIdInUi().isEmpty());
+                    EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 0.0, 1e-6);
+                    EXPECT_FALSE(studioDlg->readGeometryFromUi().offsetScan);
+                    EXPECT_NEAR(studioDlg->readGeometryFromUi().uCorPx, 39.5, 1e-6);
+                    EXPECT_NEAR(studioDlg->readGeometryFromUi().vCenterPx, 23.5, 1e-6);
+                    EXPECT_NEAR(studioDlg->readGeometryFromUi().voxelWidthMm, 0.5, 1e-6);
+                    EXPECT_EQ(studioDlg->frontScoutRenderedImageInUi(), refPlainFrontB);
+                    EXPECT_EQ(studioDlg->sideScoutRenderedImageInUi(), refPlainSideB);
+                    EXPECT_EQ(studioDlg->batchQueueItems()[0].expectedSessionV1RunId, QStringLiteral("mix_v1_A"));
+
+                    // 3c) Re-confirm B (same ManualFixed 40.25/20.25, voxel=1.0, testRoi) & Save row ->
+                    //     BOTH Studio Export AND Batch Queue MUST match standalone baseline B bit-for-bit (0 pixel diff)!
+                    studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+                    studioDlg->setVoxelSizeInUi(1.0);
+                    studioDlg->setUCorInUi(40.25);
+                    studioDlg->setVCenterInUi(20.25);
+                    studioDlg->applyRoiToUi(testRoi);
+                    studioDlg->saveConfigToBatchRow();
+                    EXPECT_TRUE(studioDlg->batchQueueItems()[0].expectedSessionV1RunId.isEmpty());
+                    EXPECT_TRUE(studioDlg->batchQueueItems()[0].expectedSessionV1Sha256.isEmpty());
+                    EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.txOffset.effectiveTauMm(), 0.0, 1e-6);
+                    EXPECT_FALSE(studioDlg->batchQueueItems()[0].customGeometry.offsetScan);
+
+                    const QString mixPostStudioOut = txTmp.filePath(QStringLiteral("v1_mix_post_studio_out"));
+                    QDir().mkpath(mixPostStudioOut);
+                    studioDlg->startStudioExportToDir(mixPostStudioOut);
+                    waitStudio();
+                    {
+                        QFile mf(QDir(mixPostStudioOut).filePath(QStringLiteral("recon_metadata.json")));
+                        ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+                        const QJsonObject meta = QJsonDocument::fromJson(mf.readAll()).object();
+                        EXPECT_NEAR(meta.value(QStringLiteral("txEffectiveTauMm")).toDouble(), 0.0, 1e-6);
+                        EXPECT_FALSE(meta.value(QStringLiteral("txOffsetEnabled")).toBool());
+                        EXPECT_FALSE(meta.value(QStringLiteral("offsetScan")).toBool());
+                        EXPECT_EQ(meta.value(QStringLiteral("sliceWidth")).toInt(), 40);
+                        EXPECT_EQ(meta.value(QStringLiteral("totalSlices")).toInt(), 6);
+                        EXPECT_NEAR(meta.value(QStringLiteral("uCorPx")).toDouble(), 40.25, 1e-6);
+                        EXPECT_NEAR(meta.value(QStringLiteral("vCenterPx")).toDouble(), 20.25, 1e-6);
+                        EXPECT_EQ(readAllTiffBytes(mixPostStudioOut), baseTiffs)
+                            << "Studio export after v1->TIFF re-confirm must match standalone plain TIFF B bit-for-bit";
+                    }
+
+                    const QString mixPostQOut = txTmp.filePath(QStringLiteral("v1_mix_post_queue_out"));
+                    QDir().mkpath(mixPostQOut);
+                    studioDlg->startBatchQueueToRootInUi(mixPostQOut, false);
+                    waitStudio();
+                    {
+                        QFile sf(QDir(mixPostQOut).filePath(QStringLiteral("batch_recon_summary.json")));
+                        ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+                        const QJsonObject itObj = QJsonDocument::fromJson(sf.readAll()).object().value(QStringLiteral("items")).toArray().at(0).toObject();
+                        EXPECT_EQ(itObj.value(QStringLiteral("state")).toString(), QStringLiteral("Completed"));
+                        EXPECT_EQ(itObj.value(QStringLiteral("slicesWritten")).toInt(), 6);
+                        const QString qSubOut = studioDlg->batchQueueItems()[0].outputDir;
+                        QFile mf(QDir(qSubOut).filePath(QStringLiteral("recon_metadata.json")));
+                        ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+                        const QJsonObject meta = QJsonDocument::fromJson(mf.readAll()).object();
+                        EXPECT_NEAR(meta.value(QStringLiteral("txEffectiveTauMm")).toDouble(), 0.0, 1e-6);
+                        EXPECT_FALSE(meta.value(QStringLiteral("offsetScan")).toBool());
+                        EXPECT_EQ(readAllTiffBytes(qSubOut), baseTiffs)
+                            << "Batch queue output after v1->TIFF re-confirm must match standalone plain TIFF B bit-for-bit";
+                    }
+
+                    // Review 6546607978 Medium #2: First-click order matrix when v1 scan_session.json disappears
+                    // (replaced by plain TIFF): Export-first, Preview-first, and AutoCOR-first MUST ALL
+                    // clear scanInfo_.valid, scouts, slice canvas, Open-in-Main-Window, Export/Preview buttons, and TX!
+                    for (int firstOp = 0; firstOp < 3; ++firstOp) {
+                        const QString orderSlot = txTmp.filePath(QStringLiteral("v1_order_slot_%1").arg(firstOp));
+                        makeV1Dir(orderSlot, true, false, QStringLiteral("order_v1_A_%1").arg(firstOp));
+                        studioDlg->loadDirectory(orderSlot);
+                        waitStudio();
+                        studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+                        studioDlg->setVoxelSizeInUi(1.0);
+                        studioDlg->applyRoiToUi(testRoi);
+                        studioDlg->triggerPreviewSliceInUi();
+                        waitStudio();
+                        ASSERT_TRUE(studioDlg->isDatasetLoadedInUi());
+                        ASSERT_TRUE(studioDlg->hasScoutCanvasImageInUi());
+                        ASSERT_TRUE(studioDlg->hasSliceCanvasImageInUi());
+                        ASSERT_TRUE(studioDlg->isOpenInMainWindowEnabled());
+                        ASSERT_TRUE(studioDlg->isExportButtonEnabled());
+
+                        // Replace with plain circular TIFF so scan_session.json disappears!
+                        makePlainCircularTiffDir(orderSlot);
+                        if (firstOp == 0) {
+                            const QString ordExpOut = txTmp.filePath(QStringLiteral("v1_order_exp_out"));
+                            QDir().mkpath(ordExpOut);
+                            studioDlg->startStudioExportToDir(ordExpOut);
+                            waitStudio();
+                            EXPECT_TRUE(QDir(ordExpOut).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                            EXPECT_FALSE(QFileInfo::exists(QDir(ordExpOut).filePath(QStringLiteral("recon_metadata.json"))));
+                        } else if (firstOp == 1) {
+                            studioDlg->triggerPreviewSliceInUi();
+                            waitStudio();
+                        } else {
+                            studioDlg->triggerAutoCorInUi();
+                            waitStudio();
+                        }
+                        EXPECT_FALSE(studioDlg->isDatasetLoadedInUi()) << "firstOp=" << firstOp;
+                        EXPECT_FALSE(studioDlg->hasScoutCanvasImageInUi()) << "firstOp=" << firstOp;
+                        EXPECT_FALSE(studioDlg->hasSliceCanvasImageInUi()) << "firstOp=" << firstOp;
+                        EXPECT_FALSE(studioDlg->isOpenInMainWindowEnabled()) << "firstOp=" << firstOp;
+                        EXPECT_FALSE(studioDlg->isExportButtonEnabled()) << "firstOp=" << firstOp;
+                        EXPECT_FALSE(studioDlg->isPreviewButtonEnabled()) << "firstOp=" << firstOp;
+                        EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 0.0, 1e-6) << "firstOp=" << firstOp;
+                    }
+
+                    // Review 6546607978 Blocker: Reverse mixed-format replacement — Confirmed plain circular TIFF ->
+                    //   (1) Aborted TX v1, (2) Malformed scan_session.json, (3) Complete TX v1 archive-A.
+                    // Pre-confirmation BOTH Studio & Batch Queue MUST produce 0 official files; after explicit reload
+                    // & re-confirm, Complete TX v1 matches standalone A baseline bit-for-bit, while Aborted stays blocked!
+                    const QString baseV1ADir = txTmp.filePath(QStringLiteral("v1_rev_base_A"));
+                    makeV1Dir(baseV1ADir, true, false, QStringLiteral("rev_v1_A"));
+                    studioDlg->loadDirectory(baseV1ADir);
+                    waitStudio();
+                    studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+                    studioDlg->setVoxelSizeInUi(1.0);
+                    studioDlg->setUCorInUi(40.25);
+                    studioDlg->setVCenterInUi(20.25);
+                    studioDlg->applyRoiToUi(testRoi);
+                    const QString baseV1AOut = txTmp.filePath(QStringLiteral("v1_rev_base_A_out"));
+                    QDir().mkpath(baseV1AOut);
+                    studioDlg->startStudioExportToDir(baseV1AOut);
+                    waitStudio();
+                    const auto baseV1ATiffs = readAllTiffBytes(baseV1AOut);
+                    ASSERT_EQ(baseV1ATiffs.size(), 6u);
+
+                    const QString revSlotDir = txTmp.filePath(QStringLiteral("v1_rev_slot"));
+                    auto loadAndConfirmPlainBInSlot = [&]() {
+                        makePlainCircularTiffDir(revSlotDir);
+                        studioDlg->loadDirectory(revSlotDir);
+                        waitStudio();
+                        ASSERT_TRUE(studioDlg->isDatasetLoadedInUi());
+                        ASSERT_TRUE(studioDlg->loadedV1RunIdInUi().isEmpty());
+                        studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+                        studioDlg->setVoxelSizeInUi(1.0);
+                        studioDlg->setUCorInUi(40.25);
+                        studioDlg->setVCenterInUi(20.25);
+                        studioDlg->applyRoiToUi(testRoi);
+                        ct::recon::BatchQueueItem revRow;
+                        revRow.inputDir = revSlotDir; revRow.displayName = QStringLiteral("rev_slot");
+                        revRow.autoRoi = false; revRow.manualRoi = testRoi;
+                        studioDlg->setBatchQueueItems({revRow}, 0);
+                        studioDlg->saveConfigToBatchRow();
+                        ASSERT_EQ(studioDlg->batchQueueItems()[0].expectedDatasetKind, ct::recon::ExpectedDatasetKind::ConfirmedNonV1);
+                    };
+
+                    // (1) Plain TIFF -> Aborted TX v1
+                    loadAndConfirmPlainBInSlot();
+                    makeV1Dir(revSlotDir, true, true, QStringLiteral("rev_v1_aborted"));
+                    {
+                        const QString rAbQ1 = txTmp.filePath(QStringLiteral("v1_rev_ab_q1"));
+                        const QString rAbS1 = txTmp.filePath(QStringLiteral("v1_rev_ab_s1"));
+                        QDir().mkpath(rAbQ1); QDir().mkpath(rAbS1);
+                        studioDlg->startBatchQueueToRootInUi(rAbQ1, false);
+                        waitStudio();
+                        QFile sf(QDir(rAbQ1).filePath(QStringLiteral("batch_recon_summary.json")));
+                        ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+                        EXPECT_EQ(QJsonDocument::fromJson(sf.readAll()).object().value(QStringLiteral("failedItems")).toInt(), 1);
+                        studioDlg->startStudioExportToDir(rAbS1);
+                        waitStudio();
+                        EXPECT_TRUE(QDir(rAbS1).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                        EXPECT_FALSE(QFileInfo::exists(QDir(rAbS1).filePath(QStringLiteral("recon_metadata.json"))));
+                        EXPECT_FALSE(studioDlg->isDatasetLoadedInUi());
+                        EXPECT_FALSE(studioDlg->isExportButtonEnabled());
+                        // Reload & re-confirm Aborted v1 -> STILL unpublishable in BOTH Studio & Queue!
+                        studioDlg->loadBatchRowForEditingInUi(0);
+                        waitStudio();
+                        EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("rev_v1_aborted"));
+                        studioDlg->saveConfigToBatchRow();
+                        const QString rAbQ2 = txTmp.filePath(QStringLiteral("v1_rev_ab_q2"));
+                        const QString rAbS2 = txTmp.filePath(QStringLiteral("v1_rev_ab_s2"));
+                        QDir().mkpath(rAbQ2); QDir().mkpath(rAbS2);
+                        studioDlg->startStudioExportToDir(rAbS2);
+                        waitStudio();
+                        EXPECT_TRUE(QDir(rAbS2).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                        EXPECT_FALSE(QFileInfo::exists(QDir(rAbS2).filePath(QStringLiteral("recon_metadata.json"))));
+                        studioDlg->startBatchQueueToRootInUi(rAbQ2, false);
+                        waitStudio();
+                        QFile sf2(QDir(rAbQ2).filePath(QStringLiteral("batch_recon_summary.json")));
+                        ASSERT_TRUE(sf2.open(QIODevice::ReadOnly));
+                        EXPECT_EQ(QJsonDocument::fromJson(sf2.readAll()).object().value(QStringLiteral("failedItems")).toInt(), 1);
+                    }
+
+                    // (2) Plain TIFF -> Malformed scan_session.json
+                    loadAndConfirmPlainBInSlot();
+                    {
+                        QFile mf(QDir(revSlotDir).filePath(QStringLiteral("scan_session.json")));
+                        ASSERT_TRUE(mf.open(QIODevice::WriteOnly));
+                        mf.write("{");
+                    }
+                    {
+                        const QString rMalQ = txTmp.filePath(QStringLiteral("v1_rev_mal_q"));
+                        const QString rMalS = txTmp.filePath(QStringLiteral("v1_rev_mal_s"));
+                        QDir().mkpath(rMalQ); QDir().mkpath(rMalS);
+                        studioDlg->startBatchQueueToRootInUi(rMalQ, false);
+                        waitStudio();
+                        QFile sf(QDir(rMalQ).filePath(QStringLiteral("batch_recon_summary.json")));
+                        ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+                        EXPECT_EQ(QJsonDocument::fromJson(sf.readAll()).object().value(QStringLiteral("failedItems")).toInt(), 1);
+                        studioDlg->startStudioExportToDir(rMalS);
+                        waitStudio();
+                        EXPECT_TRUE(QDir(rMalS).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                        EXPECT_FALSE(QFileInfo::exists(QDir(rMalS).filePath(QStringLiteral("recon_metadata.json"))));
+                        EXPECT_FALSE(studioDlg->isDatasetLoadedInUi());
+                    }
+
+                    // (3) Plain TIFF -> Complete TX v1 archive-A
+                    loadAndConfirmPlainBInSlot();
+                    makeV1Dir(revSlotDir, true, false, QStringLiteral("rev_v1_A"));
+                    {
+                        // Pre-reload: BOTH Batch Queue AND Studio Export MUST refuse with 0 official files!
+                        const QString rCompQ1 = txTmp.filePath(QStringLiteral("v1_rev_comp_q1"));
+                        const QString rCompS1 = txTmp.filePath(QStringLiteral("v1_rev_comp_s1"));
+                        QDir().mkpath(rCompQ1); QDir().mkpath(rCompS1);
+                        studioDlg->startBatchQueueToRootInUi(rCompQ1, false);
+                        waitStudio();
+                        {
+                            QFile sf(QDir(rCompQ1).filePath(QStringLiteral("batch_recon_summary.json")));
+                            ASSERT_TRUE(sf.open(QIODevice::ReadOnly));
+                            const QJsonObject root = QJsonDocument::fromJson(sf.readAll()).object();
+                            EXPECT_EQ(root.value(QStringLiteral("failedItems")).toInt(), 1);
+                            const QJsonObject itObj = root.value(QStringLiteral("items")).toArray().at(0).toObject();
+                            EXPECT_EQ(itObj.value(QStringLiteral("slicesWritten")).toInt(), 0);
+                            EXPECT_EQ(itObj.value(QStringLiteral("totalSlices")).toInt(), 0);
+                        }
+                        studioDlg->startStudioExportToDir(rCompS1);
+                        waitStudio();
+                        EXPECT_TRUE(QDir(rCompS1).entryList({QStringLiteral("*.tif"), QStringLiteral("*.tiff")}, QDir::Files).isEmpty());
+                        EXPECT_FALSE(QFileInfo::exists(QDir(rCompS1).filePath(QStringLiteral("recon_metadata.json"))));
+                        EXPECT_FALSE(studioDlg->isDatasetLoadedInUi());
+                        EXPECT_FALSE(studioDlg->isExportButtonEnabled());
+
+                        // Reload swapped row -> adopts A's fresh TX tau=10 / offsetScan=true / default voxel=0.5 (NOT old plain TIFF recipe)
+                        studioDlg->loadBatchRowForEditingInUi(0);
+                        waitStudio();
+                        EXPECT_EQ(studioDlg->loadedV1RunIdInUi(), QStringLiteral("rev_v1_A"));
+                        EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), 10.0, 1e-6);
+                        EXPECT_TRUE(studioDlg->readGeometryFromUi().offsetScan);
+                        EXPECT_NEAR(studioDlg->readGeometryFromUi().voxelWidthMm, 0.5, 1e-6);
+                        EXPECT_EQ(studioDlg->batchQueueItems()[0].expectedDatasetKind, ct::recon::ExpectedDatasetKind::ConfirmedNonV1);
+
+                        // Re-confirm & save with ManualFixed 40.25/20.25, voxel=1.0, testRoi ->
+                        // BOTH Studio Export AND Batch Queue match standalone TX v1 A baseline bit-for-bit!
+                        studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+                        studioDlg->setVoxelSizeInUi(1.0);
+                        studioDlg->setUCorInUi(40.25);
+                        studioDlg->setVCenterInUi(20.25);
+                        studioDlg->applyRoiToUi(testRoi);
+                        studioDlg->saveConfigToBatchRow();
+                        EXPECT_EQ(studioDlg->batchQueueItems()[0].expectedDatasetKind, ct::recon::ExpectedDatasetKind::ConfirmedSessionV1);
+                        EXPECT_EQ(studioDlg->batchQueueItems()[0].expectedSessionV1RunId, QStringLiteral("rev_v1_A"));
+
+                        const QString rCompS2 = txTmp.filePath(QStringLiteral("v1_rev_comp_s2"));
+                        const QString rCompQ2 = txTmp.filePath(QStringLiteral("v1_rev_comp_q2"));
+                        QDir().mkpath(rCompS2); QDir().mkpath(rCompQ2);
+                        studioDlg->startStudioExportToDir(rCompS2);
+                        waitStudio();
+                        EXPECT_EQ(readAllTiffBytes(rCompS2), baseV1ATiffs)
+                            << "Studio export after plain TIFF -> TX v1 re-confirm must match standalone A bit-for-bit";
+                        studioDlg->startBatchQueueToRootInUi(rCompQ2, false);
+                        waitStudio();
+                        const QString qSubA = studioDlg->batchQueueItems()[0].outputDir;
+                        EXPECT_EQ(readAllTiffBytes(qSubA), baseV1ATiffs)
+                            << "Batch queue export after plain TIFF -> TX v1 re-confirm must match standalone A bit-for-bit";
+                    }
+                }
+            }
+            studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+
+            // Mixed non-custom queue [TX, Circular] -> Apply to All from TX+Direct -> TX keeps (10,true), Circular keeps (0,false),
+            // both have centerPolicy=Direct & autoCor=false; then single-row round-trip Direct->Auto->Manual->Direct!
+            ct::recon::BatchQueueItem qTx, qCirc;
+            qTx.inputDir = txDir; qTx.displayName = QStringLiteral("ui_tx"); qTx.useCustomGeometry = false;
+            qCirc.inputDir = circDir; qCirc.displayName = QStringLiteral("ui_circ"); qCirc.useCustomGeometry = false;
+            studioDlg->setBatchQueueItems({qTx, qCirc}, 0);
+            studioDlg->applyGeometryToAllBatchRows();
+            ASSERT_EQ(studioDlg->batchQueueItems().size(), 2u);
+            EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.txOffset.effectiveTauMm(), 10.0, 1e-6);
+            EXPECT_TRUE(studioDlg->batchQueueItems()[0].customGeometry.offsetScan);
+            EXPECT_EQ(studioDlg->batchQueueItems()[0].centerPolicy, ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+            EXPECT_FALSE(studioDlg->batchQueueItems()[0].autoCor);
+            EXPECT_NEAR(studioDlg->batchQueueItems()[1].customGeometry.txOffset.effectiveTauMm(), 0.0, 1e-6);
+            EXPECT_FALSE(studioDlg->batchQueueItems()[1].customGeometry.offsetScan);
+            EXPECT_EQ(studioDlg->batchQueueItems()[1].centerPolicy, ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+            EXPECT_FALSE(studioDlg->batchQueueItems()[1].autoCor);
+
+            // Round-trip Direct -> Auto -> Manual -> Direct on row 0
+            studioDlg->selectBatchRow(0);
+            studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AutoCalibrate);
+            studioDlg->saveConfigToBatchRow();
+            EXPECT_EQ(studioDlg->batchQueueItems()[0].centerPolicy, ct::recon::ReconCenterPolicy::AutoCalibrate);
+            EXPECT_TRUE(studioDlg->batchQueueItems()[0].autoCor);
+            EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.txOffset.effectiveTauMm(), 10.0, 1e-6);
+
+            studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::ManualFixed);
+            studioDlg->saveConfigToBatchRow();
+            EXPECT_EQ(studioDlg->batchQueueItems()[0].centerPolicy, ct::recon::ReconCenterPolicy::ManualFixed);
+            EXPECT_FALSE(studioDlg->batchQueueItems()[0].autoCor);
+            EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.txOffset.effectiveTauMm(), 10.0, 1e-6);
+
+            studioDlg->setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+            studioDlg->saveConfigToBatchRow();
+            EXPECT_EQ(studioDlg->batchQueueItems()[0].centerPolicy, ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+            EXPECT_FALSE(studioDlg->batchQueueItems()[0].autoCor);
+            EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.txOffset.effectiveTauMm(), 10.0, 1e-6);
+        }
+
+        // Delete-edited-row regression (PR #21 review 6534262146 #1):
+        // Apply custom +6 mm row A -> delete row A -> select normal zero-offset row B (useCustomGeometry=false)
+        // WITHOUT loading B -> Save config to row -> B MUST stay tau=0 (never inherit A's +6 mm TX!),
+        // and custom -6 mm row C saved without loading MUST keep -6 mm TX.
+        {
+            ct::recon::BatchQueueItem itemA;
+            itemA.displayName = QStringLiteral("tx_del_A_pos6");
+            itemA.inputDir = txTmp.filePath(itemA.displayName);
+            itemA.useCustomGeometry = true;
+            itemA.customGeometry = makeTxGeom(-195.53); // +6 mm
+
+            ct::recon::BatchQueueItem itemB;
+            itemB.displayName = QStringLiteral("tx_del_B_normal");
+            itemB.inputDir = txTmp.filePath(itemB.displayName);
+            itemB.useCustomGeometry = false; // Normal non-custom zero-offset row
+
+            ct::recon::BatchQueueItem itemC;
+            itemC.displayName = QStringLiteral("tx_del_C_neg6");
+            itemC.inputDir = txTmp.filePath(itemC.displayName);
+            itemC.useCustomGeometry = true;
+            itemC.customGeometry = makeTxGeom(-207.53); // -6 mm
+
+            studioDlg->setBatchQueueItems({itemA, itemB, itemC}, 0);
+            studioDlg->applyGeometryToUi(itemA.customGeometry);
+            const auto geomBeforeRemove = studioDlg->readGeometryFromUi();
+            EXPECT_TRUE(geomBeforeRemove.txOffset.enabled);
+            EXPECT_NEAR(geomBeforeRemove.txOffset.effectiveTauMm(), +6.0, 1e-6);
+
+            studioDlg->selectBatchRow(0);
+            studioDlg->removeSelectedBatchRow(); // Deletes A -> editingBatchRow_ becomes -1!
+            ASSERT_EQ(studioDlg->batchQueueItems().size(), 2u);
+
+            // Studio's currently loaded projection A MUST retain its +6 mm TX after removing queue row A
+            const auto geomAfterRemove = studioDlg->readGeometryFromUi();
+            EXPECT_TRUE(geomAfterRemove.txOffset.enabled);
+            EXPECT_NEAR(geomAfterRemove.txOffset.effectiveTauMm(), +6.0, 1e-6);
+
+            // Select normal row B (now index 0) WITHOUT loading for edit, then save config to row
+            studioDlg->selectBatchRow(0);
+            studioDlg->applyRoiToUi(manualRoi);
+            studioDlg->saveConfigToBatchRow();
+            const auto &savedB = studioDlg->batchQueueItems()[0];
+            EXPECT_FALSE(savedB.customGeometry.txOffset.enabled);
+            EXPECT_NEAR(savedB.customGeometry.txOffset.effectiveTauMm(), 0.0, 1e-6);
+
+            // Reconstruct zero-offset block using savedB to verify zero-offset volume is uncorrupted
+            auto zeroRefGeom = makeTxGeom(-201.53); // tau = 0
+            zeroRefGeom.offsetScan = savedB.customGeometry.offsetScan;
+            const auto fpZero = leapCpu.forwardProjectVolume(zeroRefGeom, fullRoi, vol, ct::recon::HardwareProfile::CpuOnly);
+            ASSERT_TRUE(fpZero.ok);
+            const QString zeroDir = txTmp.filePath(QStringLiteral("tx_zero_after_delete"));
+            QDir().mkpath(zeroDir);
+            ct::recon::ReconDatasetInfo dsZ;
+            dsZ.valid = true;
+            dsZ.directory = zeroDir;
+            dsZ.format = ct::recon::ProjectionFormat::RawBinary;
+            dsZ.inferredModality = ct::recon::ReconModality::ConeBeam;
+            const std::size_t fn = 64 * 64;
+            for (int f = 0; f < zeroRefGeom.totalFrames; ++f) {
+                std::vector<float> raw(fn);
+                for (std::size_t i = 0; i < fn; ++i) raw[i] = 20000.0f * std::exp(-fpZero.projections[static_cast<std::size_t>(f) * fn + i]);
+                const QString p = QDir(zeroDir).filePath(QStringLiteral("z_%1.raw").arg(f, 3, 10, QLatin1Char('0')));
+                QFile outF(p);
+                ASSERT_TRUE(outF.open(QIODevice::WriteOnly));
+                outF.write(reinterpret_cast<const char *>(raw.data()), static_cast<qint64>(raw.size() * sizeof(float)));
+                dsZ.framePaths.push_back(p);
+            }
+            dsZ.detectedGeometry = savedB.customGeometry;
+            const std::vector<float> air(fn, 20000.0f);
+            const auto slZ = leapCpu.reconstructSingleSlice(dsZ, savedB.customGeometry, manualRoi, {}, air, 5.0, ct::recon::HardwareProfile::CpuOnly);
+            ASSERT_TRUE(slZ.ok);
+            double zSum = 0.0;
+            int zCnt = 0;
+            for (int iy = 0; iy < slZ.height; ++iy) {
+                const double y = manualRoi.yMinMm + (iy + 0.5) * savedB.customGeometry.voxelWidthMm;
+                if (y < -12.0 || y > -6.0) continue;
+                for (int ix = 0; ix < slZ.width; ++ix) {
+                    const double x = manualRoi.xMinMm + (ix + 0.5) * savedB.customGeometry.voxelWidthMm;
+                    if (x >= 7.0 && x <= 13.0) {
+                        zSum += slZ.pixels[static_cast<std::size_t>(iy) * slZ.width + ix];
+                        ++zCnt;
+                    }
+                }
+            }
+            ASSERT_GT(zCnt, 20);
+            EXPECT_GT(zSum / static_cast<double>(zCnt), 0.055) << "Row B saved after deleting +6 mm row A must reconstruct zero-offset block cleanly";
+
+            // Select custom -6 mm row C (now index 1) WITHOUT loading -> save -> must keep -6 mm TX
+            studioDlg->selectBatchRow(1);
+            studioDlg->saveConfigToBatchRow();
+            EXPECT_TRUE(studioDlg->batchQueueItems()[1].customGeometry.txOffset.enabled);
+            EXPECT_NEAR(studioDlg->batchQueueItems()[1].customGeometry.txOffset.effectiveTauMm(), -6.0, 1e-6);
+
+            // Clear all after loading +6 mm -> studio's currently loaded A keeps +6 mm TX,
+            // while saving onto a newly added normal row D still produces tau = 0!
+            studioDlg->applyGeometryToUi(itemA.customGeometry);
+            studioDlg->clearBatchQueue();
+            EXPECT_TRUE(studioDlg->readGeometryFromUi().txOffset.enabled);
+            EXPECT_NEAR(studioDlg->readGeometryFromUi().txOffset.effectiveTauMm(), +6.0, 1e-6);
+
+            // Verify single-slice reconstruction of still-open A after remove/clear produces identical block mean
+            {
+                const auto activeA = studioDlg->readGeometryFromUi();
+                const auto fpA = leapCpu.forwardProjectVolume(itemA.customGeometry, fullRoi, vol, ct::recon::HardwareProfile::CpuOnly);
+                ASSERT_TRUE(fpA.ok);
+                const QString dirA = txTmp.filePath(QStringLiteral("tx_still_open_A"));
+                QDir().mkpath(dirA);
+                ct::recon::ReconDatasetInfo dsA;
+                dsA.valid = true;
+                dsA.directory = dirA;
+                dsA.format = ct::recon::ProjectionFormat::RawBinary;
+                dsA.inferredModality = ct::recon::ReconModality::ConeBeam;
+                const std::size_t fnA = 64 * 64;
+                for (int f = 0; f < itemA.customGeometry.totalFrames; ++f) {
+                    std::vector<float> raw(fnA);
+                    for (std::size_t i = 0; i < fnA; ++i) raw[i] = 20000.0f * std::exp(-fpA.projections[static_cast<std::size_t>(f) * fnA + i]);
+                    const QString p = QDir(dirA).filePath(QStringLiteral("a_%1.raw").arg(f, 3, 10, QLatin1Char('0')));
+                    QFile outF(p);
+                    ASSERT_TRUE(outF.open(QIODevice::WriteOnly));
+                    outF.write(reinterpret_cast<const char *>(raw.data()), static_cast<qint64>(raw.size() * sizeof(float)));
+                    dsA.framePaths.push_back(p);
+                }
+                dsA.detectedGeometry = itemA.customGeometry;
+                const std::vector<float> airA(fnA, 20000.0f);
+                const auto slBefore = leapCpu.reconstructSingleSlice(dsA, geomBeforeRemove, manualRoi, {}, airA, 5.0, ct::recon::HardwareProfile::CpuOnly);
+                const auto slAfter = leapCpu.reconstructSingleSlice(dsA, activeA, manualRoi, {}, airA, 5.0, ct::recon::HardwareProfile::CpuOnly);
+                ASSERT_TRUE(slBefore.ok && slAfter.ok);
+                ASSERT_EQ(slBefore.pixels.size(), slAfter.pixels.size());
+                double maxDiff = 0.0;
+                for (std::size_t i = 0; i < slBefore.pixels.size(); ++i) {
+                    maxDiff = std::max(maxDiff, std::abs(static_cast<double>(slBefore.pixels[i]) - static_cast<double>(slAfter.pixels[i])));
+                }
+                EXPECT_LT(maxDiff, 1e-6) << "Removing/clearing batch queue rows must not alter active studio projection geometry";
+            }
+
+            studioDlg->setBatchQueueItems({itemB}, -1);
+            studioDlg->selectBatchRow(0);
+            studioDlg->saveConfigToBatchRow();
+            EXPECT_FALSE(studioDlg->batchQueueItems()[0].customGeometry.txOffset.enabled);
+            EXPECT_NEAR(studioDlg->batchQueueItems()[0].customGeometry.txOffset.effectiveTauMm(), 0.0, 1e-6);
+        }
+    }
+
+    // 4) Float and re-dock CT Reconstruction Studio cleanly
+    ASSERT_TRUE(shell.floatDocument(QStringLiteral("recon.studio")));
+    pumpEvents(100);
+    EXPECT_NE(ct::findHelicalReconStudio(shell.window()), nullptr);
+    ASSERT_TRUE(shell.dockDocument(QStringLiteral("recon.studio")));
+    pumpEvents(100);
+
+    // 5) Light theme verification with collapsed Ribbon, then restore expanded Ribbon
+    tm.applyAppearance(1); // Light
+    pumpEvents(120);
+    EXPECT_TRUE(shell.window()->grab().save(
+        QDir(outDir).filePath(QStringLiteral("docked-recon-ribbon-collapsed-light.png"))));
+
+    shell.setRibbonCollapsed(false);
+    pumpEvents(120);
+    EXPECT_FALSE(shell.isRibbonCollapsed());
+    if (QAction *wsAct = shell.commands().action(QStringLiteral("ct.workspace.ribbon_collapse"))) {
+        EXPECT_FALSE(wsAct->isChecked());
+    }
+    shell.closeDocument(QStringLiteral("recon.studio"));
+    shell.closeDocument(imgId);
     pumpEvents(60);
 
     // Missing opposite / missing primary orthogonal scout canvas contract (PR #20 review #2)
@@ -2145,6 +3648,710 @@ TEST(CtVisual, HelicalReconStudioRendersCleanlyInDarkAndLight) {
         canvas.close();
         pumpEvents(30);
     }
+}
+
+TEST(CtVisual, SessionV1HelicalStudioPreviewHotSwapAndFirstFrameParity) {
+    // Review 6554571668 P1 real Qt Studio verification:
+    //   1) Hot-switching Session V1 HelicalCBCT archive A -> B at the SAME path in ONE Studio window
+    //      produces raw Float32 preview pixels identical to a fresh Studio window on B (not stale A),
+    //      with peak X moving from left to right, while consecutive previews of B still reuse RAM cache.
+    //   2) FirstFrame Z=[8,14] mm Studio preview at Z=10.75 & Z=11.25 mm matches official
+    //      exportSessionV1OfficialVolume Float32 slices 5 & 6 (never all-zero, exact orientation & intensity).
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+
+    constexpr int rawW = 56, rawH = 48;
+    constexpr int roiX = 4, roiY = 10, detCols = 48, detRows = 32;
+    constexpr int totalFrames = 72, projsPerTurn = 36;
+    constexpr double sod = 200.0, sdd = 400.0, psize = 1.0, vox = 0.5, pitch = 12.0;
+    constexpr double dzStep = pitch / static_cast<double>(projsPerTurn);
+    constexpr double szOrigin = 100.0, dzOrigin = 102.0;
+    constexpr double ppRawX = 28.5, ppRawY = 22.0, corRes = 0.75;
+    constexpr double uDirect = (ppRawX - roiX) + corRes;
+    constexpr double vDirect = (ppRawY - roiY);
+    constexpr double kPi = 3.14159265358979323846;
+
+    struct Sphere { double cx, cy, cz, r, mu; };
+    auto raySphereChord = [](double ox, double oy, double oz, double dx, double dy, double dz, const Sphere &s) -> double {
+        const double ex = ox - s.cx, ey = oy - s.cy, ez = oz - s.cz;
+        const double b = ex * dx + ey * dy + ez * dz;
+        const double c = ex * ex + ey * ey + ez * ez - s.r * s.r;
+        const double disc = b * b - c;
+        return (disc > 0.0) ? (2.0 * std::sqrt(disc)) : 0.0;
+    };
+
+    auto buildV1HelicalDir = [&](const QString &dirPath, const QString &runId, const QString &refStr,
+                                 const std::vector<Sphere> &spheres) {
+        QDir(dirPath).removeRecursively();
+        ASSERT_TRUE(QDir().mkpath(QDir(dirPath).filePath(QStringLiteral("Projections"))));
+
+        const double totalTravel = dzStep * static_cast<double>(totalFrames - 1);
+        QJsonObject detObj{
+            {QStringLiteral("model"), QStringLiteral("Varex4343HE")},
+            {QStringLiteral("modeId"), QStringLiteral("Mode2_Sim")},
+            {QStringLiteral("binX"), 1}, {QStringLiteral("binY"), 1},
+            {QStringLiteral("rawWidth"), rawW}, {QStringLiteral("rawHeight"), rawH},
+            {QStringLiteral("pixelWidthMm"), psize}, {QStringLiteral("pixelHeightMm"), psize},
+            {QStringLiteral("configuredFrameRateHz"), 15.0},
+            {QStringLiteral("clockwiseDegrees"), 0},
+            {QStringLiteral("flipX"), false}, {QStringLiteral("flipY"), false},
+            {QStringLiteral("roi"), QJsonArray{roiX, roiY, detCols, detRows}},
+            {QStringLiteral("opticalPrincipalPointRawPx"), QJsonArray{ppRawX, ppRawY}},
+            {QStringLiteral("principalPointOutputPx"), QJsonArray{ppRawX - roiX, ppRawY - roiY}},
+            {QStringLiteral("corResidualPx"), corRes},
+            {QStringLiteral("detectorTiltDeg"), 0.0},
+        };
+        QJsonObject txObj{
+            {QStringLiteral("txCenterMm"), 0.0}, {QStringLiteral("txActualMm"), 0.0},
+            {QStringLiteral("txMechanicalOffsetMm"), 0.0},
+            {QStringLiteral("txSignToDetectorU"), 1},
+            {QStringLiteral("txSignAppliedInOutputCoords"), true},
+            {QStringLiteral("txPoseSource"), QStringLiteral("Measured")},
+            {QStringLiteral("txPoseTrusted"), true},
+        };
+        QJsonObject sess{
+            {QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session/v1")},
+            {QStringLiteral("schemaVersion"), 1},
+            {QStringLiteral("runId"), runId},
+            {QStringLiteral("scanKind"), QStringLiteral("HelicalCBCT")},
+            {QStringLiteral("stationCalibrated"), true},
+            {QStringLiteral("geometry"), QJsonObject{
+                {QStringLiteral("geomCalibVersion"), QStringLiteral("test-geom-v1")},
+                {QStringLiteral("sodMm"), sod}, {QStringLiteral("sddMm"), sdd},
+                {QStringLiteral("tx"), txObj},
+                {QStringLiteral("detector"), detObj}}},
+            {QStringLiteral("intensity"), QJsonObject{
+                {QStringLiteral("domain"), QStringLiteral("LineIntegral")},
+                {QStringLiteral("pixelType"), QStringLiteral("Float32")},
+                {QStringLiteral("storageContainer"), QStringLiteral("raw")},
+                {QStringLiteral("endianness"), QStringLiteral("Little")},
+                {QStringLiteral("headerBytes"), 0},
+                {QStringLiteral("validBits"), 32},
+                {QStringLiteral("appliedCorrections"), QJsonObject{
+                    {QStringLiteral("offsetApplied"), true},
+                    {QStringLiteral("gainApplied"), true},
+                    {QStringLiteral("defectMapApplied"), true}}}}},
+            {QStringLiteral("plannedTrajectory"), QJsonObject{
+                {QStringLiteral("plannedProjectionCount"), totalFrames},
+                {QStringLiteral("projsPerTurn"), projsPerTurn},
+                {QStringLiteral("plannedStartAngleDeg"), 0.0},
+                {QStringLiteral("plannedAngularSpanDeg"), 720.0},
+                {QStringLiteral("rotationDir"), QStringLiteral("CW")},
+                {QStringLiteral("angleZeroRef"), QStringLiteral("TR_Home_0deg")},
+                {QStringLiteral("helical"), QJsonObject{
+                    {QStringLiteral("enabled"), true},
+                    {QStringLiteral("plannedPitchMmPerTurn"), pitch},
+                    {QStringLiteral("plannedTurns"), 2.0},
+                    {QStringLiteral("helicalDir"), QStringLiteral("Upward")},
+                    {QStringLiteral("zReferenceConvention"), refStr},
+                    {QStringLiteral("szOriginMm"), szOrigin},
+                    {QStringLiteral("dzOriginMm"), dzOrigin},
+                    {QStringLiteral("szToObjectZSign"), 1}}}}},
+            {QStringLiteral("validationPolicy"), QJsonObject{
+                {QStringLiteral("txDriftToleranceMm"), 0.0},
+                {QStringLiteral("szDzSyncToleranceMm"), 0.05},
+                {QStringLiteral("angleDeviationToleranceDeg"), 0.0}}},
+        };
+        const QByteArray sessBytes = QJsonDocument(sess).toJson(QJsonDocument::Indented);
+        const QString sessSha = QString::fromLatin1(QCryptographicHash::hash(sessBytes, QCryptographicHash::Sha256).toHex());
+        {
+            QFile sf(QDir(dirPath).filePath(QStringLiteral("scan_session.json")));
+            ASSERT_TRUE(sf.open(QIODevice::WriteOnly));
+            ASSERT_EQ(sf.write(sessBytes), sessBytes.size());
+        }
+        QFile jf(QDir(dirPath).filePath(QStringLiteral("projections.committed.jsonl")));
+        ASSERT_TRUE(jf.open(QIODevice::WriteOnly));
+
+        std::vector<ct::recon::CommittedProjectionRecord> committed;
+        committed.reserve(static_cast<std::size_t>(totalFrames));
+        std::vector<float> frame(static_cast<std::size_t>(detRows) * detCols, 0.0f);
+        for (int k = 0; k < totalFrames; ++k) {
+            const double angDeg = 360.0 * static_cast<double>(k) / static_cast<double>(projsPerTurn);
+            const double angRad = angDeg * kPi / 180.0;
+            const double sz = szOrigin + dzStep * static_cast<double>(k);
+            const double dz = dzOrigin + dzStep * static_cast<double>(k);
+            const double zSrc = (refStr == QStringLiteral("FirstFrame"))
+                                    ? (sz - szOrigin)
+                                    : ((sz - szOrigin) - 0.5 * totalTravel);
+            const double ca = std::cos(angRad), sa = std::sin(angRad);
+            const double sx = sod * ca, sy = sod * sa;
+            std::fill(frame.begin(), frame.end(), 0.0f);
+            for (int r = 0; r < detRows; ++r) {
+                const double dv = (static_cast<double>(r) - vDirect) * psize;
+                for (int c = 0; c < detCols; ++c) {
+                    const double du = (static_cast<double>(c) - uDirect) * psize;
+                    const double px = (sod - sdd) * ca - du * sa;
+                    const double py = (sod - sdd) * sa + du * ca;
+                    const double pz = zSrc + dv;
+                    double rx = px - sx, ry = py - sy, rz = pz - zSrc;
+                    const double rn = std::sqrt(rx * rx + ry * ry + rz * rz);
+                    rx /= rn; ry /= rn; rz /= rn;
+                    double li = 0.0;
+                    for (const auto &sp : spheres) li += sp.mu * raySphereChord(sx, sy, zSrc, rx, ry, rz, sp);
+                    frame[static_cast<std::size_t>(r) * detCols + static_cast<std::size_t>(c)] = static_cast<float>(li);
+                }
+            }
+            const QString rel = QStringLiteral("Projections/Proj_%1.raw").arg(k + 1, 6, 10, QLatin1Char('0'));
+            const QByteArray rawBytes(reinterpret_cast<const char *>(frame.data()),
+                                      static_cast<int>(frame.size() * sizeof(float)));
+            QFile pf(QDir(dirPath).filePath(rel));
+            ASSERT_TRUE(pf.open(QIODevice::WriteOnly));
+            ASSERT_EQ(pf.write(rawBytes), rawBytes.size());
+            const QString sha = QString::fromLatin1(QCryptographicHash::hash(rawBytes, QCryptographicHash::Sha256).toHex());
+
+            ct::recon::CommittedProjectionRecord r;
+            r.schemaVersion = 1; r.runId = runId; r.projectionIndex = k + 1;
+            r.sourceFrameFirst = k + 1; r.sourceFrameLast = k + 1; r.averagedFrames = 1;
+            r.aggregationVersion = QStringLiteral("single-f32-v1");
+            r.relativePath = rel; r.pixelFormat = QStringLiteral("Float32");
+            r.storageContainer = QStringLiteral("raw");
+            r.width = detCols; r.height = detRows; r.byteLength = rawBytes.size(); r.sha256 = sha;
+            r.appliedCorrections = {true, true, true};
+            r.cumulativeAngleDeg = angDeg; r.szMm = sz; r.dzMm = dz; r.txMm = 0.0;
+            r.poseSource = ct::recon::PoseSource::Measured; r.poseTrusted = true;
+            committed.push_back(r);
+
+            QJsonObject rec{
+                {QStringLiteral("schemaVersion"), 1},
+                {QStringLiteral("runId"), runId},
+                {QStringLiteral("projectionIndex"), k + 1},
+                {QStringLiteral("sourceFrameRange"), QJsonArray{k + 1, k + 1}},
+                {QStringLiteral("averagedFrames"), 1},
+                {QStringLiteral("aggregationVersion"), QStringLiteral("single-f32-v1")},
+                {QStringLiteral("relativePath"), rel},
+                {QStringLiteral("pixelFormat"), QStringLiteral("Float32")},
+                {QStringLiteral("storageContainer"), QStringLiteral("raw")},
+                {QStringLiteral("width"), detCols},
+                {QStringLiteral("height"), detRows},
+                {QStringLiteral("byteLength"), rawBytes.size()},
+                {QStringLiteral("sha256"), sha},
+                {QStringLiteral("appliedCorrections"), QJsonObject{
+                    {QStringLiteral("offsetApplied"), true},
+                    {QStringLiteral("gainApplied"), true},
+                    {QStringLiteral("defectMapApplied"), true}}},
+                {QStringLiteral("cumulativeAngleDeg"), angDeg},
+                {QStringLiteral("szMm"), sz},
+                {QStringLiteral("dzMm"), dz},
+                {QStringLiteral("txMm"), 0.0},
+                {QStringLiteral("poseSource"), QStringLiteral("Measured")},
+                {QStringLiteral("poseTrusted"), true},
+            };
+            jf.write(QJsonDocument(rec).toJson(QJsonDocument::Compact) + "\n");
+        }
+        {
+            QJsonObject fin{
+                {QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session-final/v1")},
+                {QStringLiteral("schemaVersion"), 1},
+                {QStringLiteral("runId"), runId},
+                {QStringLiteral("status"), QStringLiteral("Completed")},
+                {QStringLiteral("scanSessionSha256"), sessSha},
+                {QStringLiteral("committedLogSha256"), ct::recon::computeCanonicalCommittedIndexSha256(committed)},
+                {QStringLiteral("plannedProjectionCount"), totalFrames},
+                {QStringLiteral("committedUniqueCount"), totalFrames},
+                {QStringLiteral("missingIndices"), QJsonArray{}},
+                {QStringLiteral("untrustedPoseCount"), 0},
+                {QStringLiteral("publishable"), true},
+                {QStringLiteral("abortReason"), QString()},
+            };
+            QFile ff(QDir(dirPath).filePath(QStringLiteral("session_final.json")));
+            ASSERT_TRUE(ff.open(QIODevice::WriteOnly));
+            ff.write(QJsonDocument(fin).toJson(QJsonDocument::Indented));
+        }
+    };
+
+    auto waitStudio = [](ct::detail::HelicalReconStudioDialog *dlg) {
+        QElapsedTimer et;
+        et.start();
+        while (dlg->isStudioBusy() && et.elapsed() < 30000) {
+            QApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(10);
+        }
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        ASSERT_FALSE(dlg->isStudioBusy());
+    };
+
+    // Part 1: Hot-swap A -> B at SAME path in ONE Studio window vs fresh Studio window B
+    const QString samePath = tmp.filePath(QStringLiteral("studio_same_path"));
+    const QString freshBPath = tmp.filePath(QStringLiteral("studio_fresh_b"));
+    const std::vector<Sphere> sphA = {{-3.5, 1.0, -1.0, 2.8, 0.25}, {2.5, -2.5, -1.0, 1.4, 0.14}};
+    const std::vector<Sphere> sphB = {{+3.5, 1.0, -1.0, 2.8, 0.25}, {-2.5, -2.5, -1.0, 1.4, 0.14}};
+    buildV1HelicalDir(samePath, QStringLiteral("hel-studio-a"), QStringLiteral("Midpoint"), sphA);
+    buildV1HelicalDir(freshBPath, QStringLiteral("hel-studio-b"), QStringLiteral("Midpoint"), sphB);
+
+    ct::helical::clearProjectionMemoryCache();
+    ct::recon::clearSessionV1PreviewCache();
+    const ct::recon::ReconRoiBox midRoi{-8.0, 8.0, -8.0, 8.0, -3.0, 3.0};
+
+    std::vector<std::vector<float>> prevA(3), hotB(3), freshB(3);
+    const std::array<double, 3> zs = {-1.25, -0.75, 0.0};
+    {
+        ct::detail::HelicalReconStudioDialog dlg(nullptr);
+        dlg.resize(1300, 820);
+        dlg.show();
+        pumpEvents(40);
+
+        dlg.loadDirectory(samePath);
+        waitStudio(&dlg);
+        ASSERT_TRUE(dlg.isDatasetLoadedInUi());
+        ASSERT_EQ(dlg.loadedV1RunIdInUi(), QStringLiteral("hel-studio-a"));
+        dlg.setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+        dlg.setRoiBoxInUi(midRoi);
+        for (int i = 0; i < 3; ++i) {
+            dlg.setPreviewZInUi(zs[static_cast<std::size_t>(i)]);
+            dlg.triggerPreviewSliceInUi();
+            waitStudio(&dlg);
+            ASSERT_TRUE(dlg.hasSliceCanvasImageInUi());
+            prevA[static_cast<std::size_t>(i)] = dlg.lastPreviewSlicePixelsInUi();
+            ASSERT_EQ(prevA[static_cast<std::size_t>(i)].size(), 1024u);
+        }
+
+        // Replace samePath in-place with B and reload in the SAME Studio window (NO manual cache clear!)
+        buildV1HelicalDir(samePath, QStringLiteral("hel-studio-b"), QStringLiteral("Midpoint"), sphB);
+        dlg.loadDirectory(samePath);
+        waitStudio(&dlg);
+        ASSERT_TRUE(dlg.isDatasetLoadedInUi());
+        ASSERT_EQ(dlg.loadedV1RunIdInUi(), QStringLiteral("hel-studio-b"));
+        dlg.setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+        dlg.setRoiBoxInUi(midRoi);
+        for (int i = 0; i < 3; ++i) {
+            dlg.setPreviewZInUi(zs[static_cast<std::size_t>(i)]);
+            dlg.triggerPreviewSliceInUi();
+            waitStudio(&dlg);
+            ASSERT_TRUE(dlg.hasSliceCanvasImageInUi());
+            hotB[static_cast<std::size_t>(i)] = dlg.lastPreviewSlicePixelsInUi();
+            ASSERT_EQ(hotB[static_cast<std::size_t>(i)].size(), 1024u);
+            if (i >= 1) {
+                const QString beTxt = dlg.lastPreviewBackendUsedInUi();
+                EXPECT_TRUE(beTxt.contains(QStringLiteral("RAM ")) && !beTxt.contains(QStringLiteral("RAM 0%")))
+                    << "Consecutive B preview must reuse RAM cache; backend=" << beTxt.toStdString();
+            }
+        }
+        dlg.close();
+        pumpEvents(30);
+    }
+
+    // Fresh Studio window on B with all caches cleared
+    ct::helical::clearProjectionMemoryCache();
+    ct::recon::clearSessionV1PreviewCache();
+    {
+        ct::detail::HelicalReconStudioDialog dlgFresh(nullptr);
+        dlgFresh.resize(1300, 820);
+        dlgFresh.show();
+        pumpEvents(40);
+        dlgFresh.loadDirectory(freshBPath);
+        waitStudio(&dlgFresh);
+        ASSERT_TRUE(dlgFresh.isDatasetLoadedInUi());
+        dlgFresh.setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+        dlgFresh.setRoiBoxInUi(midRoi);
+        for (int i = 0; i < 3; ++i) {
+            dlgFresh.setPreviewZInUi(zs[static_cast<std::size_t>(i)]);
+            dlgFresh.triggerPreviewSliceInUi();
+            waitStudio(&dlgFresh);
+            freshB[static_cast<std::size_t>(i)] = dlgFresh.lastPreviewSlicePixelsInUi();
+            ASSERT_EQ(freshB[static_cast<std::size_t>(i)].size(), 1024u);
+        }
+        dlgFresh.close();
+        pumpEvents(30);
+    }
+
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(hotB[static_cast<std::size_t>(i)], freshB[static_cast<std::size_t>(i)]) << "zIdx=" << i;
+        float maxDiffAB = 0.0f;
+        for (std::size_t p = 0; p < 1024u; ++p) {
+            maxDiffAB = std::max(maxDiffAB, std::abs(hotB[static_cast<std::size_t>(i)][p] - prevA[static_cast<std::size_t>(i)][p]));
+        }
+        EXPECT_GT(maxDiffAB, 0.2f) << "Hot-swapped B must differ strongly from A at zIdx=" << i;
+    }
+
+    // Part 2: FirstFrame Z=[8,14] mm real Studio preview at Z=10.75 & Z=11.25 vs official Float32 export
+    const QString ffPath = tmp.filePath(QStringLiteral("studio_first_frame"));
+    const QString ffOffOut = tmp.filePath(QStringLiteral("studio_ff_official"));
+    ASSERT_TRUE(QDir().mkpath(ffOffOut));
+    const std::vector<Sphere> sphFF = {{-3.2, 1.5, 11.0, 2.8, 0.24}, {3.2, -2.0, 11.0, 1.5, 0.15}};
+    buildV1HelicalDir(ffPath, QStringLiteral("hel-studio-ff"), QStringLiteral("FirstFrame"), sphFF);
+    const ct::recon::ReconRoiBox ffRoi{-8.0, 8.0, -8.0, 8.0, 8.0, 14.0};
+
+    ct::recon::ReconGeometry ffReq;
+    ffReq.modality = ct::recon::ReconModality::Helical;
+    ffReq.centerPolicy = ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect;
+    ffReq.voxelWidthMm = vox; ffReq.voxelHeightMm = vox;
+    ct::recon::ReconExportOptions ffExp;
+    ffExp.outputDir = ffOffOut;
+    ffExp.bitDepth = ct::recon::OutputBitDepth::Float32;
+    ffExp.autoEstimateWindow = false;
+    ffExp.skipExistingSlabs = false;
+    const auto offFF = ct::recon::exportSessionV1OfficialVolume(
+        ffPath, ffReq, ffRoi, ffExp, ct::recon::HardwareProfile::CpuOnly);
+    ASSERT_TRUE(offFF.batchResult.ok) << offFF.batchResult.errorText.toStdString();
+
+    ct::helical::clearProjectionMemoryCache();
+    ct::recon::clearSessionV1PreviewCache();
+    {
+        ct::detail::HelicalReconStudioDialog dlgFF(nullptr);
+        dlgFF.resize(1300, 820);
+        dlgFF.show();
+        pumpEvents(40);
+        dlgFF.loadDirectory(ffPath);
+        waitStudio(&dlgFF);
+        ASSERT_TRUE(dlgFF.isDatasetLoadedInUi());
+        dlgFF.setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+        dlgFF.setRoiBoxInUi(ffRoi);
+
+        for (const auto [sliceIdx, zPhys] : std::array<std::pair<int, double>, 2>{{{5, 10.75}, {6, 11.25}}}) {
+            dlgFF.setPreviewZInUi(zPhys);
+            dlgFF.triggerPreviewSliceInUi();
+            waitStudio(&dlgFF);
+            ASSERT_TRUE(dlgFF.hasSliceCanvasImageInUi());
+            const auto pix = dlgFF.lastPreviewSlicePixelsInUi();
+            ASSERT_EQ(pix.size(), 1024u);
+
+            ct::io::LoadedCtImage offImg;
+            QString err;
+            ASSERT_TRUE(ct::io::loadCtImageFile(
+                ct::recon::sessionSliceTiffPath(ffOffOut, ffExp.filePrefix, sliceIdx),
+                &offImg, &err, -1, ct::io::ImageDecodeOptions::forBatch()));
+            ASSERT_TRUE(offImg.native && offImg.native->type == ct::io::RawPixelType::Float32);
+            const auto *base = static_cast<const std::uint8_t *>(offImg.native->nativeDataPtr());
+            const std::size_t stride = offImg.native->nativeRowStrideBytes();
+            float maxVal = -1e30f, maxDiff = 0.0f;
+            for (int r = 0; r < 32; ++r) {
+                const auto *row = reinterpret_cast<const float *>(base + static_cast<std::size_t>(r) * stride);
+                for (int c = 0; c < 32; ++c) {
+                    const float pv = pix[static_cast<std::size_t>(r) * 32 + c];
+                    maxVal = std::max(maxVal, pv);
+                    maxDiff = std::max(maxDiff, std::abs(pv - row[c]));
+                }
+            }
+            EXPECT_GT(maxVal, 0.05f) << "FirstFrame Studio preview must NOT be all-zero at z=" << zPhys;
+            EXPECT_LT(maxDiff, 1e-4f) << "FirstFrame Studio preview must match official slice " << sliceIdx;
+        }
+        dlgFF.close();
+        pumpEvents(30);
+    }
+}
+
+TEST(CtVisual, SessionV1HelicalStudioBhcZeroReloadAndRarPreviewParity) {
+    // Review 6555099279 P1 & P2 real Qt Studio controls verification:
+    //   1) Real Qt BHC controls: Off -> SteelCopper 80% -> retain preset & manually set strength to 0% ->
+    //      reload same directory -> save/reload batch row -> Custom poly. Verify 0% matches Off and official
+    //      export identically, 80% & Custom apply identically across preview and export.
+    //   2) Real Qt RAR controls: Projection Stripe Median Off vs On on complete 72/72 archive matches
+    //      official Stage-2 RAR slice bit-for-bit; partial 52/72 archive explicitly shows deferred-artifact
+    //      status badge and sliceInfo/telemetry notice naming the deferred RAR item.
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    constexpr int rawW = 56, rawH = 48, roiX = 4, roiY = 10, detCols = 48, detRows = 32;
+    constexpr int totalFrames = 72, projsPerTurn = 36;
+    constexpr double sod = 200.0, sdd = 400.0, psize = 1.0, vox = 0.5, pitch = 12.0;
+    constexpr double dzStep = pitch / static_cast<double>(projsPerTurn);
+    constexpr double szOrigin = 100.0, dzOrigin = 102.0;
+    constexpr double ppRawX = 28.5, ppRawY = 22.0, corRes = 0.75;
+    constexpr double uDirect = (ppRawX - roiX) + corRes, vDirect = (ppRawY - roiY);
+    constexpr double kPi = 3.14159265358979323846;
+
+    struct Sphere { double cx, cy, cz, r, mu; };
+    const std::vector<Sphere> spheres = {{-3.0, 1.5, 11.0, 2.8, 0.24}, {3.2, -2.0, 11.0, 1.5, 0.16}};
+    auto raySphereChord = [](double ox, double oy, double oz, double dx, double dy, double dz, const Sphere &s) -> double {
+        const double ex = ox - s.cx, ey = oy - s.cy, ez = oz - s.cz;
+        const double b = ex * dx + ey * dy + ez * dz;
+        const double c = ex * ex + ey * ey + ez * ez - s.r * s.r;
+        const double disc = b * b - c;
+        return (disc > 0.0) ? (2.0 * std::sqrt(disc)) : 0.0;
+    };
+
+    auto buildV1Dir = [&](const QString &dirPath, const QString &runId, int committedCount) {
+        QDir(dirPath).removeRecursively();
+        ASSERT_TRUE(QDir().mkpath(QDir(dirPath).filePath(QStringLiteral("Projections"))));
+        QJsonObject detObj{
+            {QStringLiteral("model"), QStringLiteral("Varex4343HE")}, {QStringLiteral("modeId"), QStringLiteral("Mode2_Sim")},
+            {QStringLiteral("binX"), 1}, {QStringLiteral("binY"), 1},
+            {QStringLiteral("rawWidth"), rawW}, {QStringLiteral("rawHeight"), rawH},
+            {QStringLiteral("pixelWidthMm"), psize}, {QStringLiteral("pixelHeightMm"), psize},
+            {QStringLiteral("configuredFrameRateHz"), 15.0}, {QStringLiteral("clockwiseDegrees"), 0},
+            {QStringLiteral("flipX"), false}, {QStringLiteral("flipY"), false},
+            {QStringLiteral("roi"), QJsonArray{roiX, roiY, detCols, detRows}},
+            {QStringLiteral("opticalPrincipalPointRawPx"), QJsonArray{ppRawX, ppRawY}},
+            {QStringLiteral("principalPointOutputPx"), QJsonArray{ppRawX - roiX, ppRawY - roiY}},
+            {QStringLiteral("corResidualPx"), corRes}, {QStringLiteral("detectorTiltDeg"), 0.0}};
+        QJsonObject txObj{
+            {QStringLiteral("txCenterMm"), 0.0}, {QStringLiteral("txActualMm"), 0.0},
+            {QStringLiteral("txMechanicalOffsetMm"), 0.0}, {QStringLiteral("txSignToDetectorU"), 1},
+            {QStringLiteral("txSignAppliedInOutputCoords"), true},
+            {QStringLiteral("txPoseSource"), QStringLiteral("Measured")}, {QStringLiteral("txPoseTrusted"), true}};
+        QJsonObject sess{
+            {QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session/v1")}, {QStringLiteral("schemaVersion"), 1},
+            {QStringLiteral("runId"), runId}, {QStringLiteral("scanKind"), QStringLiteral("HelicalCBCT")},
+            {QStringLiteral("stationCalibrated"), true},
+            {QStringLiteral("geometry"), QJsonObject{
+                {QStringLiteral("geomCalibVersion"), QStringLiteral("test-geom-v1")},
+                {QStringLiteral("sodMm"), sod}, {QStringLiteral("sddMm"), sdd},
+                {QStringLiteral("tx"), txObj}, {QStringLiteral("detector"), detObj}}},
+            {QStringLiteral("intensity"), QJsonObject{
+                {QStringLiteral("domain"), QStringLiteral("LineIntegral")}, {QStringLiteral("pixelType"), QStringLiteral("Float32")},
+                {QStringLiteral("storageContainer"), QStringLiteral("raw")}, {QStringLiteral("endianness"), QStringLiteral("Little")},
+                {QStringLiteral("headerBytes"), 0}, {QStringLiteral("validBits"), 32},
+                {QStringLiteral("appliedCorrections"), QJsonObject{
+                    {QStringLiteral("offsetApplied"), true}, {QStringLiteral("gainApplied"), true},
+                    {QStringLiteral("defectMapApplied"), true}}}}},
+            {QStringLiteral("plannedTrajectory"), QJsonObject{
+                {QStringLiteral("plannedProjectionCount"), totalFrames}, {QStringLiteral("projsPerTurn"), projsPerTurn},
+                {QStringLiteral("plannedStartAngleDeg"), 0.0}, {QStringLiteral("plannedAngularSpanDeg"), 720.0},
+                {QStringLiteral("rotationDir"), QStringLiteral("CW")}, {QStringLiteral("angleZeroRef"), QStringLiteral("TR_Home_0deg")},
+                {QStringLiteral("helical"), QJsonObject{
+                    {QStringLiteral("enabled"), true}, {QStringLiteral("plannedPitchMmPerTurn"), pitch},
+                    {QStringLiteral("plannedTurns"), 2.0}, {QStringLiteral("helicalDir"), QStringLiteral("Upward")},
+                    {QStringLiteral("zReferenceConvention"), QStringLiteral("FirstFrame")},
+                    {QStringLiteral("szOriginMm"), szOrigin}, {QStringLiteral("dzOriginMm"), dzOrigin},
+                    {QStringLiteral("szToObjectZSign"), 1}}}}},
+            {QStringLiteral("validationPolicy"), QJsonObject{
+                {QStringLiteral("txDriftToleranceMm"), 0.0}, {QStringLiteral("szDzSyncToleranceMm"), 0.05},
+                {QStringLiteral("angleDeviationToleranceDeg"), 0.0}}}};
+        const QByteArray sessBytes = QJsonDocument(sess).toJson(QJsonDocument::Indented);
+        const QString sessSha = QString::fromLatin1(QCryptographicHash::hash(sessBytes, QCryptographicHash::Sha256).toHex());
+        {
+            QFile sf(QDir(dirPath).filePath(QStringLiteral("scan_session.json")));
+            ASSERT_TRUE(sf.open(QIODevice::WriteOnly));
+            ASSERT_EQ(sf.write(sessBytes), sessBytes.size());
+        }
+        QFile jf(QDir(dirPath).filePath(QStringLiteral("projections.committed.jsonl")));
+        ASSERT_TRUE(jf.open(QIODevice::WriteOnly));
+        std::vector<ct::recon::CommittedProjectionRecord> committed;
+        std::vector<float> frame(static_cast<std::size_t>(detRows) * detCols, 0.0f);
+        for (int k = 0; k < committedCount; ++k) {
+            const double angDeg = 360.0 * static_cast<double>(k) / static_cast<double>(projsPerTurn);
+            const double angRad = angDeg * kPi / 180.0;
+            const double sz = szOrigin + dzStep * static_cast<double>(k);
+            const double dz = dzOrigin + dzStep * static_cast<double>(k);
+            const double zSrc = sz - szOrigin;
+            const double ca = std::cos(angRad), sa = std::sin(angRad);
+            const double sx = sod * ca, sy = sod * sa;
+            for (int r = 0; r < detRows; ++r) {
+                const double dv = (static_cast<double>(r) - vDirect) * psize;
+                for (int c = 0; c < detCols; ++c) {
+                    const double du = (static_cast<double>(c) - uDirect) * psize;
+                    const double px = (sod - sdd) * ca - du * sa, py = (sod - sdd) * sa + du * ca, pz = zSrc + dv;
+                    double rx = px - sx, ry = py - sy, rz = pz - zSrc;
+                    const double rn = std::sqrt(rx * rx + ry * ry + rz * rz);
+                    rx /= rn; ry /= rn; rz /= rn;
+                    double li = 0.0;
+                    for (const auto &sp : spheres) li += sp.mu * raySphereChord(sx, sy, zSrc, rx, ry, rz, sp);
+                    if (c == 22) li += 0.08;
+                    if (c == 29) li -= 0.06;
+                    frame[static_cast<std::size_t>(r) * detCols + static_cast<std::size_t>(c)] = static_cast<float>(li);
+                }
+            }
+            const QString rel = QStringLiteral("Projections/Proj_%1.raw").arg(k + 1, 6, 10, QLatin1Char('0'));
+            const QByteArray rawBytes(reinterpret_cast<const char *>(frame.data()),
+                                      static_cast<int>(frame.size() * sizeof(float)));
+            QFile pf(QDir(dirPath).filePath(rel));
+            ASSERT_TRUE(pf.open(QIODevice::WriteOnly));
+            ASSERT_EQ(pf.write(rawBytes), rawBytes.size());
+            const QString sha = QString::fromLatin1(QCryptographicHash::hash(rawBytes, QCryptographicHash::Sha256).toHex());
+            ct::recon::CommittedProjectionRecord r;
+            r.schemaVersion = 1; r.runId = runId; r.projectionIndex = k + 1;
+            r.sourceFrameFirst = k + 1; r.sourceFrameLast = k + 1; r.averagedFrames = 1;
+            r.aggregationVersion = QStringLiteral("single-f32-v1");
+            r.relativePath = rel; r.pixelFormat = QStringLiteral("Float32"); r.storageContainer = QStringLiteral("raw");
+            r.width = detCols; r.height = detRows; r.byteLength = rawBytes.size(); r.sha256 = sha;
+            r.appliedCorrections = {true, true, true};
+            r.cumulativeAngleDeg = angDeg; r.szMm = sz; r.dzMm = dz; r.txMm = 0.0;
+            r.poseSource = ct::recon::PoseSource::Measured; r.poseTrusted = true;
+            committed.push_back(r);
+            QJsonObject rec{
+                {QStringLiteral("schemaVersion"), 1}, {QStringLiteral("runId"), runId},
+                {QStringLiteral("projectionIndex"), k + 1}, {QStringLiteral("sourceFrameRange"), QJsonArray{k + 1, k + 1}},
+                {QStringLiteral("averagedFrames"), 1}, {QStringLiteral("aggregationVersion"), QStringLiteral("single-f32-v1")},
+                {QStringLiteral("relativePath"), rel}, {QStringLiteral("pixelFormat"), QStringLiteral("Float32")},
+                {QStringLiteral("storageContainer"), QStringLiteral("raw")}, {QStringLiteral("width"), detCols},
+                {QStringLiteral("height"), detRows}, {QStringLiteral("byteLength"), rawBytes.size()},
+                {QStringLiteral("sha256"), sha}, {QStringLiteral("appliedCorrections"), QJsonObject{
+                    {QStringLiteral("offsetApplied"), true}, {QStringLiteral("gainApplied"), true},
+                    {QStringLiteral("defectMapApplied"), true}}},
+                {QStringLiteral("cumulativeAngleDeg"), angDeg}, {QStringLiteral("szMm"), sz},
+                {QStringLiteral("dzMm"), dz}, {QStringLiteral("txMm"), 0.0},
+                {QStringLiteral("poseSource"), QStringLiteral("Measured")}, {QStringLiteral("poseTrusted"), true}};
+            jf.write(QJsonDocument(rec).toJson(QJsonDocument::Compact) + "\n");
+        }
+        if (committedCount >= totalFrames) {
+            QJsonObject fin{
+                {QStringLiteral("schema"), QStringLiteral("ctstudio-recon-session-final/v1")},
+                {QStringLiteral("schemaVersion"), 1}, {QStringLiteral("runId"), runId},
+                {QStringLiteral("status"), QStringLiteral("Completed")}, {QStringLiteral("scanSessionSha256"), sessSha},
+                {QStringLiteral("committedLogSha256"), ct::recon::computeCanonicalCommittedIndexSha256(committed)},
+                {QStringLiteral("plannedProjectionCount"), totalFrames}, {QStringLiteral("committedUniqueCount"), totalFrames},
+                {QStringLiteral("missingIndices"), QJsonArray{}}, {QStringLiteral("untrustedPoseCount"), 0},
+                {QStringLiteral("publishable"), true}, {QStringLiteral("abortReason"), QString()}};
+            QFile ff(QDir(dirPath).filePath(QStringLiteral("session_final.json")));
+            ASSERT_TRUE(ff.open(QIODevice::WriteOnly));
+            ff.write(QJsonDocument(fin).toJson(QJsonDocument::Indented));
+        }
+    };
+
+    const QString fullDir = tmp.filePath(QStringLiteral("studio_art_full"));
+    const QString partialDir = tmp.filePath(QStringLiteral("studio_art_partial"));
+    buildV1Dir(fullDir, QStringLiteral("studio-art-72"), totalFrames);
+    buildV1Dir(partialDir, QStringLiteral("studio-art-52"), 52);
+
+    auto waitStudio = [](ct::detail::HelicalReconStudioDialog *dlg) {
+        QElapsedTimer et; et.start();
+        while (dlg->isStudioBusy() && et.elapsed() < 30000) {
+            QApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(10);
+        }
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        ASSERT_FALSE(dlg->isStudioBusy());
+    };
+    auto readExportedF32 = [](const QString &outDir, int sliceIdx, std::vector<float> *out) {
+        ct::io::LoadedCtImage img; QString err;
+        ASSERT_TRUE(ct::io::loadCtImageFile(
+            ct::recon::sessionSliceTiffPath(outDir, QStringLiteral("slice_"), sliceIdx),
+            &img, &err, -1, ct::io::ImageDecodeOptions::forBatch())) << err.toStdString();
+        ASSERT_TRUE(img.native && img.native->type == ct::io::RawPixelType::Float32);
+        const int w = img.native->width, h = img.native->height;
+        out->resize(static_cast<std::size_t>(w) * h);
+        const auto *base = static_cast<const std::uint8_t *>(img.native->nativeDataPtr());
+        const std::size_t stride = img.native->nativeRowStrideBytes();
+        for (int r = 0; r < h; ++r) {
+            std::memcpy(out->data() + static_cast<std::size_t>(r) * w, base + static_cast<std::size_t>(r) * stride,
+                        static_cast<std::size_t>(w) * sizeof(float));
+        }
+    };
+    auto maxAbsDiffVec = [](const std::vector<float> &a, const std::vector<float> &b) -> float {
+        float m = 0.0f;
+        for (std::size_t i = 0; i < std::min(a.size(), b.size()); ++i) m = std::max(m, std::abs(a[i] - b[i]));
+        return m;
+    };
+
+    const ct::recon::ReconRoiBox ffRoi{-8.0, 8.0, -8.0, 8.0, 8.0, 14.0};
+    ct::helical::clearProjectionMemoryCache();
+    ct::recon::clearSessionV1PreviewCache();
+
+    ct::detail::HelicalReconStudioDialog dlg(nullptr);
+    dlg.resize(1300, 820);
+    dlg.show();
+    pumpEvents(40);
+
+    dlg.loadDirectory(fullDir);
+    waitStudio(&dlg);
+    ASSERT_TRUE(dlg.isDatasetLoadedInUi());
+    dlg.setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+    dlg.setRoiBoxInUi(ffRoi);
+    dlg.setPreviewZInUi(10.75);
+    dlg.setExportBitDepthInUi(ct::recon::OutputBitDepth::Float32);
+    dlg.setAutoWindowInUi(false);
+
+    auto runStudioPreviewAndExport = [&](const QString &tag, std::vector<float> *prevOut, std::vector<float> *expOut) {
+        dlg.triggerPreviewSliceInUi();
+        waitStudio(&dlg);
+        ASSERT_TRUE(dlg.hasSliceCanvasImageInUi());
+        *prevOut = dlg.lastPreviewSlicePixelsInUi();
+        ASSERT_EQ(prevOut->size(), 1024u);
+        const QString outDir = tmp.filePath(QStringLiteral("stu_out_%1").arg(tag));
+        ASSERT_TRUE(QDir().mkpath(outDir));
+        dlg.startStudioExportToDir(outDir);
+        waitStudio(&dlg);
+        readExportedF32(outDir, 5, expOut);
+        EXPECT_LT(maxAbsDiffVec(*prevOut, *expOut), 1e-4f) << "Studio preview vs export mismatch for " << tag.toStdString();
+    };
+
+    // 1. BHC Off + RAR Off
+    dlg.setRingControlsInUi(false, ct::recon::RingRemovalMethod::ProjectionStripeMedian, 0.8, 5);
+    dlg.setBhcEnabledInUi(false);
+    std::vector<float> prevOff, expOff;
+    runStudioPreviewAndExport(QStringLiteral("off"), &prevOff, &expOff);
+
+    // 2. BHC On + SingleMaterialPoly + SteelCopper (80%)
+    dlg.setBhcEnabledInUi(true);
+    dlg.setBhcMethodInUi(ct::recon::BeamHardeningMethod::SingleMaterialPoly);
+    dlg.setBhcPresetInUi(ct::recon::BhcMaterialPreset::SteelCopper);
+    {
+        const auto g80 = dlg.readGeometryFromUi();
+        EXPECT_DOUBLE_EQ(g80.artifacts.bhc.strengthPct, 80.0);
+        EXPECT_EQ(g80.artifacts.bhc.preset, ct::recon::BhcMaterialPreset::SteelCopper);
+    }
+    std::vector<float> prev80, exp80;
+    runStudioPreviewAndExport(QStringLiteral("bhc80"), &prev80, &exp80);
+    EXPECT_GT(maxAbsDiffVec(prev80, prevOff), 5e-4f);
+
+    // 3. Retain SteelCopper preset and manually set strength to 0% -> preview & export MUST equal BHC Off!
+    dlg.setBhcStrengthInUi(0.0);
+    {
+        const auto g0 = dlg.readGeometryFromUi();
+        EXPECT_DOUBLE_EQ(g0.artifacts.bhc.strengthPct, 0.0);
+        EXPECT_DOUBLE_EQ(g0.artifacts.bhc.polyCoeffs[0], 1.0);
+        EXPECT_DOUBLE_EQ(g0.artifacts.bhc.polyCoeffs[1], 0.0);
+        EXPECT_DOUBLE_EQ(g0.artifacts.bhc.polyCoeffs[2], 0.0);
+    }
+    std::vector<float> prev0, exp0;
+    runStudioPreviewAndExport(QStringLiteral("bhc0"), &prev0, &exp0);
+    EXPECT_EQ(prev0, prevOff) << "0% BHC preview must equal BHC Off pixel-for-pixel";
+    EXPECT_EQ(exp0, expOff) << "0% BHC export must equal BHC Off pixel-for-pixel";
+
+    // 4. Reload same directory & save/reload batch row -> 0% BHC stays 0% (never reverts to 80%)!
+    dlg.loadDirectory(fullDir);
+    waitStudio(&dlg);
+    dlg.setRoiBoxInUi(ffRoi);
+    dlg.setPreviewZInUi(10.75);
+    {
+        const auto gReload = dlg.readGeometryFromUi();
+        EXPECT_TRUE(gReload.artifacts.bhc.enabled);
+        EXPECT_DOUBLE_EQ(gReload.artifacts.bhc.strengthPct, 0.0);
+    }
+    std::vector<float> prev0Reload, exp0Reload;
+    runStudioPreviewAndExport(QStringLiteral("bhc0_reload"), &prev0Reload, &exp0Reload);
+    EXPECT_EQ(prev0Reload, prevOff);
+
+    ct::recon::BatchQueueItem row;
+    row.inputDir = fullDir; row.displayName = QStringLiteral("bhc0_row");
+    row.autoRoi = false; row.manualRoi = ffRoi;
+    dlg.setBatchQueueItems({row}, 0);
+    dlg.saveConfigToBatchRow();
+    dlg.setBhcStrengthInUi(80.0); // mutate UI before reloading saved 0% row
+    dlg.loadBatchRowForEditingInUi(0);
+    waitStudio(&dlg);
+    dlg.setPreviewZInUi(10.75);
+    EXPECT_DOUBLE_EQ(dlg.readGeometryFromUi().artifacts.bhc.strengthPct, 0.0);
+    dlg.triggerPreviewSliceInUi();
+    waitStudio(&dlg);
+    EXPECT_EQ(dlg.lastPreviewSlicePixelsInUi(), prevOff);
+
+    // 5. Custom polynomial coefficients preserved across preview & export
+    dlg.setBhcPolyCoeffsInUi(1.0, 0.14, 0.015);
+    EXPECT_EQ(dlg.readGeometryFromUi().artifacts.bhc.preset, ct::recon::BhcMaterialPreset::Custom);
+    std::vector<float> prevCust, expCust;
+    runStudioPreviewAndExport(QStringLiteral("bhc_custom"), &prevCust, &expCust);
+    EXPECT_GT(maxAbsDiffVec(prevCust, prevOff), 5e-4f);
+    EXPECT_GT(maxAbsDiffVec(prevCust, prev80), 5e-4f);
+
+    // 6. P2: RAR Projection Stripe Median ON on complete 72/72 archive (BHC Off)
+    dlg.setBhcEnabledInUi(false);
+    dlg.setRingControlsInUi(true, ct::recon::RingRemovalMethod::ProjectionStripeMedian, 0.8, 5);
+    std::vector<float> prevRar, expRar;
+    runStudioPreviewAndExport(QStringLiteral("rar_on"), &prevRar, &expRar);
+    EXPECT_GT(maxAbsDiffVec(prevRar, prevOff), 5e-4f) << "Studio RAR ON preview must match official RAR ON and differ from OFF";
+    EXPECT_FALSE(dlg.sliceInfoTextInUi().contains(QStringLiteral("52/72")));
+
+    // 7. P2: Partial 52/72 archive with RAR ON -> explicit deferred-artifact status badge & notice!
+    dlg.loadDirectory(partialDir);
+    waitStudio(&dlg);
+    ASSERT_TRUE(dlg.isDatasetLoadedInUi());
+    dlg.setCenterPolicyInUi(ct::recon::ReconCenterPolicy::AcquisitionGeometryDirect);
+    dlg.setRoiBoxInUi(ffRoi);
+    dlg.setPreviewZInUi(10.75);
+    dlg.setBhcEnabledInUi(false);
+    dlg.setRingControlsInUi(true, ct::recon::RingRemovalMethod::ProjectionStripeMedian, 0.8, 5);
+    dlg.triggerPreviewSliceInUi();
+    waitStudio(&dlg);
+    ASSERT_TRUE(dlg.hasSliceCanvasImageInUi());
+    const QString badge = dlg.statusBadgeTextInUi();
+    const QString infoTxt = dlg.sliceInfoTextInUi();
+    EXPECT_TRUE(badge.contains(QStringLiteral("Deferred")) || badge.contains(QStringLiteral("延后")))
+        << "Partial-scan deferred RAR must update status badge, got: " << badge.toStdString();
+    EXPECT_TRUE(infoTxt.contains(QStringLiteral("Projection Stripe Median RAR (52/72 frames)")))
+        << "Partial-scan deferred RAR must list deferred item, got: " << infoTxt.toStdString();
+
+    dlg.close();
+    pumpEvents(30);
 }
 
 int main(int argc, char **argv) {

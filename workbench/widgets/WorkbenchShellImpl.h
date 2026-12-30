@@ -25,6 +25,7 @@
 #include <QFocusEvent>
 #include <QContextMenuEvent>
 #include <SARibbonBar.h>
+#include <SARibbonButtonGroupWidget.h>
 #include <SARibbonCategory.h>
 #include <SARibbonMainWindow.h>
 #include <SARibbonPanel.h>
@@ -114,6 +115,8 @@ struct WorkbenchShell::Impl {
     QPointer<QWidget> topBanner;
     QPointer<QWidget> titleRightWidget;
     QPointer<QWidget> prewarmWidget;
+    QPointer<QAction> ribbonCollapseAction;
+    QPointer<QShortcut> ribbonCollapseShortcut;
     bool titleLayoutPending = false;
     int titleRightLastFullW = 0;
     DocumentHost *documentHost = nullptr;

@@ -2,13 +2,16 @@
 #include "modules/ModuleHelpers.h"
 
 #include "imaging/ImageDocument.h"
+#include "ui/dialogs/HelicalReconStudio.h"
 #include "ui/dialogs/UnsavedDocumentsDialog.h"
 #include "ui/windows/ImageWindow.h"
 
+#include <QAction>
 #include <QCoreApplication>
 #include <QMessageBox>
 #include <QPointer>
 #include <QSet>
+#include <QSignalBlocker>
 
 #include <cstddef>
 #include <cstdint>
@@ -128,6 +131,17 @@ void ImageModule::runDocumentCloseGuard(const workbench::DocumentCloseRequest &r
         (request.reason == workbench::DocumentCloseReason::ApplicationExit ||
          request.reason == workbench::DocumentCloseReason::ReplaceLayout ||
          request.reason == workbench::DocumentCloseReason::ResetLayout);
+
+    // Protect active CT Reconstruction Studio tasks when closing its dock tab or exiting the app.
+    for (const auto &docId : request.documentIds) {
+        QWidget *docWidget = shell_.documentWidget(docId);
+        if (!docWidget || !isHelicalReconStudioBusy(docWidget)) continue;
+        if (!confirmCloseHelicalReconStudio(docWidget, shell_.window())) {
+            if (finish) finish(false);
+            return;
+        }
+        stopHelicalReconStudioActiveWork(docWidget);
+    }
 
     auto targets = std::make_shared<std::vector<TargetSnapshot>>();
     auto trackedIds = std::make_shared<QSet<QString>>();
@@ -399,6 +413,66 @@ void ImageModule::closeOtherImages(const QString &keepId) {
     }
     if (!targets.isEmpty()) {
         shell_.closeDocuments(targets, workbench::DocumentCloseReason::BatchDocuments);
+    }
+}
+
+void ImageModule::openReconStudio() {
+    const QString docId = QStringLiteral("recon.studio");
+    const QString docTitle = QCoreApplication::translate("CtStudio", "CT Reconstruction");
+    if (!shell_.documentWidget(docId)) {
+        shell_.openDocument(QStringLiteral("ct.recon_studio"), docId, docTitle,
+                            {{QStringLiteral("id"), docId}});
+    } else {
+        shell_.activateDocument(docId);
+        if (QWidget *w = shell_.documentWidget(docId)) {
+            if (QWidget *win = w->window(); win && win != shell_.window()) {
+                win->show();
+                win->raise();
+                win->activateWindow();
+            }
+        }
+    }
+}
+
+void ImageModule::registerReconStudioAndWorkspaceExtras(workbench::WorkbenchContext &context) {
+    registered_ &= context.addDocumentType({
+        QStringLiteral("ct.recon_studio"),
+        [this](const QJsonObject &, QWidget *parent) -> QWidget * {
+            return createHelicalReconStudioWidget(parent, makeBatchTaskHooks());
+        },
+        [](QWidget *) { return QJsonObject{}; },
+        {},
+        [](QWidget *) { return false; }
+    });
+
+    const QString pWorkspace = QCoreApplication::translate("CtStudio", "Workspace");
+    const QString grpLayout = QCoreApplication::translate("CtStudio", "Layouts");
+    const QString idWorkspace = QString::fromLatin1(pages::kWorkspace);
+    ribbonCollapseAction_ = registerAction(
+        context,
+        QStringLiteral("ct.workspace.ribbon_collapse"),
+        QCoreApplication::translate("CtStudio", "Collapse Ribbon"),
+        QStringLiteral("chevron_down"),
+        {},
+        {pWorkspace, grpLayout, workbench::CommandSize::Small, {}, idWorkspace},
+        [this]() {
+            if (ribbonCollapseAction_) {
+                shell_.setRibbonCollapsed(ribbonCollapseAction_->isChecked());
+            } else {
+                shell_.setRibbonCollapsed(!shell_.isRibbonCollapsed());
+            }
+        });
+    if (ribbonCollapseAction_) {
+        ribbonCollapseAction_->setCheckable(true);
+        ribbonCollapseAction_->setChecked(shell_.isRibbonCollapsed());
+        ribbonCollapseAction_->setToolTip(
+            QCoreApplication::translate("CtStudio", "Collapse or expand the Ribbon command bar (Ctrl+F1)"));
+        QObject::connect(&shell_, &workbench::WorkbenchShell::ribbonCollapsedChanged,
+                         shell_.window(), [this](bool collapsed) {
+                             if (!ribbonCollapseAction_) return;
+                             const QSignalBlocker b(ribbonCollapseAction_);
+                             ribbonCollapseAction_->setChecked(collapsed);
+                         });
     }
 }
 

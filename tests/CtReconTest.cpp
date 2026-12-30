@@ -1,4 +1,5 @@
 #include "processing/helical/HelicalDatasetIO.h"
+#include "processing/helical/HelicalKatsevichCpu.h"
 #include "processing/helical/HelicalRawIO.h"
 #include "processing/recon/LeapReconBackend.h"
 #include "processing/recon/ReconArtifactStages.h"
@@ -6,6 +7,7 @@
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconPhase2Helpers.h"
 #include "processing/recon/ReconRouter.h"
+#include "processing/recon/ReconVCenterCalibrator.h"
 #include "processing/recon/ReconScheduler.h"
 
 #include <QCoreApplication>
@@ -2124,6 +2126,52 @@ TEST(CtReconTest, LaminographyRotaryPlanarPosesCsvFbpAndOsSartTv) {
     const double iterOutPlane = sliceRegionMean(recIter, nx, ny, 0, roi, clG.voxelWidthMm, 3.0, -2.0, 0.0, 2.5);
     EXPECT_GT(iterInPlane, 0.035);
     EXPECT_LT(iterOutPlane, iterInPlane * 0.45);
+
+    // 3) Single-slice (nz=1) OS-SART+TV must route safely to FBP-CL without 40x oblique-ray blowup
+    ReconRoiBox oneSliceRoi = roi;
+    oneSliceRoi.zMinMm = -0.5 * clG.voxelHeightMm;
+    oneSliceRoi.zMaxMm = +0.5 * clG.voxelHeightMm;
+    std::vector<float> recOneSlice;
+    ASSERT_TRUE(be.reconstructVolumeFromProjections(clG, oneSliceRoi, fp.projections, HardwareProfile::CpuOnly,
+                                                    &recOneSlice, nullptr, &err))
+        << err.toStdString();
+    const double oneInPlane = sliceRegionMean(recOneSlice, nx, ny, 0, oneSliceRoi, clG.voxelWidthMm, 3.0, -2.0, 0.0, 2.5);
+    EXPECT_NEAR(oneInPlane, fbpInPlane, std::max(1e-3, std::abs(fbpInPlane) * 0.15));
+
+    // 4) Scheduler must keep CL OS-SART+TV as a single full-3D joint volume (never split across Z-slabs)
+    const HardwareCaps hc = probeUnifiedHardwareCaps();
+    HardwareOverrides smallSlabOv;
+    smallSlabOv.overrideSlabNz = true;
+    smallSlabOv.slabNz = 2;
+    const HardwareSchedule clSched = computeUnifiedHardwareSchedule(
+        hc, clG, roi, HardwareProfile::CpuOnly, smallSlabOv, OutputBitDepth::Float32, ReconBackendKind::LeapCpu);
+    EXPECT_EQ(clSched.slabNz, roi.nz(clG.voxelWidthMm));
+
+    // 5) Phoenix/Waygate .pca PlanarCT metadata parser
+    const QString pcaPath = tmp.filePath(QStringLiteral("sample_cl.pca"));
+    {
+        QFile f(pcaPath);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        QTextStream ts(&f);
+        ts << "[Geometry]\nFDD=650.2\nFOD=93.52\ncx=517.01\ncy=490.51\nCalibValue=-33.65\nTilt=44.97\n"
+           << "[CT]\nRotationSector=360\n"
+           << "[Trajectory]\nPlanarCTObjHeight=2.32\n"
+           << "[PlanarCTReco]\nROILowerHeight=-74\nROIUpperHeight=74\nROIWidthX=707\nROIWidthY=707\n"
+           << "[Image]\nDimX=1000\nDimY=1000\nFreeRay=1992\n"
+           << "[Detector]\nPixelsizeX=0.2\nPixelsizeY=0.2\n";
+    }
+    ReconGeometry pcaGeom;
+    ReconRoiBox pcaRoi;
+    bool pcaIsCl = false;
+    QString pcaSummary;
+    ASSERT_TRUE(parsePhoenixPcaGeometry(pcaPath, &pcaGeom, &pcaRoi, &pcaIsCl, &pcaSummary));
+    EXPECT_TRUE(pcaIsCl);
+    EXPECT_EQ(pcaGeom.modality, ReconModality::Laminography);
+    EXPECT_NEAR(pcaGeom.clTiltAngleDeg, 44.97, 1e-3);
+    EXPECT_NEAR(pcaGeom.uCorPx, 517.01 - 33.65, 1e-3);
+    EXPECT_EQ(pcaGeom.darkFlat.airMode, AirFieldMode::FixedScalar);
+    EXPECT_NEAR(pcaGeom.darkFlat.airFixedValue, 1992.0, 1e-3);
+    EXPECT_NEAR(pcaRoi.centerZMm(), 2.32, 0.05);
 }
 
 TEST(CtReconTest, IntuitiveBhcAutoEstimateDualMaterialAndMetalArtifactReduction) {
@@ -2500,7 +2548,38 @@ TEST(CtReconTest, CbctOrthogonalScoutsMatchLeapAxesVCenterCorAndShortScan) {
         EXPECT_FALSE(sc.side270Deg.empty());
     }
 
-    // Case D: Short scan CCW (0..-205 deg, 210 deg/42 frames) -> 90 deg is 65 deg off and MUST be omitted;
+    // Case D: TX-offset scan (tau = +6.0 mm) must align both opposite views identically without 2*tau split
+    {
+        ReconGeometry g;
+        ReconRoiBox fullRoi;
+        std::vector<float> vol;
+        makeOffCenterBlockPhantom(&g, &fullRoi, &vol, 31.5, 31.5, RotationDirection::Clockwise, 360.0, 72);
+        g.txOffset.enabled = true;
+        g.txOffset.txCenterMm = 0.0;
+        g.txOffset.txActualMm = 6.0;
+        g.txOffset.txSignToDetectorU = 1;
+        g.offsetScan = true;
+        const auto fp = be.forwardProjectVolume(g, fullRoi, vol, HardwareProfile::CpuOnly);
+        ASSERT_TRUE(fp.ok);
+        const ReconDatasetInfo info = writeRawFrames(tmp.filePath(QStringLiteral("cbct_tx_tau")), g, fp.projections);
+        const std::vector<float> air(static_cast<std::size_t>(g.detRows) * g.detCols, 20000.0f);
+        const OrthogonalScoutResult sc = be.buildOrthogonalScouts(info, g, {}, air);
+        ASSERT_TRUE(sc.ok);
+        const auto [y0, zY0] = scoutCentroidMm(sc, sc.front0Deg);
+        const auto [y1, zY1] = scoutCentroidMm(sc, sc.back180Deg);
+        const auto [x0, zX0] = scoutCentroidMm(sc, sc.side90Deg);
+        const auto [x1, zX1] = scoutCentroidMm(sc, sc.side270Deg);
+        EXPECT_NEAR(y0, -9.0, 2.0);
+        EXPECT_NEAR(y1, -9.0, 2.0);
+        EXPECT_NEAR(x0, +10.0, 2.0);
+        EXPECT_NEAR(x1, +10.0, 2.0);
+        EXPECT_NEAR(zY0, +5.0, 2.0);
+        EXPECT_NEAR(zY1, +5.0, 2.0);
+        EXPECT_NEAR(zX0, +5.0, 2.0);
+        EXPECT_NEAR(zX1, +5.0, 2.0);
+    }
+
+    // Case E: Short scan CCW (0..-205 deg, 210 deg/42 frames) -> 90 deg is 65 deg off and MUST be omitted;
     // valid 270 deg mirrored view alone must drive Y-Z centroid & auto-ROI without oblique contamination.
     {
         ReconGeometry g;
@@ -2699,6 +2778,415 @@ TEST(CtReconTest, SingleRowFanBeamMultiFrameScoutsNonEmptyAndLocalized) {
     EXPECT_NEAR(uSO, -expectedAbsUMm, 0.6);
 }
 
+TEST(CtReconTest, ScanReconDatasetIgnoresConfigTsk) {
+    const auto ph = makeCylinderAndOffCenterSpherePhantom(12, 360.0, 16, 32);
+    LeapReconBackend be(/*forceCpu=*/true);
+    const auto fp = be.forwardProjectVolume(ph.geom, ph.roi, ph.volZyx, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString projDir = tmp.filePath(QStringLiteral("Projection Data"));
+    ASSERT_TRUE(writeSyntheticRvctDataset(projDir, ph.geom, fp.projections, 40000.0f));
+
+    // Place a companion config.tsk in parent root with Rotation Direction=1, Rotation Center=5.5, BHC=0.5
+    QFile tsk(tmp.filePath(QStringLiteral("config.tsk")));
+    ASSERT_TRUE(tsk.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    tsk.write("[FDK Reconstruction Parameter]/nRotation Center=5/n\n"
+              "Rotation Direction=1\n"
+              "Rotation Center=5.5\n"
+              "[Pre-processing FDK Parameters]\n"
+              "Beam Hardening Coefficient=0.5\n");
+    tsk.close();
+
+    const ReconDatasetInfo info = scanReconDataset(projDir);
+    ASSERT_TRUE(info.valid) << info.errorText.toStdString();
+    EXPECT_EQ(info.detectedGeometry.rotationDir, RotationDirection::Clockwise);
+    EXPECT_NEAR(info.detectedGeometry.uCorPx, 0.5 * static_cast<double>(ph.geom.detCols - 1), 1e-4);
+    EXPECT_NEAR(info.detectedGeometry.artifacts.bhc.polyCoeffs[1], 0.0, 1e-6);
+    EXPECT_FALSE(info.metadataSourceSummary.contains(QStringLiteral("config.tsk"), Qt::CaseInsensitive));
+}
+
+TEST(CtReconTest, RvctAsymmetricVerticalCropParsesVCenterAndReconstructsAccurately) {
+    // Build a 32x32 full-detector CBCT geometry with an off-axis, off-midplane sphere at (x=+8mm, y=0, z=+8mm)
+    const int numViews = 36;
+    const int fullRows = 32;
+    const int detCols = 32;
+    const int cropTop = 1;
+    const int cropBottom = 11;
+    const int croppedRows = fullRows - cropTop - cropBottom; // 20 rows (asymmetric: bottom cropped 10 px more -> 5 px shift)
+
+    ReconGeometry fullGeom;
+    fullGeom.modality = ReconModality::ConeBeam;
+    fullGeom.sodMm = 120.0;
+    fullGeom.sddMm = 240.0;
+    fullGeom.pixelWidthMm = 2.0;
+    fullGeom.pixelHeightMm = 2.0;
+    fullGeom.voxelWidthMm = 1.0;
+    fullGeom.voxelHeightMm = 1.0;
+    fullGeom.detRows = fullRows;
+    fullGeom.detCols = detCols;
+    fullGeom.uCorPx = 0.5 * (detCols - 1);
+    fullGeom.vCenterPx = 0.5 * (fullRows - 1); // 15.5
+    fullGeom.totalFrames = numViews;
+    fullGeom.startAngleDeg = 0.0;
+    fullGeom.angularSpanDeg = 360.0;
+    fullGeom.verticalFlip = true;
+
+    ReconRoiBox fullRoi{-16.0, 16.0, -16.0, 16.0, -16.0, 16.0};
+    const int nx = fullRoi.nx(1.0);
+    const int ny = fullRoi.ny(1.0);
+    const int nz = fullRoi.nz(1.0);
+    std::vector<float> vol(static_cast<std::size_t>(nx) * ny * nz, 0.0f);
+    for (int iz = 0; iz < nz; ++iz) {
+        const double z = fullRoi.zMinMm + (iz + 0.5);
+        for (int iy = 0; iy < ny; ++iy) {
+            const double y = fullRoi.yMinMm + (iy + 0.5);
+            for (int ix = 0; ix < nx; ++ix) {
+                const double x = fullRoi.xMinMm + (ix + 0.5);
+                const double dx = x - 8.0, dy = y - 0.0, dz = z - 8.0;
+                if (dx * dx + dy * dy + dz * dz <= 2.2 * 2.2) {
+                    vol[(static_cast<std::size_t>(iz) * ny + iy) * nx + ix] = 0.05f;
+                }
+            }
+        }
+    }
+
+    LeapReconBackend be(/*forceCpu=*/true);
+    const auto fp = be.forwardProjectVolume(fullGeom, fullRoi, vol, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+
+    // Crop projections asymmetrically in raw detector order (raw row 0 = +Z top = flipped row fullRows-1):
+    // keeping raw rows [cropTop, fullRows - cropBottom - 1] corresponds to flipped rows [cropBottom, fullRows - cropTop - 1].
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString projDir = tmp.filePath(QStringLiteral("Projection Data"));
+    ASSERT_TRUE(QDir().mkpath(projDir));
+    const double i0 = 40000.0;
+    for (int v = 0; v < numViews; ++v) {
+        QByteArray hdr(256, '\0');
+        auto putF32 = [&](int idx, float val) {
+            std::uint32_t u = 0;
+            std::memcpy(&u, &val, 4);
+            qToLittleEndian<quint32>(u, reinterpret_cast<uchar *>(hdr.data() + idx * 4));
+        };
+        auto putU32 = [&](int idx, std::uint32_t val) {
+            qToLittleEndian<quint32>(val, reinterpret_cast<uchar *>(hdr.data() + idx * 4));
+        };
+        putF32(17, static_cast<float>(fullGeom.sodMm));
+        putF32(18, static_cast<float>(fullGeom.sddMm));
+        putF32(20, static_cast<float>(fullGeom.voxelWidthMm));
+        putF32(21, static_cast<float>(fullGeom.pixelWidthMm));
+        putU32(22, static_cast<std::uint32_t>(detCols));
+        putU32(23, static_cast<std::uint32_t>(croppedRows));
+        putF32(26, static_cast<float>(cropTop));
+        putF32(27, static_cast<float>(cropBottom));
+        putU32(29, static_cast<std::uint32_t>(fullRows));
+        putF32(33, 0.5f * static_cast<float>(fullRows)); // 16.0 (1/2-count convention)
+        putF32(34, 0.0f);
+        putU32(37, static_cast<std::uint32_t>(numViews));
+        putF32(41, static_cast<float>((0.5 * fullRows - cropTop) * fullGeom.voxelHeightMm));
+        putF32(42, static_cast<float>((croppedRows - (0.5 * fullRows - cropTop)) * fullGeom.voxelHeightMm));
+        putU32(51, static_cast<std::uint32_t>(numViews));
+
+        std::vector<float> rawFrame(static_cast<std::size_t>(croppedRows) * detCols, static_cast<float>(i0));
+        for (int rawR = 0; rawR < croppedRows; ++rawR) {
+            const int fullRawR = cropTop + rawR;
+            const int fullFlippedR = fullRows - 1 - fullRawR;
+            const float *srcRow = fp.projections.data() +
+                                  (static_cast<std::size_t>(v) * fullRows + fullFlippedR) * detCols;
+            float *dstRow = rawFrame.data() + static_cast<std::size_t>(rawR) * detCols;
+            for (int c = 0; c < detCols; ++c) {
+                dstRow[c] = static_cast<float>(i0 * std::exp(-static_cast<double>(srcRow[c])));
+            }
+        }
+        QFile f(QDir(projDir).filePath(QStringLiteral("proj_%1.rvct").arg(v, 4, 10, QLatin1Char('0'))));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(f.write(hdr), 256);
+        ASSERT_EQ(f.write(reinterpret_cast<const char *>(rawFrame.data()),
+                          static_cast<qint64>(rawFrame.size() * sizeof(float))),
+                  static_cast<qint64>(rawFrame.size() * sizeof(float)));
+    }
+
+    // 1. Verify scanReconDataset restores exact flipped vCenterPx = (20-1) - (15.5 - 1) = 4.5 (NOT naive 9.5)
+    //    and anchors suggestedRoi Z asymmetrically around the true optical midplane.
+    const ReconDatasetInfo info = scanReconDataset(projDir);
+    ASSERT_TRUE(info.valid) << info.errorText.toStdString();
+    EXPECT_NEAR(info.detectedGeometry.vCenterPx, 4.5, 1e-4);
+    EXPECT_NEAR(info.detectedGeometry.uCorPx, 0.5 * (detCols - 1), 1e-4);
+    EXPECT_GT(info.suggestedRoi.centerZMm(), 4.5);
+
+    // 2. Verify Case B fallback (only idx41/idx42 populated, fullRows=0) yields the exact same vCenterPx = 4.5.
+    {
+        QTemporaryDir tmp2;
+        ASSERT_TRUE(tmp2.isValid());
+        const QString p0 = QDir(projDir).filePath(QStringLiteral("proj_0000.rvct"));
+        QFile src(p0);
+        ASSERT_TRUE(src.open(QIODevice::ReadOnly));
+        QByteArray bytes = src.readAll();
+        src.close();
+        for (int idx : {26, 27, 29, 33}) {
+            qToLittleEndian<quint32>(0u, reinterpret_cast<uchar *>(bytes.data() + idx * 4));
+        }
+        QFile dst(tmp2.filePath(QStringLiteral("proj_0000.rvct")));
+        ASSERT_TRUE(dst.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(dst.write(bytes), bytes.size());
+        dst.close();
+        QFile dst2(tmp2.filePath(QStringLiteral("proj_0001.rvct")));
+        ASSERT_TRUE(dst2.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(dst2.write(bytes), bytes.size());
+        dst2.close();
+        const ReconDatasetInfo info2 = scanReconDataset(tmp2.path());
+        ASSERT_TRUE(info2.valid) << info2.errorText.toStdString();
+        EXPECT_NEAR(info2.detectedGeometry.vCenterPx, 4.5, 1e-4);
+    }
+
+    // 3. Reconstruct z=+8mm with parsed vCenterPx=6.5 vs wrong naive vCenterPx=9.5 and confirm sphere peak recovery.
+    ReconGeometry parsedGeom = info.detectedGeometry;
+    parsedGeom.darkFlat.airMode = AirFieldMode::FixedScalar;
+    parsedGeom.darkFlat.airFixedValue = i0;
+    DarkFlatCache df;
+    QString err;
+    ASSERT_TRUE(ensureDarkFlatFields(info, parsedGeom, &df, &err)) << err.toStdString();
+
+    const ReconSliceResult slGood = be.reconstructSingleSlice(
+        info, parsedGeom, fullRoi, df.darkPixels, df.airPixels, 8.0, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(slGood.ok) << slGood.errorText.toStdString();
+
+    ReconGeometry naiveGeom = parsedGeom;
+    naiveGeom.vCenterPx = 0.5 * (croppedRows - 1); // wrong 9.5
+    const ReconSliceResult slWrong = be.reconstructSingleSlice(
+        info, naiveGeom, fullRoi, df.darkPixels, df.airPixels, 8.0, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(slWrong.ok) << slWrong.errorText.toStdString();
+
+    const int sx = std::clamp(static_cast<int>(std::floor(8.0 - fullRoi.xMinMm)), 0, slGood.width - 1);
+    const int sy = std::clamp(static_cast<int>(std::floor(0.0 - fullRoi.yMinMm)), 0, slGood.height - 1);
+    const float goodVal = slGood.pixels[static_cast<std::size_t>(sy) * slGood.width + sx];
+    const float wrongVal = slWrong.pixels[static_cast<std::size_t>(sy) * slWrong.width + sx];
+    EXPECT_GT(goodVal, 0.030f);
+    EXPECT_GT(goodVal, wrongVal * 2.0f);
+}
+
+TEST(CtReconTest, HeaderlessCroppedTiffCalibratesVCenterAndWideCor) {
+    // Forward-project a 3D tilted-ring phantom (strong dr/dz != 0 on both lower & upper halves) onto a
+    // 64x64 cone-beam detector (3x magnification, realistic ~12 deg cone angle), then crop BOTH
+    // horizontally (cropL=12, cropR=2 -> 50 cols, true uCor = 31.5 - 12 = 19.5 vs naive 24.5) and
+    // vertically (cropT=2, cropB=18 -> 44 rows, true flipped vCenterPx = 43 - (31.5 - 2) = 13.5 vs naive 21.5)
+    // and write as headerless Float32 RAW with ZERO metadata file!
+    const int numViews = 48;
+    const int fullRows = 64;
+    const int fullCols = 64;
+    const int cropT = 2, cropB = 18;
+    const int cropL = 12, cropR = 2;
+    const int rows = fullRows - cropT - cropB; // 44
+    const int cols = fullCols - cropL - cropR; // 50
+
+    ReconGeometry fullGeom;
+    fullGeom.modality = ReconModality::ConeBeam;
+    fullGeom.sodMm = 70.0;
+    fullGeom.sddMm = 210.0;
+    fullGeom.pixelWidthMm = 1.5;
+    fullGeom.pixelHeightMm = 1.5;
+    fullGeom.voxelWidthMm = 0.5;
+    fullGeom.voxelHeightMm = 0.5;
+    fullGeom.detRows = fullRows;
+    fullGeom.detCols = fullCols;
+    fullGeom.uCorPx = 0.5 * (fullCols - 1);   // 31.5
+    fullGeom.vCenterPx = 0.5 * (fullRows - 1); // 31.5
+    fullGeom.totalFrames = numViews;
+    fullGeom.startAngleDeg = 0.0;
+    fullGeom.angularSpanDeg = 360.0;
+    fullGeom.verticalFlip = true;
+
+    ReconRoiBox fullRoi{-12.0, 12.0, -12.0, 12.0, -12.0, 12.0};
+    const int nx = fullRoi.nx(0.5), ny = fullRoi.ny(0.5), nz = fullRoi.nz(0.5);
+    // Build a realistic 3D phantom with strong vertical slope (dr/dz != 0) on BOTH lower and upper halves:
+    // an off-axis tilted elliptical ring spanning z in [-8, +8] mm so vertical ray mismatch visibly
+    // splits edges at both zLow and zHigh (just like real industrial CBCT parts!).
+    std::vector<float> vol(static_cast<std::size_t>(nx) * ny * nz, 0.0f);
+    for (int iz = 0; iz < nz; ++iz) {
+        const double z = fullRoi.zMinMm + (iz + 0.5) * 0.5;
+        if (std::abs(z) > 8.5) continue;
+        const double cx = 0.65 * z; // Strong axial tilt -> sharp dr/dz sensitivity!
+        const double cy = -0.45 * z;
+        for (int iy = 0; iy < ny; ++iy) {
+            const double y = fullRoi.yMinMm + (iy + 0.5) * 0.5;
+            for (int ix = 0; ix < nx; ++ix) {
+                const double x = fullRoi.xMinMm + (ix + 0.5) * 0.5;
+                const double r = std::hypot(x - cx, y - cy);
+                if (r >= 2.0 && r <= 4.5) {
+                    vol[(static_cast<std::size_t>(iz) * ny + iy) * nx + ix] = 0.08f;
+                }
+            }
+        }
+    }
+
+    LeapReconBackend be(/*forceCpu=*/true);
+    const auto fp = be.forwardProjectVolume(fullGeom, fullRoi, vol, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const double i0 = 40000.0;
+    for (int v = 0; v < numViews; ++v) {
+        std::vector<float> raw(static_cast<std::size_t>(rows) * cols, static_cast<float>(i0));
+        for (int rawR = 0; rawR < rows; ++rawR) {
+            const int fullFlippedR = fullRows - 1 - (cropT + rawR);
+            const float *src = fp.projections.data() + (static_cast<std::size_t>(v) * fullRows + fullFlippedR) * fullCols;
+            float *dst = raw.data() + static_cast<std::size_t>(rawR) * cols;
+            for (int c = 0; c < cols; ++c) {
+                dst[c] = static_cast<float>(i0 * std::exp(-static_cast<double>(src[cropL + c])));
+            }
+        }
+        QFile f(tmp.filePath(QStringLiteral("proj_%1.raw").arg(v, 4, 10, QLatin1Char('0'))));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_EQ(f.write(reinterpret_cast<const char *>(raw.data()), static_cast<qint64>(raw.size() * sizeof(float))),
+                  static_cast<qint64>(raw.size() * sizeof(float)));
+        f.close();
+    }
+
+    const ReconDatasetInfo info = scanReconDataset(tmp.path(), /*forceRawBinary=*/true);
+    ASSERT_TRUE(info.valid) << info.errorText.toStdString();
+
+    // User supplies ONLY geometry + naive center (24.5, 21.5) with ZERO knowledge of cropL/cropR/cropT/cropB!
+    ReconGeometry g = fullGeom;
+    g.detRows = rows;
+    g.detCols = cols;
+    g.uCorPx = 0.5 * (cols - 1);    // naive 24.5 (true = 31.5 - 12 = 19.5)
+    g.vCenterPx = 0.5 * (rows - 1); // naive 21.5 (true = 43 - (31.5 - 2) = 13.5)
+    g.rawHeaderBytes = 0;
+    g.rawPixelType = RawProjectionPixelType::Float32;
+    g.forceRawBinary = true;
+    g.darkFlat.airMode = AirFieldMode::FixedScalar;
+    g.darkFlat.airFixedValue = i0;
+
+    DarkFlatCache df;
+    QString err;
+    ASSERT_TRUE(ensureDarkFlatFields(info, g, &df, &err)) << err.toStdString();
+
+    // 1. Auto-calibrate vCenterPx from headerless cropped RAW!
+    VCenterSearchOptions vOpts;
+    vOpts.fullResolutionFinePass = true;
+    const VCenterSearchResult vRes = calibrateVerticalCenter(
+        be, info, g, fullRoi, df.darkPixels, df.airPixels, vOpts, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(vRes.ok) << vRes.errorText.toStdString();
+    EXPECT_TRUE(vRes.applied);
+    EXPECT_NEAR(vRes.bestVCenterPx, 13.5, 2.0);
+    EXPECT_NEAR(vRes.coarseUCorUsedPx, 19.5, 1.5);
+
+    // 2. Chain into wide horizontal COR calibration using calibrated vCenterPx!
+    const double dz = vCenterDeltaZMm(g, g.vCenterPx, vRes.bestVCenterPx);
+    g.vCenterPx = vRes.bestVCenterPx;
+    CorSearchOptions cOpts;
+    cOpts.zMm = 5.0 + dz;
+    cOpts.useProjectionCoarseInit = true;
+    cOpts.manualCenterPx = vRes.coarseUCorUsedPx;
+    cOpts.coarseHalfRangePx = 4.0;
+    cOpts.coarseStepPx = 1.0;
+    cOpts.fineHalfRangePx = 1.5;
+    cOpts.fineStepPx = 0.25;
+    cOpts.previewBinFactor = 1;
+    const CorSearchResult cRes = be.calibrateCor(
+        info, g, fullRoi, df.darkPixels, df.airPixels, cOpts, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(cRes.ok) << cRes.errorText.toStdString();
+    EXPECT_NEAR(cRes.bestCorPx, 19.5, 0.75);
+}
+
+TEST(CtReconTest, HelicalKatsevichHonorsAsymmetricVCenterAndAllFormats) {
+    // 1. Verify geometry.json (vCenterPx, cropTop/cropBottom/fullHeight, principalPointPx),
+    //    header.ini (fCenterY), and Phoenix .pca (cy with verticalFlip=true) all parse exact vCenterPx!
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const int rows = 20, cols = 24;
+    auto writeRawFrames = [&](const QString &dir) {
+        ASSERT_TRUE(QDir().mkpath(dir));
+        std::vector<float> buf(static_cast<std::size_t>(rows) * cols, 10000.0f);
+        for (int i = 0; i < 4; ++i) {
+            QFile f(QDir(dir).filePath(QStringLiteral("proj_%1.raw").arg(i, 4, 10, QLatin1Char('0'))));
+            ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            ASSERT_EQ(f.write(reinterpret_cast<const char *>(buf.data()), static_cast<qint64>(buf.size() * 4)),
+                      static_cast<qint64>(buf.size() * 4));
+            f.close();
+        }
+    };
+
+    // Case 1A: geometry.json with cropTop=2, cropBottom=10, fullHeight=32 -> flipped vCenterPx = 19 - (15.5 - 2) = 5.5
+    {
+        const QString d = tmp.filePath(QStringLiteral("json_crop"));
+        writeRawFrames(d);
+        QFile jf(QDir(d).filePath(QStringLiteral("geometry.json")));
+        ASSERT_TRUE(jf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        jf.write("{\"sodMm\":120,\"sddMm\":240,\"pixelSizeMm\":0.2,\"cropTop\":2,\"cropBottom\":10,\"fullHeight\":32}");
+        jf.close();
+        // Also write a tiny 20x24 rvct so detRows/detCols are auto-detected without manual override
+        QFile rf(QDir(d).filePath(QStringLiteral("proj_0000.rvct")));
+        ASSERT_TRUE(rf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        QByteArray hdr(256, '\0');
+        qToLittleEndian<quint32>(cols, reinterpret_cast<uchar *>(hdr.data() + 22 * 4));
+        qToLittleEndian<quint32>(rows, reinterpret_cast<uchar *>(hdr.data() + 23 * 4));
+        rf.write(hdr);
+        std::vector<float> buf(static_cast<std::size_t>(rows) * cols, 10000.0f);
+        rf.write(reinterpret_cast<const char *>(buf.data()), static_cast<qint64>(buf.size() * 4));
+        rf.close();
+        const ReconDatasetInfo info = scanReconDataset(d);
+        ASSERT_TRUE(info.valid) << info.errorText.toStdString();
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 5.5, 1e-4);
+    }
+
+    // Case 1B: Phoenix .pca with cy=6.0 on 20-row detector -> verticalFlip=true => vCenterPx = 19 - 6 = 13.0
+    {
+        const QString d = tmp.filePath(QStringLiteral("pca_flip"));
+        writeRawFrames(d);
+        QFile pf(QDir(d).filePath(QStringLiteral("scan.pca")));
+        ASSERT_TRUE(pf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        pf.write("[Geometry]\nFOD=100\nFDD=200\ncx=11.5\ncy=6.0\nTilt=30\n"
+                 "[Image]\nDimX=24\nDimY=20\n[Detector]\nPixelsizeX=0.2\nPixelsizeY=0.2\n");
+        pf.close();
+        const ReconDatasetInfo info = scanReconDataset(d, /*forceRawBinary=*/true);
+        ASSERT_TRUE(info.valid) << info.errorText.toStdString();
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 13.0, 1e-4);
+    }
+
+    // 2. Verify Helical Katsevich tables & job signature honor asymmetric vCenterPx!
+    ct::helical::HelicalGeometryParams hp1;
+    hp1.detRows = 64;
+    hp1.detCols = 64;
+    hp1.uCorPx = 31.5;
+    hp1.vCenterPx = 31.5;
+    hp1.sodMm = 120.0;
+    hp1.sddMm = 240.0;
+    hp1.pixelSizeMm = 0.5;
+    hp1.voxelSizeMm = 0.25;
+    hp1.pitchMmPerTurn = 16.0;
+    hp1.projsPerTurn = 64;
+    hp1.totalFrames = 128;
+    hp1.rebinRows = 64;
+
+    ct::helical::HelicalGeometryParams hp2 = hp1;
+    hp2.vCenterPx = 21.5; // 10 px asymmetric vertical shift
+
+    ct::helical::HelicalRoiBox hroi{-8.0, 8.0, -8.0, 8.0, -4.0, 4.0};
+    const auto t1 = ct::helical::buildKatsevichTables(hp1, hroi);
+    const auto t2 = ct::helical::buildKatsevichTables(hp2, hroi);
+    bool tablesDiffer = false;
+    for (std::size_t i = 0; i < t1.fwdIdx.size(); ++i) {
+        if (t1.fwdIdx[i] != t2.fwdIdx[i]) {
+            tablesDiffer = true;
+            break;
+        }
+    }
+    EXPECT_TRUE(tablesDiffer);
+
+    ct::helical::DatasetScanInfo hinfo;
+    hinfo.valid = true;
+    hinfo.directory = tmp.path();
+    std::vector<float> air(static_cast<std::size_t>(hp1.detRows) * hp1.detCols, 10000.0f);
+    ct::helical::HelicalExportOptions eo;
+    const QString sig1 = ct::helical::computeReconJobSignature(hinfo, hp1, hroi, air, eo);
+    const QString sig2 = ct::helical::computeReconJobSignature(hinfo, hp2, hroi, air, eo);
+    EXPECT_NE(sig1, sig2);
+}
+
 TEST(CtReconTest, RealCbctDatasetEndToEndOptionalEnv) {
     const QString dir = qEnvironmentVariable("CT_CBCT_REAL_DIR").trimmed();
     if (dir.isEmpty() || !QDir(dir).exists()) {
@@ -2731,6 +3219,376 @@ TEST(CtReconTest, RealCbctDatasetEndToEndOptionalEnv) {
     EXPECT_GT(sl.width, 32);
     EXPECT_GT(sl.height, 32);
     EXPECT_GT(sl.maxVal, sl.minVal);
+}
+
+TEST(CtReconTest, BatchQueueManualRoiImmutableAcrossRepeatedRunsCancelAndFailureRetry) {
+    // Reproduces PR #21 review item 1: 48-frame 50x44 tilted-ring RAW, customGeometry vCenterPx=21.5,
+    // autoCor=true, autoRoi=false, manualRoi Z=[-5,-2]. Repeated runs feeding summary.items back
+    // (plus cancel-after-calibration retry & failure retry) MUST keep manualRoi immutable and
+    // produce identical usedRoi, calibratedVCenterPx, calibratedCorPx, and output slices.
+    QTemporaryDir dataDir;
+    ASSERT_TRUE(dataDir.isValid());
+    const int nViews = 48;
+    const int detCols = 50;
+    const int detRows = 44;
+
+    ReconGeometry trueGeom;
+    trueGeom.modality = ReconModality::ConeBeam;
+    trueGeom.sodMm = 60.0;
+    trueGeom.sddMm = 180.0;
+    trueGeom.pixelWidthMm = 1.0;
+    trueGeom.pixelHeightMm = 1.0;
+    trueGeom.voxelWidthMm = 1.0 / 3.0;
+    trueGeom.voxelHeightMm = 1.0 / 3.0;
+    trueGeom.detCols = detCols;
+    trueGeom.detRows = detRows;
+    trueGeom.totalFrames = nViews;
+    trueGeom.projsPerTurn = nViews;
+    trueGeom.uCorPx = 24.5;
+    trueGeom.vCenterPx = 12.0; // Deliberately shifted from naive 21.5 so vCenter calibration applies non-zero dz!
+    trueGeom.angularSpanDeg = 360.0;
+    trueGeom.verticalFlip = true;
+
+    const ReconRoiBox phantomRoi{-9.0, 9.0, -9.0, 9.0, -4.0, 10.5};
+    const int pnx = phantomRoi.nx(trueGeom.voxelWidthMm);
+    const int pny = phantomRoi.ny(trueGeom.voxelWidthMm);
+    const int pnz = phantomRoi.nz(trueGeom.voxelHeightMm);
+    std::vector<float> phantom(static_cast<std::size_t>(pnz) * pny * pnx, 0.0f);
+    for (int iz = 0; iz < pnz; ++iz) {
+        const double z = phantomRoi.zMinMm + (static_cast<double>(iz) + 0.5) * trueGeom.voxelHeightMm;
+        const double ringR = 5.2 + 0.16 * z;
+        for (int iy = 0; iy < pny; ++iy) {
+            const double y = phantomRoi.yMinMm + (static_cast<double>(iy) + 0.5) * trueGeom.voxelWidthMm;
+            for (int ix = 0; ix < pnx; ++ix) {
+                const double x = phantomRoi.xMinMm + (static_cast<double>(ix) + 0.5) * trueGeom.voxelWidthMm;
+                const double r = std::hypot(x - 0.8, y + 0.5);
+                if (std::abs(r - ringR) <= 1.2 && z >= -3.5 && z <= 9.5) {
+                    phantom[(static_cast<std::size_t>(iz) * pny + iy) * pnx + ix] = 0.045f;
+                }
+            }
+        }
+    }
+
+    LeapReconBackend leap(/*forceCpu=*/true);
+    const ForwardProjectResult fp = leap.forwardProjectVolume(trueGeom, phantomRoi, phantom, HardwareProfile::CpuOnly);
+    ASSERT_TRUE(fp.ok) << fp.errorText.toStdString();
+
+    const std::size_t frameN = static_cast<std::size_t>(detRows) * detCols;
+    for (int v = 0; v < nViews; ++v) {
+        std::vector<std::uint16_t> rawU16(frameN, 0);
+        for (int r = 0; r < detRows; ++r) {
+            const int srcR = detRows - 1 - r; // verticalFlip = true
+            for (int c = 0; c < detCols; ++c) {
+                const float att = fp.projections[static_cast<std::size_t>(v) * frameN + static_cast<std::size_t>(srcR) * detCols + c];
+                const double val = std::clamp(40000.0 * std::exp(-static_cast<double>(att)), 1.0, 65535.0);
+                rawU16[static_cast<std::size_t>(r) * detCols + c] = static_cast<std::uint16_t>(std::lround(val));
+            }
+        }
+        QFile f(QDir(dataDir.path()).filePath(QStringLiteral("proj_%1.raw").arg(v, 4, 10, QLatin1Char('0'))));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        ASSERT_EQ(f.write(reinterpret_cast<const char *>(rawU16.data()),
+                          static_cast<qint64>(rawU16.size() * sizeof(std::uint16_t))),
+                  static_cast<qint64>(rawU16.size() * sizeof(std::uint16_t)));
+    }
+
+    ReconGeometry customGeom = trueGeom;
+    customGeom.uCorPx = 24.5;
+    customGeom.vCenterPx = 21.5; // Naive midpoint prior
+    customGeom.forceRawBinary = true;
+    customGeom.rawHeaderBytes = 0;
+    customGeom.rawPixelType = RawProjectionPixelType::UInt16;
+    customGeom.rawBigEndian = false;
+    customGeom.darkFlat.airMode = AirFieldMode::FixedScalar;
+    customGeom.darkFlat.airFixedValue = 40000.0;
+    customGeom.darkFlat.perViewAirDriftNorm = false;
+
+    const ReconRoiBox origManualRoi{-9.0, 9.0, -9.0, 9.0, -5.0, -2.0};
+    BatchQueueItem baseItem;
+    baseItem.inputDir = dataDir.path();
+    baseItem.displayName = QStringLiteral("tilted_ring_raw");
+    baseItem.enabled = true;
+    baseItem.useCustomGeometry = true;
+    baseItem.customGeometry = customGeom;
+    baseItem.autoCor = true;
+    baseItem.autoRoi = false;
+    baseItem.manualRoi = origManualRoi;
+
+    BatchQueueOptions bOpts;
+    bOpts.hardwareProfile = HardwareProfile::CpuOnly;
+    bOpts.preferredBackend = ReconBackendKind::LeapCpu;
+    bOpts.exportTemplate.bitDepth = OutputBitDepth::Float32;
+    bOpts.exportTemplate.skipExistingSlabs = false;
+    bOpts.useHighestAccuracyCor = false;
+
+    std::vector<BatchQueueItem> curItems = {baseItem};
+    ReconRoiBox refUsedRoi;
+    double refCorPx = 0.0;
+    double refVCenterPx = 0.0;
+    QByteArray refSlice0Bytes;
+
+    for (int run = 0; run < 3; ++run) {
+        QTemporaryDir outDir;
+        ASSERT_TRUE(outDir.isValid());
+        curItems[0].state = BatchQueueItemState::Pending;
+        curItems[0].outputDir = outDir.path();
+        bOpts.unifiedOutputRoot = outDir.path();
+
+        const BatchQueueSummary sum = runReconBatchQueue(curItems, bOpts);
+        ASSERT_EQ(sum.completedItems, 1) << sum.items[0].errorText.toStdString();
+        const BatchQueueItem &res = sum.items[0];
+        EXPECT_NEAR(res.manualRoi.zMinMm, origManualRoi.zMinMm, 1e-9);
+        EXPECT_NEAR(res.manualRoi.zMaxMm, origManualRoi.zMaxMm, 1e-9);
+        EXPECT_NEAR(res.customGeometry.vCenterPx, 21.5, 1e-9);
+        EXPECT_GT(res.vCenterSearchCalls, 0);
+        EXPECT_GT(res.corSearchCalls, 0);
+        // vCenter calibration must have actually shifted working Z away from origManualRoi!
+        EXPECT_GT(std::abs(res.usedRoi.zMinMm - origManualRoi.zMinMm), 0.5);
+
+        QFile s0(QDir(outDir.path()).filePath(QStringLiteral("slice_00000.tiff")));
+        ASSERT_TRUE(s0.open(QIODevice::ReadOnly));
+        const QByteArray bytes = s0.readAll();
+        ASSERT_FALSE(bytes.isEmpty());
+
+        if (run == 0) {
+            refUsedRoi = res.usedRoi;
+            refCorPx = res.calibratedCorPx;
+            refVCenterPx = res.calibratedVCenterPx;
+            refSlice0Bytes = bytes;
+        } else {
+            EXPECT_NEAR(res.usedRoi.zMinMm, refUsedRoi.zMinMm, 1e-6);
+            EXPECT_NEAR(res.usedRoi.zMaxMm, refUsedRoi.zMaxMm, 1e-6);
+            EXPECT_NEAR(res.calibratedCorPx, refCorPx, 1e-6);
+            EXPECT_NEAR(res.calibratedVCenterPx, refVCenterPx, 1e-6);
+            EXPECT_EQ(bytes, refSlice0Bytes);
+        }
+        // Feed summary.items directly into the next run (exact UI writeback pattern!)
+        curItems = sum.items;
+    }
+
+    // Cancel immediately after calibration (entering Reconstructing) then retry -> still identical!
+    {
+        QTemporaryDir cancelOut, retryOut;
+        ASSERT_TRUE(cancelOut.isValid() && retryOut.isValid());
+        curItems[0].state = BatchQueueItemState::Pending;
+        curItems[0].outputDir = cancelOut.path();
+        std::atomic<bool> cancelFlag{false};
+        const BatchQueueSummary canceledSum = runReconBatchQueue(
+            curItems, bOpts, &cancelFlag,
+            [&](int, const BatchQueueItem &it) {
+                if (it.state == BatchQueueItemState::Reconstructing) cancelFlag.store(true);
+            });
+        ASSERT_TRUE(canceledSum.canceled);
+        EXPECT_NEAR(canceledSum.items[0].manualRoi.zMinMm, origManualRoi.zMinMm, 1e-9);
+        EXPECT_NEAR(canceledSum.items[0].manualRoi.zMaxMm, origManualRoi.zMaxMm, 1e-9);
+
+        auto retryItems = canceledSum.items;
+        retryItems[0].outputDir = retryOut.path();
+        bOpts.retryFailedOnly = true;
+        const BatchQueueSummary retrySum = runReconBatchQueue(retryItems, bOpts);
+        ASSERT_EQ(retrySum.completedItems, 1) << retrySum.items[0].errorText.toStdString();
+        EXPECT_NEAR(retrySum.items[0].manualRoi.zMinMm, origManualRoi.zMinMm, 1e-9);
+        EXPECT_NEAR(retrySum.items[0].usedRoi.zMinMm, refUsedRoi.zMinMm, 1e-6);
+        EXPECT_NEAR(retrySum.items[0].calibratedCorPx, refCorPx, 1e-6);
+    }
+
+    // Failure retry (invalid manual ROI -> fail -> restore -> retry) -> identical!
+    {
+        QTemporaryDir failOut, retryOut;
+        ASSERT_TRUE(failOut.isValid() && retryOut.isValid());
+        auto failItems = curItems;
+        failItems[0].state = BatchQueueItemState::Pending;
+        failItems[0].outputDir = failOut.path();
+        failItems[0].manualRoi.xMinMm = 1.0;
+        failItems[0].manualRoi.xMaxMm = 1.0; // invalid zero width
+        bOpts.retryFailedOnly = false;
+        const BatchQueueSummary failSum = runReconBatchQueue(failItems, bOpts);
+        ASSERT_EQ(failSum.failedItems, 1);
+
+        auto fixItems = failSum.items;
+        fixItems[0].manualRoi = origManualRoi;
+        fixItems[0].outputDir = retryOut.path();
+        bOpts.retryFailedOnly = true;
+        const BatchQueueSummary retrySum = runReconBatchQueue(fixItems, bOpts);
+        ASSERT_EQ(retrySum.completedItems, 1);
+        EXPECT_NEAR(retrySum.items[0].manualRoi.zMinMm, origManualRoi.zMinMm, 1e-9);
+        EXPECT_NEAR(retrySum.items[0].usedRoi.zMinMm, refUsedRoi.zMinMm, 1e-6);
+        EXPECT_NEAR(retrySum.items[0].calibratedCorPx, refCorPx, 1e-6);
+    }
+}
+
+TEST(CtReconTest, ZeroBasedVerticalCenterParsingStrictAndFlipAware) {
+    // Reproduces PR #21 review item 2: 4 x 24x20 UInt16 TIFF frames (detCols=24, detRows=20).
+    // Verifies 0 (first row), 0.125 (sub-pixel), 19 (last row), non-numeric, out-of-bounds, and flip.
+    auto makeTiffDir = [](QTemporaryDir &dir) {
+        ASSERT_TRUE(dir.isValid());
+        const int w = 24, h = 20;
+        std::vector<float> pix(static_cast<std::size_t>(w) * h, 0.25f);
+        for (int i = 0; i < 4; ++i) {
+            const QString p = QDir(dir.path()).filePath(QStringLiteral("proj_%1.tiff").arg(i, 4, 10, QLatin1Char('0')));
+            ASSERT_TRUE(ct::helical::saveSliceTiffUInt16(p, pix.data(), w, h, 0.1, 0.0f, 1.0f));
+        }
+    };
+
+    // 1) geometry.json: vCenterPx = 0, 0.125, 19, principalPointPx=[11.5, 19], invalid types, out-of-bounds
+    {
+        QTemporaryDir d;
+        makeTiffDir(d);
+        auto writeGeomAndScan = [&](const QByteArray &json) {
+            QFile f(QDir(d.path()).filePath(QStringLiteral("geometry.json")));
+            EXPECT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(json);
+            f.close();
+            return scanReconDataset(d.path());
+        };
+
+        auto info = writeGeomAndScan(R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":0})");
+        ASSERT_TRUE(info.valid);
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 0.0, 1e-6);
+
+        // Also check ct::helical::scanProjectionDataset directly for vCenterPx = 0!
+        const auto hInfo0 = ct::helical::scanProjectionDataset(d.path());
+        ASSERT_TRUE(hInfo0.valid);
+        EXPECT_NEAR(hInfo0.detectedParams.vCenterPx, 0.0, 1e-6);
+
+        info = writeGeomAndScan(R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":0.125})");
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 0.125, 1e-6);
+
+        info = writeGeomAndScan(R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":19})");
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 19.0, 1e-6);
+
+        // principalPointPx=[11.5, 19] with default verticalFlip=true -> flipped vCenterPx = 19 - 19 = 0.0
+        info = writeGeomAndScan(R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"principalPointPx":[11.5, 19]})");
+        EXPECT_NEAR(info.detectedGeometry.uCorPx, 11.5, 1e-6);
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 0.0, 1e-6);
+
+        // principalPointPx=[0, 0] with default verticalFlip=true -> u=0.0, flipped vCenterPx = 19.0
+        info = writeGeomAndScan(R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"principalPointPx":[0, 0]})");
+        EXPECT_NEAR(info.detectedGeometry.uCorPx, 0.0, 1e-6);
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 19.0, 1e-6);
+
+        // Non-numeric strings/booleans/null MUST NOT coerce to 0.0; must keep midpoint 9.5
+        for (const char *bad : {
+                 R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":"abc"})",
+                 R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":"0"})",
+                 R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":true})",
+                 R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":null})",
+                 R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":-0.1})",
+                 R"({"sodMm":100,"sddMm":200,"pixelWidthMm":0.1,"vCenterPx":20})"}) {
+            info = writeGeomAndScan(bad);
+            EXPECT_NEAR(info.detectedGeometry.vCenterPx, 9.5, 1e-6) << "Failed for: " << bad;
+            const auto hBad = ct::helical::scanProjectionDataset(d.path());
+            EXPECT_NEAR(hBad.detectedParams.effectiveVCenterPx(), 9.5, 1e-6) << "Helical failed for: " << bad;
+        }
+    }
+
+    // 2) header.ini: fCenterY = 0, 6, 0.125, 19, invalid, out-of-bounds
+    {
+        QTemporaryDir d;
+        makeTiffDir(d);
+        auto writeIniAndScan = [&](const QByteArray &ini) {
+            QFile f(QDir(d.path()).filePath(QStringLiteral("header.ini")));
+            EXPECT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            f.write(ini);
+            f.close();
+            return scanReconDataset(d.path());
+        };
+
+        auto info = writeIniAndScan("[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=0\n");
+        ASSERT_TRUE(info.valid);
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 19.0, 1e-6); // 20-1 - 0 = 19
+
+        info = writeIniAndScan("[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=6\n");
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 13.0, 1e-6); // 20-1 - 6 = 13
+
+        info = writeIniAndScan("[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=0.125\n");
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 18.875, 1e-6);
+
+        info = writeIniAndScan("[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=19\n");
+        EXPECT_NEAR(info.detectedGeometry.vCenterPx, 0.0, 1e-6);
+
+        for (const char *bad : {
+                 "[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=abc\n",
+                 "[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=\n",
+                 "[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=-1\n",
+                 "[Reconstruction]\nfFOD=100\nfFDD=200\nfPixelSize=0.1\nfCenterY=20\n"}) {
+            info = writeIniAndScan(bad);
+            EXPECT_NEAR(info.detectedGeometry.vCenterPx, 9.5, 1e-6) << "Failed for INI: " << bad;
+        }
+    }
+}
+
+TEST(CtReconTest, BatchQueueAcquisitionGeometryDirectZeroSearchAndFailClosed) {
+    // Verifies batch queue AcquisitionGeometryDirect on geometry.json with raw size + asymmetric ROI:
+    // zero vCenter/COR search calls, exact mapped (u,v), and fail-closed on headerless or conflicting ROI.
+    QTemporaryDir goodDir, badDir, outGood, outBad;
+    ASSERT_TRUE(goodDir.isValid() && badDir.isValid() && outGood.isValid() && outBad.isValid());
+
+    const int detCols = 40, detRows = 32, nViews = 24;
+    std::vector<float> pix(static_cast<std::size_t>(detCols) * detRows, 0.2f);
+    for (int i = 0; i < nViews; ++i) {
+        const QString p1 = QDir(goodDir.path()).filePath(QStringLiteral("p_%1.tiff").arg(i, 4, 10, QLatin1Char('0')));
+        const QString p2 = QDir(badDir.path()).filePath(QStringLiteral("p_%1.tiff").arg(i, 4, 10, QLatin1Char('0')));
+        ASSERT_TRUE(ct::helical::saveSliceTiffUInt16(p1, pix.data(), detCols, detRows, 0.5, 0.0f, 1.0f));
+        ASSERT_TRUE(ct::helical::saveSliceTiffUInt16(p2, pix.data(), detCols, detRows, 0.5, 0.0f, 1.0f));
+    }
+
+    // Raw 64x64, ROI=[10, 8, 40, 32], no PP -> raw mid=(31.5, 31.5), out=(21.5, 23.5), residual=+1.25 -> u=22.75
+    // Because TIFF loader has verticalFlip=true, flipped v = (32 - 1) - 23.5 = 7.5
+    {
+        QFile f(QDir(goodDir.path()).filePath(QStringLiteral("geometry.json")));
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(R"({
+            "sodMm": 150.0,
+            "sddMm": 300.0,
+            "pixelWidthMm": 0.5,
+            "pixelHeightMm": 0.5,
+            "detector": {
+                "rawWidth": 64,
+                "rawHeight": 64,
+                "binX": 1,
+                "binY": 1,
+                "clockwiseDegrees": 0,
+                "flipX": false,
+                "flipY": false,
+                "roi": [10, 8, 40, 32],
+                "corResidualPx": 1.25
+            }
+        })");
+    }
+
+    BatchQueueItem goodItem;
+    goodItem.inputDir = goodDir.path();
+    goodItem.outputDir = outGood.path();
+    goodItem.enabled = true;
+    goodItem.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+    goodItem.autoCor = true; // Must be bypassed by AcquisitionGeometryDirect!
+    goodItem.autoRoi = false;
+    goodItem.manualRoi = {-4.0, 4.0, -4.0, 4.0, -1.0, 1.0};
+
+    BatchQueueItem badItem = goodItem;
+    badItem.inputDir = badDir.path(); // Headerless TIFF without acquisition geometry!
+    badItem.outputDir = outBad.path();
+
+    BatchQueueOptions opts;
+    opts.hardwareProfile = HardwareProfile::CpuOnly;
+    opts.preferredBackend = ReconBackendKind::LeapCpu;
+    opts.exportTemplate.bitDepth = OutputBitDepth::UInt16;
+    opts.exportTemplate.skipExistingSlabs = false;
+
+    const BatchQueueSummary sum = runReconBatchQueue({goodItem, badItem}, opts);
+    ASSERT_EQ(sum.items.size(), 2u);
+    EXPECT_EQ(sum.items[0].state, BatchQueueItemState::Completed) << sum.items[0].errorText.toStdString();
+    EXPECT_EQ(sum.items[0].vCenterSearchCalls, 0);
+    EXPECT_EQ(sum.items[0].corSearchCalls, 0);
+    EXPECT_NEAR(sum.items[0].calibratedCorPx, 22.75, 1e-6);
+    EXPECT_NEAR(sum.items[0].calibratedVCenterPx, 7.5, 1e-6);
+    EXPECT_FALSE(sum.items[0].centerSourceText.isEmpty());
+
+    // Headerless item MUST fail closed (never silently fall back to cropped midpoint)
+    EXPECT_EQ(sum.items[1].state, BatchQueueItemState::Failed);
+    EXPECT_EQ(sum.items[1].vCenterSearchCalls, 0);
+    EXPECT_EQ(sum.items[1].corSearchCalls, 0);
+    EXPECT_FALSE(sum.items[1].errorText.isEmpty());
 }
 
 } // namespace

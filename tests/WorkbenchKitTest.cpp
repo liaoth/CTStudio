@@ -1037,6 +1037,93 @@ TEST(WorkbenchKitTest, EmptyWorkspacePlaceholderFollowsDocumentLifecycle) {
     EXPECT_FALSE(host->addButton()->isVisible());
 }
 
+TEST(WorkbenchKitTest, DragSoleDocumentTabFloatsAndToolDropCancelsWithoutEscLeak) {
+    workbench::WorkbenchShell shell(app(QStringLiteral("sole-tab-drag-float")));
+    TestModule module;
+    ASSERT_TRUE(shell.registerModule(module));
+
+    int escActionCalls = 0;
+    auto *escAction = new QAction(QStringLiteral("Esc Pan Action"), shell.window());
+    escAction->setShortcut(QKeySequence(Qt::Key_Escape));
+    escAction->setShortcutContext(Qt::WindowShortcut);
+    QObject::connect(escAction, &QAction::triggered, [&escActionCalls]() { ++escActionCalls; });
+    shell.window()->addAction(escAction);
+
+    auto *toolWidget = new QLabel(QStringLiteral("Outer Tool"));
+    ASSERT_TRUE(shell.addPanel(QStringLiteral("test.outer_tool"), QStringLiteral("Outer Tool"),
+                               toolWidget, {workbench::DockLocation::Right, {}, 260, 200}));
+    ASSERT_TRUE(shell.openDocument(QStringLiteral("sample.text"),
+                                   QStringLiteral("doc.sole"), QStringLiteral("Sole Doc")));
+    shell.window()->resize(1200, 760);
+    shell.window()->show();
+    QApplication::processEvents();
+
+    auto *host = shell.window()->findChild<workbench::DocumentHost *>();
+    ASSERT_NE(host, nullptr);
+    auto *docContent = shell.documentWidget(QStringLiteral("doc.sole"));
+    ASSERT_NE(docContent, nullptr);
+    auto *dock = host->dockManager()->findDockWidget(QStringLiteral("doc.sole"));
+    ASSERT_NE(dock, nullptr);
+    auto *tab = dock->tabWidget();
+    ASSERT_NE(tab, nullptr);
+
+    const QPoint origCursor = QCursor::pos();
+    auto restoreCursor = qScopeGuard([origCursor]() { QCursor::setPos(origCursor); });
+
+    // 1) Drag sole open tab downward inside its own central document area -> must float cleanly
+    const QPoint pressLocal = tab->rect().center();
+    const QPoint pressGlobal = tab->mapToGlobal(pressLocal);
+    const QPoint floatGlobal = host->mapToGlobal(host->rect().center());
+    QCursor::setPos(pressGlobal);
+    QMouseEvent press1(QEvent::MouseButtonPress, pressLocal, pressGlobal,
+                       Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(tab, &press1);
+    QApplication::processEvents();
+
+    QCursor::setPos(floatGlobal);
+    QMouseEvent move1(QEvent::MouseMove, tab->mapFromGlobal(floatGlobal), floatGlobal,
+                      Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(tab, &move1);
+    QApplication::processEvents();
+
+    QMouseEvent release1(QEvent::MouseButtonRelease, tab->mapFromGlobal(floatGlobal), floatGlobal,
+                         Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(tab, &release1);
+    QApplication::processEvents();
+
+    auto *floatingWin = qobject_cast<ads::CFloatingDockContainer *>(docContent->window());
+    EXPECT_NE(floatingWin, nullptr);
+    EXPECT_EQ(escActionCalls, 0);
+
+    // 2) Re-dock and drag over outer tool panel -> must cancel without leaking Qt::Key_Escape
+    ASSERT_TRUE(shell.dockDocument(QStringLiteral("doc.sole")));
+    QApplication::processEvents();
+    tab = dock->tabWidget();
+    ASSERT_NE(tab, nullptr);
+
+    const QPoint press2Global = tab->mapToGlobal(tab->rect().center());
+    const QPoint toolGlobal = toolWidget->mapToGlobal(toolWidget->rect().center());
+    QCursor::setPos(press2Global);
+    QMouseEvent press2(QEvent::MouseButtonPress, tab->rect().center(), press2Global,
+                       Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(tab, &press2);
+    QApplication::processEvents();
+
+    QCursor::setPos(toolGlobal);
+    QMouseEvent move2(QEvent::MouseMove, tab->mapFromGlobal(toolGlobal), toolGlobal,
+                      Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(tab, &move2);
+    QApplication::processEvents();
+
+    QMouseEvent release2(QEvent::MouseButtonRelease, tab->mapFromGlobal(toolGlobal), toolGlobal,
+                         Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(tab, &release2);
+    QApplication::processEvents();
+
+    EXPECT_EQ(qobject_cast<ads::CFloatingDockContainer *>(docContent->window()), nullptr);
+    EXPECT_EQ(escActionCalls, 0);
+}
+
 int main(int argc, char **argv) {
     QApplication application(argc, argv);
     QStandardPaths::setTestModeEnabled(true);

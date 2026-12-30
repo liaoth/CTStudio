@@ -43,6 +43,8 @@ struct ChromeIcons {
     QIcon addDocument;
     QIcon pinRegular;
     QIcon pinFilled;
+    QIcon ribbonCollapse;
+    QIcon ribbonExpand;
 };
 using SettingsPageFactory = std::function<QWidget *(QWidget *)>;
 enum class DocumentEvent { Opened, Closed, Activated };

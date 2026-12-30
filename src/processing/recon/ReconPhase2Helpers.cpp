@@ -55,7 +55,21 @@ double bhcPolyCoeffsToStrengthPct(const double coeffs[3]) noexcept {
     return std::clamp((c1 / 0.25) * 100.0, 0.0, 100.0);
 }
 
+void applyBhcMaterialPreset(BeamHardeningConfig *cfg, BhcMaterialPreset preset) noexcept {
+    if (!cfg) return;
+    cfg->preset = preset;
+    if (preset == BhcMaterialPreset::Custom) return;
+    cfg->strengthPct = bhcPresetDefaultStrengthPct(preset);
+    bhcStrengthToPolyCoeffs(cfg->strengthPct, cfg->polyCoeffs);
+}
+
 void resolveEffectiveBhcPolyCoeffs(const BeamHardeningConfig &cfg, double outCoeffs[3]) noexcept {
+    if (!cfg.enabled) {
+        outCoeffs[0] = 1.0;
+        outCoeffs[1] = 0.0;
+        outCoeffs[2] = 0.0;
+        return;
+    }
     const bool polyNonIdentity =
         std::abs(cfg.polyCoeffs[0] - 1.0) > 1e-7 ||
         std::abs(cfg.polyCoeffs[1]) > 1e-7 ||
@@ -66,14 +80,21 @@ void resolveEffectiveBhcPolyCoeffs(const BeamHardeningConfig &cfg, double outCoe
         outCoeffs[2] = cfg.polyCoeffs[2];
         return;
     }
-    if (cfg.strengthPct > 1e-6) {
+    // Preset is an initialization helper, never an override for an explicit 0% strength setting.
+    bhcStrengthToPolyCoeffs(cfg.strengthPct, outCoeffs);
+}
+
+void resolveLegacyDisabledBhcPolyCoeffs(const BeamHardeningConfig &cfg, double outCoeffs[3]) noexcept {
+    const bool polyNonIdentity = std::abs(cfg.polyCoeffs[0] - 1.0) > 1e-7 ||
+                                 std::abs(cfg.polyCoeffs[1]) > 1e-7 || std::abs(cfg.polyCoeffs[2]) > 1e-7;
+    if (cfg.preset == BhcMaterialPreset::Custom || (polyNonIdentity && cfg.strengthPct <= 1e-6)) {
+        for (int i = 0; i < 3; ++i) outCoeffs[i] = cfg.polyCoeffs[i];
+    } else if (cfg.strengthPct > 1e-6) {
         bhcStrengthToPolyCoeffs(cfg.strengthPct, outCoeffs);
     } else if (cfg.preset != BhcMaterialPreset::None) {
         bhcStrengthToPolyCoeffs(bhcPresetDefaultStrengthPct(cfg.preset), outCoeffs);
     } else {
-        outCoeffs[0] = cfg.polyCoeffs[0];
-        outCoeffs[1] = cfg.polyCoeffs[1];
-        outCoeffs[2] = cfg.polyCoeffs[2];
+        for (int i = 0; i < 3; ++i) outCoeffs[i] = cfg.polyCoeffs[i];
     }
 }
 
@@ -450,6 +471,127 @@ bool loadSingleSinogram2DAttenuation(const ReconDatasetInfo &info,
     return true;
 }
 
+bool parsePhoenixPcaGeometry(const QString &pcaPath,
+                             ReconGeometry *geom,
+                             ReconRoiBox *suggestedRoiOut,
+                             bool *isLaminographyOut,
+                             QString *summaryOut) {
+    if (!geom || !QFileInfo::exists(pcaPath)) return false;
+    QFile f(pcaPath);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) return false;
+
+    double fod = 0.0, fdd = 0.0, cx = -1.0, cy = -1.0, calibVal = 0.0, tilt = 0.0, oblique = 0.0;
+    double pxX = 0.0, pxY = 0.0, rotSector = 360.0, freeRay = 0.0, objHeight = 0.0;
+    double roiLoH = 0.0, roiHiH = 0.0, roiW = 0.0, roiH = 0.0;
+    int dimX = 0, dimY = 0;
+    bool hasPlanarSection = false;
+    bool hasRoiBounds = false;
+
+    QString section;
+    QTextStream ts(&f);
+    while (!ts.atEnd()) {
+        const QString line = ts.readLine().trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1Char(';')) || line.startsWith(QLatin1Char('#'))) continue;
+        if (line.startsWith(QLatin1Char('[')) && line.endsWith(QLatin1Char(']'))) {
+            section = line.mid(1, line.size() - 2).trimmed();
+            if (section.compare(QStringLiteral("PlanarCTReco"), Qt::CaseInsensitive) == 0) {
+                hasPlanarSection = true;
+            }
+            continue;
+        }
+        const int eq = line.indexOf(QLatin1Char('='));
+        if (eq <= 0) continue;
+        const QString key = line.left(eq).trimmed();
+        const QString valStr = line.mid(eq + 1).trimmed();
+        bool ok = false;
+        const double v = valStr.toDouble(&ok);
+        if (!ok || !std::isfinite(v)) continue;
+
+        if (section.compare(QStringLiteral("Geometry"), Qt::CaseInsensitive) == 0) {
+            if (key == QStringLiteral("FOD")) fod = v;
+            else if (key == QStringLiteral("FDD")) fdd = v;
+            else if (key == QStringLiteral("cx")) cx = v;
+            else if (key == QStringLiteral("cy")) cy = v;
+            else if (key == QStringLiteral("CalibValue")) calibVal = v;
+            else if (key == QStringLiteral("Tilt")) tilt = v;
+            else if (key == QStringLiteral("Oblique")) oblique = v;
+        } else if (section.compare(QStringLiteral("CT"), Qt::CaseInsensitive) == 0) {
+            if (key == QStringLiteral("RotationSector") && v > 1.0) rotSector = v;
+        } else if (section.compare(QStringLiteral("Trajectory"), Qt::CaseInsensitive) == 0) {
+            if (key == QStringLiteral("PlanarCTObjHeight")) objHeight = v;
+        } else if (section.compare(QStringLiteral("PlanarCTReco"), Qt::CaseInsensitive) == 0) {
+            if (key == QStringLiteral("ROILowerHeight")) { roiLoH = v; hasRoiBounds = true; }
+            else if (key == QStringLiteral("ROIUpperHeight")) { roiHiH = v; hasRoiBounds = true; }
+            else if (key == QStringLiteral("ROIWidthX")) roiW = v;
+            else if (key == QStringLiteral("ROIWidthY")) roiH = v;
+        } else if (section.compare(QStringLiteral("Image"), Qt::CaseInsensitive) == 0) {
+            if (key == QStringLiteral("DimX")) dimX = static_cast<int>(std::lround(v));
+            else if (key == QStringLiteral("DimY")) dimY = static_cast<int>(std::lround(v));
+            else if (key == QStringLiteral("FreeRay")) freeRay = v;
+        } else if (section.compare(QStringLiteral("Detector"), Qt::CaseInsensitive) == 0) {
+            if (key == QStringLiteral("PixelsizeX")) pxX = v;
+            else if (key == QStringLiteral("PixelsizeY")) pxY = v;
+        }
+    }
+
+    if (fod <= 1.0 || fdd <= fod) return false;
+    geom->sodMm = fod;
+    geom->sddMm = fdd;
+    if (dimX > 0) geom->detCols = dimX;
+    if (dimY > 0) geom->detRows = dimY;
+    if (pxX > 1e-5) geom->pixelWidthMm = pxX;
+    if (pxY > 1e-5) geom->pixelHeightMm = pxY;
+    const double effCx = (cx >= 0.0) ? (cx + calibVal) : -1.0;
+    geom->angularSpanDeg = rotSector;
+    geom->verticalFlip = true;
+    geom->rotationDir = RotationDirection::Clockwise;
+    if (effCx >= 0.0 && effCx < static_cast<double>(std::max(1, geom->detCols))) geom->uCorPx = effCx;
+    if (cy >= 0.0 && cy < static_cast<double>(std::max(1, geom->detRows))) {
+        geom->vCenterPx = geom->verticalFlip ? (static_cast<double>(std::max(1, geom->detRows) - 1) - cy) : cy;
+    }
+    const double nomVox = geom->pixelWidthMm / std::max(1e-6, geom->magnification());
+    geom->voxelWidthMm = nomVox;
+    geom->voxelHeightMm = nomVox;
+    if (freeRay > 10.0) {
+        geom->darkFlat.darkMode = DarkFieldMode::None;
+        geom->darkFlat.airMode = AirFieldMode::FixedScalar;
+        geom->darkFlat.airFixedValue = freeRay;
+        geom->darkFlat.perViewAirDriftNorm = false;
+    }
+
+    const double effTilt = (std::abs(tilt) > 1.0) ? std::abs(tilt) : std::abs(oblique);
+    const bool isCl = (effTilt > 1.0) || hasPlanarSection;
+    if (isCl) {
+        geom->modality = ReconModality::Laminography;
+        geom->clTrajectoryMode = ClTrajectoryMode::RotaryTilted;
+        geom->clTiltAngleDeg = std::clamp(effTilt > 1.0 ? effTilt : 45.0, 5.0, 89.0);
+    }
+    if (isLaminographyOut) *isLaminographyOut = isCl;
+
+    if (suggestedRoiOut && isCl) {
+        const double halfX = (roiW > 16.0) ? (0.5 * roiW * nomVox)
+                                           : (0.35 * static_cast<double>(geom->detCols) * nomVox);
+        const double halfY = (roiH > 16.0) ? (0.5 * roiH * nomVox)
+                                           : (0.35 * static_cast<double>(geom->detRows) * nomVox);
+        suggestedRoiOut->xMinMm = -halfX;
+        suggestedRoiOut->xMaxMm = +halfX;
+        suggestedRoiOut->yMinMm = -halfY;
+        suggestedRoiOut->yMaxMm = +halfY;
+        if (hasRoiBounds && roiHiH > roiLoH) {
+            suggestedRoiOut->zMinMm = objHeight + roiLoH * nomVox;
+            suggestedRoiOut->zMaxMm = objHeight + roiHiH * nomVox;
+        } else {
+            suggestedRoiOut->zMinMm = objHeight - 2.5;
+            suggestedRoiOut->zMaxMm = objHeight + 2.5;
+        }
+    }
+    if (summaryOut) {
+        if (!summaryOut->isEmpty()) *summaryOut += QStringLiteral(" + ");
+        *summaryOut += QFileInfo(pcaPath).fileName();
+    }
+    return true;
+}
+
 namespace {
 
 int findNearestAngleFrameWithErr(const std::vector<double> &anglesDeg, double targetMod360, double *outErrDeg) {
@@ -533,9 +675,11 @@ OrthogonalScoutResult buildCbctOrthogonalScouts(const ReconDatasetInfo &info,
     const double isoU = geom.pixelWidthMm / mag;
     const double isoZ = geom.pixelHeightMm / mag;
     const double detWidthIso = static_cast<double>(geom.detCols) * isoU;
-    // Widen horizontal scout range when uCorPx is off-center (offset-scan / Half-Fan) so outer FOV is never cropped.
-    const double maxColReachIso = std::max(geom.uCorPx + 0.5, static_cast<double>(geom.detCols) - 0.5 - geom.uCorPx) * isoU;
-    const double halfU = std::max(0.5 * detWidthIso, maxColReachIso);
+    // Account for object-side TX offset (LEAP tau): u_ind = (tau + uSign*uIso)/isoU + uCorPx.
+    const double tauMm = usesLeapMinus90 ? geom.txOffset.effectiveTauMm() : 0.0;
+    const double leftReachIso = std::abs((-0.5 - geom.uCorPx) * isoU - tauMm);
+    const double rightReachIso = std::abs((static_cast<double>(geom.detCols) - 0.5 - geom.uCorPx) * isoU - tauMm);
+    const double halfU = std::max(0.5 * detWidthIso, std::max(leftReachIso, rightReachIso));
     // Honor geom.vCenterPx directly so vertical Z ROI coordinates match LEAP v_ind = z/isoZ + vCenterPx exactly.
     const double zMinIso = (-0.5 - geom.vCenterPx) * isoZ;
     const double zMaxIso = (static_cast<double>(geom.detRows) - 0.5 - geom.vCenterPx) * isoZ;
@@ -605,9 +749,9 @@ OrthogonalScoutResult buildCbctOrthogonalScouts(const ReconDatasetInfo &info,
             float *dstRow = dst->data() + static_cast<std::size_t>(r) * targetW;
             for (int c = 0; c < targetW; ++c) {
                 const double uIsoMm = res.uMinMm + (static_cast<double>(c) + 0.5) * res.mmPerPxU;
-                // Direct raw detector column: rawColF = (uSign * uIsoMm) / isoU + uCorPx.
+                // Direct raw detector column: rawColF = (tauMm + uSign * uIsoMm) / isoU + uCorPx.
                 // Increasing uCorPx by +d shifts uIso -> uIso - uSign*d*isoU, matching shiftSign = uSign.
-                const double rawColF = (uSign * uIsoMm) / std::max(1e-9, isoU) + geom.uCorPx;
+                const double rawColF = (tauMm + uSign * uIsoMm) / std::max(1e-9, isoU) + geom.uCorPx;
                 if (rawColF < 0.0 || rawColF > maxCol) continue;
                 if (geom.detCols < 2) {
                     dstRow[c] = srcRow0[0] * (1.0f - rf) + srcRow1[0] * rf;

@@ -56,9 +56,9 @@ KatsevichTables buildKatsevichTables(const HelicalGeometryParams &params,
         colCoords[static_cast<std::size_t>(c)] = psize * (static_cast<double>(c) - t.uCorPx);
     }
     std::vector<double> rowCoords(static_cast<std::size_t>(t.detRows));
-    const double halfRows = 0.5 * static_cast<double>(t.detRows - 1);
+    const double vCenter = params.effectiveVCenterPx();
     for (int r = 0; r < t.detRows; ++r) {
-        rowCoords[static_cast<std::size_t>(r)] = psize * (static_cast<double>(r) - halfRows);
+        rowCoords[static_cast<std::size_t>(r)] = psize * (static_cast<double>(r) - vCenter);
     }
 
     // Maximum radial extent of ROI from rotation axis determines exact half-fan angle
@@ -90,7 +90,7 @@ KatsevichTables buildKatsevichTables(const HelicalGeometryParams &params,
             // Constant-direction diff[r, c] is centered at row (r + 0.5) with valid rows [0..detRows-2];
             // subtract 0.5 to align vertically and clamp to detRows-3 so we never blend with zero-padded last row.
             const double maxDiffIdx = std::max(0.0, static_cast<double>(t.detRows) - 3.0001);
-            const double scaled = std::clamp(wMm / psize + halfRows - 0.5, 0.0, maxDiffIdx);
+            const double scaled = std::clamp(wMm / psize + vCenter - 0.5, 0.0, maxDiffIdx);
             const int idx = static_cast<int>(std::floor(scaled));
             t.fwdIdx[rowOff + c] = idx;
             t.fwdFrac[rowOff + c] = static_cast<float>(scaled - static_cast<double>(idx));
@@ -381,7 +381,7 @@ void backprojectViewCpu(const float *filteredProj,
     const float sdd = static_cast<float>(params.sddMm);
     const float invPsize = static_cast<float>(1.0 / params.pixelSizeMm);
     const float invProjs = static_cast<float>(1.0 / static_cast<double>(std::max(1, params.projsPerTurn)));
-    const float halfRows = 0.5f * static_cast<float>(params.detRows - 1);
+    const float vCenter = static_cast<float>(params.effectiveVCenterPx());
     const float uCor = static_cast<float>(uCorPx);
     const float maxCol = static_cast<float>(params.detCols - 1) - 1e-4f;
     const float maxRow = static_cast<float>(params.detRows - 1) - 1e-4f;
@@ -405,7 +405,7 @@ void backprojectViewCpu(const float *filteredProj,
 
                 for (int iz = 0; iz < nz; ++iz) {
                     const float Z = static_cast<float>(zMinMm + (static_cast<double>(iz) + 0.5) * voxMm);
-                    const float rowF = (Z - static_cast<float>(sourceZMm)) * sddInvDenomInvPs + halfRows;
+                    const float rowF = (Z - static_cast<float>(sourceZMm)) * sddInvDenomInvPs + vCenter;
                     if (rowF < 0.0f || rowF >= maxRow) continue;
                     const int r0 = static_cast<int>(rowF);
                     const float rf = rowF - static_cast<float>(r0);

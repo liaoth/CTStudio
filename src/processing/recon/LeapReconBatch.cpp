@@ -7,7 +7,9 @@
 #include "processing/recon/ReconArtifactStages.h"
 #include "processing/recon/ReconDatasetIO.h"
 #include "processing/recon/ReconPhase2Helpers.h"
+#include "processing/recon/ReconNonV1PublishInternal.h"
 #include "processing/recon/ReconScheduler.h"
+#include "processing/recon/ReconSessionExportBridge.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -28,6 +30,21 @@
 
 namespace ct::recon {
 namespace {
+
+std::mutex &leapProjLoopHookMutex() {
+    static std::mutex m;
+    return m;
+}
+
+std::function<void(int, int, bool)> &leapProjLoopHookStorage() {
+    static std::function<void(int, int, bool)> fn;
+    return fn;
+}
+
+std::function<void(int, int, bool)> snapshotLeapProjLoopHook() {
+    std::lock_guard<std::mutex> lk(leapProjLoopHookMutex());
+    return leapProjLoopHookStorage();
+}
 
 std::vector<double> buildMultiZProbePositions(const ReconRoiBox &roi, double voxH, int totalNz) {
     const double zLo = roi.zMinMm + 0.5 * voxH;
@@ -279,6 +296,11 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
         !validateArtifactPipelineOptionsForModality(geom.modality, geom.artifacts, &out.errorText)) {
         return out;
     }
+    if (!info.isSessionV1Archive &&
+        !verifyDatasetIdentityOnDisk(info.directory, info.directory,
+                                     {QString(), QString(), ExpectedDatasetKind::ConfirmedNonV1}, &out.errorText)) {
+        return out;
+    }
 
     const HardwareCaps caps = probeUnifiedHardwareCaps();
     const ReconBackendKind reqBackend = forceCpu_ ? ReconBackendKind::LeapCpu : exportOpts.backend;
@@ -295,9 +317,14 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                                            : QStringLiteral("LEAP CPU");
     out.backendUsed = resolvedBackend;
 
-    const int nx = roi.nx(geom.voxelWidthMm);
-    const int ny = roi.ny(geom.voxelWidthMm);
-    const int totalNz = roi.nz(geom.voxelHeightMm);
+    ReconGeometry effGeom = geom;
+    if (effGeom.modality == ReconModality::Laminography) {
+        // LEAP non-axially-aligned modular beam enforces cubic voxels; keep Z grid consistent.
+        effGeom.voxelHeightMm = effGeom.voxelWidthMm;
+    }
+    const int nx = roi.nx(effGeom.voxelWidthMm);
+    const int ny = roi.ny(effGeom.voxelWidthMm);
+    const int totalNz = roi.nz(effGeom.voxelHeightMm);
     out.totalSlices = totalNz;
 
     // Resume safety: verify compatibility BEFORE creating or touching recon_metadata.json!
@@ -409,9 +436,8 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
     }
 
     const int numAngles = isSinogram2D
-                              ? std::max(2, geom.totalFrames)
-                              : std::min(geom.totalFrames, static_cast<int>(info.framePaths.size()));
-    ReconGeometry effGeom = geom;
+                              ? std::max(2, effGeom.totalFrames)
+                              : std::min(effGeom.totalFrames, static_cast<int>(info.framePaths.size()));
     effGeom.totalFrames = numAngles;
     if (isSinogram2D) {
         effGeom.detRows = 1;
@@ -423,7 +449,9 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
     std::vector<int> allViews(static_cast<std::size_t>(numAngles));
     for (int i = 0; i < numAngles; ++i) allViews[static_cast<std::size_t>(i)] = i;
 
-    const int slabStep = std::max(1, sched.slabNz);
+    const bool isClFullVolIter =
+        (effGeom.modality == ReconModality::Laminography && effGeom.clAlgorithm == ClReconAlgorithm::OsSartTv);
+    const int slabStep = isClFullVolIter ? totalNz : std::max(1, sched.slabNz);
     const int totalSlabs = (totalNz + slabStep - 1) / slabStep;
     const float *darkPtr = darkField.empty() ? nullptr : darkField.data();
     const QString outDirCopy = exportOpts.outputDir;
@@ -432,6 +460,15 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
     const double voxWCopy = geom.voxelWidthMm;
     const int writerThreadsCopy = std::max(1, sched.tiffWriterThreads);
 
+    const auto projLoopHook = snapshotLeapProjLoopHook();
+    std::vector<int> skippedIndices;
+    std::vector<int> recomputedIndices;
+    auto populateProof = [&]() {
+        if (!trackMetadata) return;
+        helical::populateExecutionProofFromLedger(&out.executionProof, info.directory, verifiedJobSig,
+                                                  verifiedContentDigest, nx, ny, totalNz, bitDepthCopy,
+                                                  ledger, skippedIndices, recomputedIndices);
+    };
     struct SlabWriteResult {
         QString error;
         int slabNz = 0;
@@ -447,6 +484,7 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
             !helical::commitSlabSlicesToMetadataFile(metaPath, baseMetaRoot, &ledger, wRes.committed, &out.errorText)) {
             return false;
         }
+        for (const auto &kv : wRes.committed) recomputedIndices.push_back(kv.first);
         out.slicesWritten += wRes.slabNz;
         return true;
     };
@@ -454,13 +492,34 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
         if (!pendingWrite.valid()) return true;
         return commitWrittenSlab(pendingWrite.get());
     };
+    // Centralized cancel finalizer: ensures any in-flight async slab write and metadata ledger commit
+    // finish cleanly before generating the authoritative in-memory executionProof. If the async write
+    // or ledger commit failed, preserves the real error instead of masking it as cancellation.
+    auto finalizeCancel = [&]() -> ReconBatchResult {
+        if (!flushPendingWrite()) {
+            out.ok = false;
+            out.canceled = false;
+            return out;
+        }
+        populateProof();
+        out.ok = false;
+        out.canceled = true;
+        out.errorText = QStringLiteral("Canceled");
+        return out;
+    };
 
     try {
         for (int slabIdx = 0; slabIdx < totalSlabs; ++slabIdx) {
             if (cancelFlag && cancelFlag->load()) {
+                return finalizeCancel();
+            }
+            if (!info.isSessionV1Archive &&
+                !verifyDatasetIdentityOnDisk(info.directory, info.directory,
+                                             {QString(), QString(), ExpectedDatasetKind::ConfirmedNonV1}, &out.errorText)) {
                 flushPendingWrite();
-                out.canceled = true;
-                out.errorText = QStringLiteral("Canceled");
+                out.slicesWritten = 0;
+                out.slicesSkipped = 0;
+                out.totalSlices = 0;
                 return out;
             }
             const int zStart = slabIdx * slabStep;
@@ -471,6 +530,7 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                 exportOpts.skipExistingSlabs && hasMatchingMeta &&
                 helical::verifyCommittedSlabOnDisk(ledger, outDirCopy, prefixCopy, zStart, slabNz, nx, ny, bitDepthCopy);
             if (allPresent) {
+                for (int k = 0; k < slabNz; ++k) skippedIndices.push_back(zStart + k);
                 out.slicesSkipped += slabNz;
                 if (progressCb) {
                     ReconProgress pr;
@@ -484,7 +544,7 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                 continue;
             }
 
-            const double slabCenterZ = roi.zMinMm + (static_cast<double>(zStart) + 0.5 * slabNz) * geom.voxelHeightMm;
+            const double slabCenterZ = roi.zMinMm + (static_cast<double>(zStart) + 0.5 * slabNz) * effGeom.voxelHeightMm;
             int rowsNeeded[2] = {0, std::max(0, effGeom.detRows - 1)};
             if (!isSinogram2D && effGeom.modality != ReconModality::Laminography) {
                 tomographicModels probeTm;
@@ -529,15 +589,18 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                     static_cast<std::size_t>(subRows) * static_cast<std::size_t>(effGeom.detCols);
 
                 for (int i = 0; i < numAngles; ++i) {
+                    if (projLoopHook) projLoopHook(slabIdx, i, /*beforeStreamNext=*/false);
                     if (cancelFlag && cancelFlag->load()) {
-                        flushPendingWrite();
-                        out.canceled = true;
-                        out.errorText = QStringLiteral("Canceled");
-                        return out;
+                        return finalizeCancel();
                     }
+                    if (projLoopHook) projLoopHook(slabIdx, i, /*beforeStreamNext=*/true);
                     std::shared_ptr<const std::vector<float>> fp;
                     QString ioErr;
-                    if (!stream.next(static_cast<std::size_t>(i), &fp, &ioErr) || !fp) {
+                    bool streamCanceled = false;
+                    if (!stream.next(static_cast<std::size_t>(i), &fp, &ioErr, &streamCanceled) || !fp) {
+                        if (streamCanceled) {
+                            return finalizeCancel();
+                        }
                         flushPendingWrite();
                         out.errorText = ioErr.isEmpty() ? QStringLiteral("Projection load failed at view %1").arg(i) : ioErr;
                         return out;
@@ -574,6 +637,10 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
                                                          roi.centerXMm(), roi.centerYMm(), slabCenterZ,
                                                          projSlab.data(), volSlab->data(), useGpu, gpuId,
                                                          cancelFlag, &out.errorText)) {
+                if ((cancelFlag && cancelFlag->load()) &&
+                    (out.errorText.isEmpty() || out.errorText == QStringLiteral("Canceled"))) {
+                    return finalizeCancel();
+                }
                 flushPendingWrite();
                 return out;
             }
@@ -649,6 +716,15 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
             }
         }
         if (!flushPendingWrite()) return out;
+        if (!info.isSessionV1Archive &&
+            !verifyDatasetIdentityOnDisk(info.directory, info.directory,
+                                         {QString(), QString(), ExpectedDatasetKind::ConfirmedNonV1}, &out.errorText)) {
+            out.slicesWritten = 0;
+            out.slicesSkipped = 0;
+            out.totalSlices = 0;
+            return out;
+        }
+        populateProof();
         out.ok = true;
         out.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     } catch (const std::bad_alloc &) {
@@ -657,5 +733,14 @@ ReconBatchResult LeapReconBackend::reconstructVolumeBatch(
     }
     return out;
 }
+
+namespace detail {
+
+void setLeapBatchProjectionLoopHookForTest(std::function<void(int slabIdx, int viewIdx, bool beforeStreamNext)> hook) {
+    std::lock_guard<std::mutex> lk(leapProjLoopHookMutex());
+    leapProjLoopHookStorage() = std::move(hook);
+}
+
+} // namespace detail
 
 } // namespace ct::recon

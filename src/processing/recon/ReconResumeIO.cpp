@@ -1,4 +1,7 @@
+#include "processing/helical/HelicalDatasetIO.h"
 #include "processing/recon/ReconDatasetIO.h"
+#include "processing/recon/ReconPhase2Helpers.h"
+#include "processing/recon/ReconSessionCheckpoint.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -33,6 +36,16 @@ void hashF64Bits(QCryptographicHash &h, double v) {
     std::uint64_t bits = 0;
     std::memcpy(&bits, &v, sizeof(bits));
     h.addData(QByteArrayView(reinterpret_cast<const char *>(&bits), sizeof(bits)));
+}
+
+void hashEffectiveBhcSemantics(QCryptographicHash &h, const BeamHardeningConfig &bhc) {
+    if (!bhc.enabled || bhc.method == BeamHardeningMethod::None) return;
+    double eff[3] = {1.0, 0.0, 0.0};
+    resolveEffectiveBhcPolyCoeffs(bhc, eff);
+    hashStr(h, QStringLiteral("bhc-effective-poly/v2"));
+    hashF64Bits(h, eff[0]);
+    hashF64Bits(h, eff[1]);
+    hashF64Bits(h, eff[2]);
 }
 
 QString computeFieldDigest(const std::vector<float> &field) {
@@ -116,12 +129,7 @@ QString computeUnifiedReconJobSignatureFromDigest(const ReconDatasetInfo &info, 
                                                   const QString &resolvedBackendName, bool allFramesReadable,
                                                   const QString &contentDigest) {
     QCryptographicHash h(QCryptographicHash::Sha256);
-    auto addStr = [&](const QString &s) {
-        const QByteArray utf = s.toUtf8();
-        const std::uint32_t len = static_cast<std::uint32_t>(utf.size());
-        h.addData(QByteArrayView(reinterpret_cast<const char *>(&len), sizeof(len)));
-        h.addData(utf);
-    };
+    auto addStr = [&](const QString &s) { hashStr(h, s); };
     auto addDbl = [&](double v) {
         const qint64 scaled = static_cast<qint64>(std::llround(v * 1e6));
         h.addData(QByteArrayView(reinterpret_cast<const char *>(&scaled), sizeof(scaled)));
@@ -155,11 +163,18 @@ QString computeUnifiedReconJobSignatureFromDigest(const ReconDatasetInfo &info, 
     addDbl(geom.voxelHeightMm);
     addDbl(geom.sodMm);
     addDbl(geom.sddMm);
+    addInt(static_cast<int>(geom.centerPolicy));
     addDbl(geom.uCorPx);
     addDbl(geom.vCenterPx);
     addDbl(geom.detectorTiltDeg);
     addDbl(geom.detectorOffsetMm);
     addInt(geom.offsetScan ? 1 : 0);
+    addInt(geom.txOffset.enabled ? 1 : 0);
+    addDbl(geom.txOffset.txCenterMm);
+    addDbl(geom.txOffset.txActualMm);
+    addInt(geom.txOffset.txSignToDetectorU);
+    addInt(geom.txOffset.txSignAppliedInOutputCoords ? 1 : 0);
+    addInt(geom.txOffset.detectorFlipX ? 1 : 0);
     addInt(static_cast<int>(geom.shortScanMode));
     addInt(static_cast<int>(geom.filterKernel));
     addInt(static_cast<int>(geom.projectorModel));
@@ -228,6 +243,7 @@ QString computeUnifiedReconJobSignatureFromDigest(const ReconDatasetInfo &info, 
     addInt(geom.artifacts.bhc.dualAutoThreshold ? 1 : 0);
     addDbl(geom.artifacts.bhc.dualHighDensityThreshold);
     addInt(geom.artifacts.bhc.dualIterations);
+    hashEffectiveBhcSemantics(h, geom.artifacts.bhc);
     addInt(geom.artifacts.mar.enabled ? 1 : 0);
     addInt(static_cast<int>(geom.artifacts.mar.method));
     addInt(geom.artifacts.mar.autoThreshold ? 1 : 0);
@@ -387,10 +403,13 @@ QJsonObject buildUnifiedReconMetadataObject(const ReconDatasetInfo &info, const 
     root.insert(QStringLiteral("voxelHeightMm"), geom.voxelHeightMm);
     root.insert(QStringLiteral("sodMm"), geom.sodMm);
     root.insert(QStringLiteral("sddMm"), geom.sddMm);
+    root.insert(QStringLiteral("centerPolicy"), reconCenterPolicyToString(geom.centerPolicy));
     root.insert(QStringLiteral("uCorPx"), geom.uCorPx);
     root.insert(QStringLiteral("vCenterPx"), geom.vCenterPx);
     root.insert(QStringLiteral("detectorTiltDeg"), geom.detectorTiltDeg);
     root.insert(QStringLiteral("offsetScan"), geom.offsetScan);
+    root.insert(QStringLiteral("txOffsetEnabled"), geom.txOffset.enabled);
+    root.insert(QStringLiteral("txEffectiveTauMm"), geom.txOffset.effectiveTauMm());
     root.insert(QStringLiteral("bitDepth"), exportOpts.bitDepth == OutputBitDepth::UInt16 ? 16 : 32);
     root.insert(QStringLiteral("floatMin"), static_cast<double>(usedFloatMin));
     root.insert(QStringLiteral("floatMax"), static_cast<double>(usedFloatMax));
@@ -414,6 +433,359 @@ bool writeUnifiedReconMetadataJson(const QString &path, const ReconDatasetInfo &
     if (eff.runGeneration.isEmpty()) eff.runGeneration = helical::generateOfflineRunGeneration();
     helical::writeOfflineSlabLedgerToJson(&root, eff);
     return helical::writeMetadataJsonAtomic(path, root, error);
+}
+
+bool computeConsumedProjectionPrefixSha256(IProjectionSource *source,
+                                           int consumedCount,
+                                           QString *outSha256Hex,
+                                           QString *outError) {
+    if (outSha256Hex) outSha256Hex->clear();
+    if (consumedCount == 0) return true;
+    if (!source || consumedCount < 0) {
+        if (outError) *outError = QStringLiteral("Cannot verify consumed projection prefix without a valid projection source");
+        return false;
+    }
+    ProjectionSourceWatermark wm = source->watermark();
+    if (wm.committedContiguousCount < consumedCount) {
+        QString refErr;
+        if (!source->refresh(&wm, &refErr)) {
+            if (outError) *outError = refErr.isEmpty() ? QStringLiteral("Projection source refresh conflict while checking consumed prefix") : refErr;
+            return false;
+        }
+    }
+    if (wm.hasConflict) {
+        if (outError) *outError = wm.conflictReason.isEmpty() ? QStringLiteral("Projection source reported conflict") : wm.conflictReason;
+        return false;
+    }
+    if (wm.committedContiguousCount < consumedCount) {
+        if (outError) {
+            *outError = QStringLiteral("Consumed projection prefix shortened on current source (%1 < %2)")
+                            .arg(wm.committedContiguousCount)
+                            .arg(consumedCount);
+        }
+        return false;
+    }
+
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    hashStr(h, QStringLiteral("ctstudio-consumed-projection-prefix/v1"));
+    hashI64(h, consumedCount);
+
+    std::vector<float> fallbackPixels;
+    for (int idx = 1; idx <= consumedCount; ++idx) {
+        CommittedProjectionRecord rec;
+        QString recErr;
+        if (!source->readProjectionRecord(idx, &rec, &recErr)) {
+            if (outError) *outError = recErr.isEmpty() ? QStringLiteral("Missing consumed projection record #%1").arg(idx) : recErr;
+            return false;
+        }
+        QString contentId = rec.sha256.trimmed().toLower();
+        if (contentId.size() != 64) {
+            if (!source->loadProjectionPixels(idx, &fallbackPixels, &recErr) || fallbackPixels.empty()) {
+                if (outError) *outError = recErr.isEmpty() ? QStringLiteral("Cannot verify image content for projection #%1").arg(idx) : recErr;
+                return false;
+            }
+            contentId = QString::fromLatin1(
+                QCryptographicHash::hash(
+                    QByteArrayView(reinterpret_cast<const char *>(fallbackPixels.data()),
+                                   static_cast<qsizetype>(fallbackPixels.size() * sizeof(float))),
+                    QCryptographicHash::Sha256)
+                    .toHex());
+        }
+        hashI64(h, rec.schemaVersion);
+        hashStr(h, rec.runId);
+        hashI64(h, rec.projectionIndex);
+        hashI64(h, rec.sourceFrameFirst);
+        hashI64(h, rec.sourceFrameLast);
+        hashI64(h, rec.averagedFrames);
+        hashStr(h, rec.aggregationVersion);
+        hashStr(h, rec.relativePath);
+        hashStr(h, rec.pixelFormat);
+        hashStr(h, rec.storageContainer);
+        hashI64(h, rec.width);
+        hashI64(h, rec.height);
+        hashI64(h, rec.byteLength);
+        hashStr(h, contentId);
+        hashI64(h, rec.appliedCorrections.offsetApplied ? 1 : 0);
+        hashI64(h, rec.appliedCorrections.gainApplied ? 1 : 0);
+        hashI64(h, rec.appliedCorrections.defectMapApplied ? 1 : 0);
+        hashF64Bits(h, rec.cumulativeAngleDeg);
+        hashF64Bits(h, rec.szMm);
+        hashF64Bits(h, rec.dzMm);
+        hashF64Bits(h, rec.txMm);
+        hashI64(h, static_cast<int>(rec.poseSource));
+        hashI64(h, rec.poseTrusted ? 1 : 0);
+        hashStr(h, rec.timeSource.trimmed().toLower());
+    }
+    if (outSha256Hex) *outSha256Hex = QString::fromLatin1(h.result().toHex());
+    return true;
+}
+
+bool verifyConsumedProjectionPrefix(IProjectionSource *source,
+                                    int consumedCount,
+                                    const QString &expectedSha256Hex,
+                                    QString *outError) {
+    if (consumedCount == 0) {
+        if (!expectedSha256Hex.isEmpty()) {
+            if (outError) *outError = QStringLiteral("Zero consumed projections contradicts non-empty consumedPrefixSha256");
+            return false;
+        }
+        return true;
+    }
+    if (expectedSha256Hex.size() != 64) {
+        if (outError) *outError = QStringLiteral("Checkpoint missing consumedPrefixSha256 for %1 consumed projections").arg(consumedCount);
+        return false;
+    }
+    QString actualSha;
+    QString err;
+    if (!computeConsumedProjectionPrefixSha256(source, consumedCount, &actualSha, &err)) {
+        if (outError) *outError = err;
+        return false;
+    }
+    if (actualSha.compare(expectedSha256Hex, Qt::CaseInsensitive) != 0) {
+        if (outError) {
+            *outError = QStringLiteral("Consumed projection prefix [1..%1] changed since checkpoint (image/pose/aggregation/corrections mismatch)")
+                            .arg(consumedCount);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool verifyResumeSourceAndPrefix(IProjectionSource *source,
+                                 const ReconSessionHeader &header,
+                                 const ReconRoiBox &roi,
+                                 const IncrementalSessionOptions &options,
+                                 const QString &paramDigestSha256,
+                                 const QString &taskCheckpointDir,
+                                 const CheckpointVolumeLayout &expectedLayout,
+                                 int consumedCount,
+                                 const QString &consumedPrefixSha,
+                                 SessionRunState *outFailState,
+                                 QString *error) {
+    ProjectionSourceWatermark wm;
+    QString refErr;
+    if (!source->refresh(&wm, &refErr)) {
+        if (outFailState) *outFailState = wm.hasConflict ? SessionRunState::Conflict : SessionRunState::Failed;
+        if (error) *error = refErr;
+        return false;
+    }
+    const ReconSessionHeader curH = source->header();
+    const QString curDigest = computeReconOptionsDigestSha256(curH, roi, options);
+    if (curH.runId != header.runId || curH.geomCalibVersion != header.geomCalibVersion ||
+        curH.rawSessionSha256.compare(header.rawSessionSha256, Qt::CaseInsensitive) != 0 ||
+        curDigest != paramDigestSha256) {
+        if (outFailState) *outFailState = SessionRunState::Conflict;
+        if (error) *error = QStringLiteral("Resume rejected: input session or calibration/parameter version changed while paused");
+        return false;
+    }
+    QString prefixErr;
+    if (!verifyConsumedProjectionPrefix(source, consumedCount, consumedPrefixSha, &prefixErr)) {
+        if (outFailState) *outFailState = SessionRunState::Conflict;
+        if (error) *error = QStringLiteral("Resume rejected: %1").arg(prefixErr);
+        return false;
+    }
+    if (!taskCheckpointDir.isEmpty()) {
+        SessionCheckpointData ckMeta;
+        QString ckReason;
+        const auto ckSt = loadAndVerifySessionCheckpoint(
+            taskCheckpointDir, header.runId, header.geomCalibVersion,
+            header.rawSessionSha256, paramDigestSha256, expectedLayout, source, &ckMeta, nullptr, &ckReason);
+        if (ckSt == CheckpointLoadStatus::VersionConflict) {
+            if (outFailState) *outFailState = SessionRunState::Conflict;
+            if (error) *error = ckReason;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool checkSessionRestartStateConflict(const QString &outputDir,
+                                      const ReconSessionHeader &header,
+                                      QString *error) {
+    if (outputDir.trimmed().isEmpty()) return true;
+    const QString statePath = QDir(outputDir).filePath(QStringLiteral("recon_session_state.json"));
+    if (QFileInfo::exists(statePath)) {
+        QFile f(statePath);
+        if (f.open(QIODevice::ReadOnly)) {
+            const QJsonObject prev = QJsonDocument::fromJson(f.readAll()).object();
+            const QString prevRunId = prev.value(QStringLiteral("runId")).toString();
+            const QString prevGeomVer = prev.value(QStringLiteral("geomCalibVersion")).toString();
+            const QString prevSessSha = prev.value(QStringLiteral("scanSessionSha256")).toString();
+            if (prevRunId == header.runId &&
+                (prevGeomVer != header.geomCalibVersion ||
+                 prevSessSha.compare(header.rawSessionSha256, Qt::CaseInsensitive) != 0)) {
+                if (error) {
+                    *error = QStringLiteral("Geometry/calibration version changed since previous session state (refusing to reuse)");
+                }
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+QString makeReconRoiSignature(const ReconRoiBox &roi, const ReconGeometry &g) {
+    return QStringLiteral("%1,%2,%3,%4,%5,%6|%7,%8")
+        .arg(roi.xMinMm, 0, 'f', 4)
+        .arg(roi.xMaxMm, 0, 'f', 4)
+        .arg(roi.yMinMm, 0, 'f', 4)
+        .arg(roi.yMaxMm, 0, 'f', 4)
+        .arg(roi.zMinMm, 0, 'f', 4)
+        .arg(roi.zMaxMm, 0, 'f', 4)
+        .arg(g.voxelWidthMm, 0, 'f', 6)
+        .arg(g.voxelHeightMm, 0, 'f', 6);
+}
+
+QString computeReconOptionsDigestSha256(const ReconSessionHeader &header,
+                                        const ReconRoiBox &roi,
+                                        const IncrementalSessionOptions &opts) {
+    ReconGeometry g = header.toBaseReconGeometry();
+    if (std::isfinite(opts.voxelWidthOverrideMm) && opts.voxelWidthOverrideMm > 1e-6) {
+        g.voxelWidthMm = opts.voxelWidthOverrideMm;
+        g.voxelHeightMm = (std::isfinite(opts.voxelHeightOverrideMm) && opts.voxelHeightOverrideMm > 1e-6)
+                              ? opts.voxelHeightOverrideMm : opts.voxelWidthOverrideMm;
+    } else if (std::isfinite(opts.voxelHeightOverrideMm) && opts.voxelHeightOverrideMm > 1e-6) {
+        g.voxelHeightMm = opts.voxelHeightOverrideMm;
+    }
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    hashStr(h, QStringLiteral("ctstudio-incremental-options-digest/v8"));
+    hashStr(h, QStringLiteral("recon-coord-mapping/v2-helical-ccw-grid-anchored"));
+    hashStr(h, QStringLiteral("cbct-weighting/v3-view1-seam-provenance"));
+    hashStr(h, QStringLiteral("helical-vcenter/v1-principal-point-y"));
+    hashStr(h, QStringLiteral("center-policy/v1-acq-geometry-direct"));
+    hashStr(h, header.runId);
+    hashStr(h, header.rawSessionSha256.trimmed().toLower());
+    hashStr(h, header.geomCalibVersion);
+    hashI64(h, static_cast<int>(header.modality));
+    hashI64(h, static_cast<int>(header.rotationDir));
+    hashF64Bits(h, header.plannedAngularSpanDeg);
+    hashI64(h, static_cast<int>(opts.centerPolicy));
+    hashI64(h, opts.hasManualUCorOverride ? 1 : 0);
+    if (opts.hasManualUCorOverride) hashF64Bits(h, opts.manualUCorOverridePx);
+    hashI64(h, opts.hasManualVCenterOverride ? 1 : 0);
+    if (opts.hasManualVCenterOverride) hashF64Bits(h, opts.manualVCenterOverridePx);
+    hashI64(h, opts.allowZeroRayUncoveredSlices ? 1 : 0);
+    hashF64Bits(h, header.detector.principalPointOutputX);
+    hashF64Bits(h, header.detector.principalPointOutputY);
+    hashF64Bits(h, header.detector.corResidualPx);
+    hashI64(h, header.detector.principalPointDerivedFromRawSize ? 1 : 0);
+    hashI64(h, header.helical.enabled ? 1 : 0);
+    if (header.helical.enabled) {
+        hashI64(h, static_cast<int>(header.helical.helicalDir));
+        hashI64(h, static_cast<int>(header.helical.zReferenceConvention));
+        hashI64(h, header.helical.szToObjectZSign);
+    }
+    hashStr(h, makeReconRoiSignature(roi, g));
+    hashF64Bits(h, header.txOffset.effectiveTauMm());
+
+    // Reconstruction filter, projector, short-scan & export options
+    hashI64(h, static_cast<int>(opts.filterKernel));
+    hashI64(h, static_cast<int>(opts.projectorModel));
+    hashI64(h, static_cast<int>(opts.shortScanMode));
+    hashI64(h, static_cast<int>(opts.exportOpts.bitDepth));
+    hashStr(h, opts.exportOpts.filePrefix);
+    hashI64(h, opts.exportOpts.autoEstimateWindow ? 1 : 0);
+    if (!opts.exportOpts.autoEstimateWindow) {
+        hashF64Bits(h, static_cast<double>(opts.exportOpts.floatMin));
+        hashF64Bits(h, static_cast<double>(opts.exportOpts.floatMax));
+    }
+    hashI64(h, static_cast<int>(opts.exportOpts.backend));
+
+    // Complete Ring Removal parameters (including LeapFastRing iterations!)
+    hashI64(h, opts.artifacts.ring.enabled ? 1 : 0);
+    hashI64(h, static_cast<int>(opts.artifacts.ring.method));
+    hashF64Bits(h, opts.artifacts.ring.strength);
+    hashI64(h, opts.artifacts.ring.radiusPx);
+    hashI64(h, opts.artifacts.ring.iterations);
+
+    // Complete Beam Hardening parameters (including preset, dual-material iBHC threshold & iterations!)
+    hashI64(h, opts.artifacts.bhc.enabled ? 1 : 0);
+    hashI64(h, static_cast<int>(opts.artifacts.bhc.method));
+    hashI64(h, static_cast<int>(opts.artifacts.bhc.preset));
+    hashF64Bits(h, opts.artifacts.bhc.strengthPct);
+    hashF64Bits(h, opts.artifacts.bhc.polyCoeffs[0]);
+    hashF64Bits(h, opts.artifacts.bhc.polyCoeffs[1]);
+    hashF64Bits(h, opts.artifacts.bhc.polyCoeffs[2]);
+    hashI64(h, opts.artifacts.bhc.dualAutoThreshold ? 1 : 0);
+    hashF64Bits(h, opts.artifacts.bhc.dualHighDensityThreshold);
+    hashI64(h, opts.artifacts.bhc.dualIterations);
+    hashEffectiveBhcSemantics(h, opts.artifacts.bhc);
+
+    // Complete Metal Artifact Reduction parameters (including autoThreshold & dilationPx!)
+    hashI64(h, opts.artifacts.mar.enabled ? 1 : 0);
+    hashI64(h, static_cast<int>(opts.artifacts.mar.method));
+    hashI64(h, opts.artifacts.mar.autoThreshold ? 1 : 0);
+    hashF64Bits(h, opts.artifacts.mar.metalThreshold);
+    hashF64Bits(h, opts.artifacts.mar.strengthPct);
+    hashI64(h, opts.artifacts.mar.dilationPx);
+
+    // Auto-COR search, provisional preview, reuse tolerance, Stage-2 gate & historical COR seed records
+    hashI64(h, opts.enableProvisionalPreviewBeforeCor ? 1 : 0);
+    hashI64(h, opts.executeDeferredStage2InFinalize ? 1 : 0);
+    hashF64Bits(h, opts.autoCorSearchRangePx);
+    hashF64Bits(h, opts.autoCorFineStepPx);
+    hashF64Bits(h, opts.corReuseTolerancePx);
+    hashI64(h, static_cast<qint64>(opts.historicalCorRecords.size()));
+    for (const auto &hr : opts.historicalCorRecords) {
+        hashI64(h, hr.valid ? 1 : 0);
+        hashStr(h, hr.sourceRunId);
+        hashStr(h, hr.geomCalibVersion);
+        hashI64(h, static_cast<int>(hr.modality));
+        hashStr(h, hr.detectorModel);
+        hashStr(h, hr.detectorModeId);
+        hashI64(h, hr.binX);
+        hashI64(h, hr.binY);
+        hashF64Bits(h, hr.verifiedCorResidualMm);
+        hashF64Bits(h, hr.confidence);
+    }
+
+    return QString::fromLatin1(h.result().toHex());
+}
+
+QString resolveTaskCheckpointDir(const IncrementalSessionOptions &opts, const QString &runId) {
+    if (opts.exportOpts.outputDir.trimmed().isEmpty()) return {};
+    const QString tid = opts.taskId.trimmed().isEmpty() ? runId : opts.taskId.trimmed();
+    QString seg;
+    seg.reserve(tid.size());
+    for (QChar ch : tid) {
+        seg.append((ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('-')) ? ch : QLatin1Char('_'));
+    }
+    return QDir(opts.exportOpts.outputDir)
+        .filePath(QStringLiteral(".recon_checkpoints/%1").arg(seg.isEmpty() ? QStringLiteral("default_task") : seg));
+}
+
+QString sessionSliceTiffPath(const QString &outputDir, const QString &filePrefix, int sliceIndex) {
+    return QDir(outputDir).filePath(
+        QStringLiteral("%1_%2.tif").arg(filePrefix).arg(sliceIndex, 4, 10, QLatin1Char('0')));
+}
+
+bool verifyExportedSliceFiles(const QString &outputDir,
+                              const QString &filePrefix,
+                              int expectedWidth,
+                              int expectedHeight,
+                              OutputBitDepth bitDepth,
+                              int sliceCount,
+                              int *outFirstInvalidSlice,
+                              QString *outError) {
+    if (outFirstInvalidSlice) *outFirstInvalidSlice = -1;
+    if (sliceCount < 0) {
+        if (outError) *outError = QStringLiteral("Invalid negative exported slice count");
+        return false;
+    }
+    const auto hDepth = (bitDepth == OutputBitDepth::Float32)
+                            ? helical::OutputBitDepth::Float32
+                            : helical::OutputBitDepth::UInt16;
+    for (int iz = 0; iz < sliceCount; ++iz) {
+        const QString path = sessionSliceTiffPath(outputDir, filePrefix, iz);
+        if (!helical::validateExistingSliceTiff(path, expectedWidth, expectedHeight, hDepth)) {
+            if (outFirstInvalidSlice) *outFirstInvalidSlice = iz;
+            if (outError) {
+                *outError = QStringLiteral("Exported slice TIFF #%1 is missing or corrupt: %2").arg(iz).arg(path);
+            }
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace ct::recon

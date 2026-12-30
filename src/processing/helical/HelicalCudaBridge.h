@@ -18,6 +18,7 @@ inline cuda::CudaHelicalConfig toCudaCfg(const HelicalGeometryParams &p, const K
     c.sodMm = p.sodMm;
     c.sddMm = p.sddMm;
     c.pixelSizeMm = p.pixelSizeMm;
+    c.vCenterPx = p.effectiveVCenterPx();
     c.deltaS = t.deltaS;
     c.projsPerTurn = p.projsPerTurn;
     c.verticalFlip = p.verticalFlip;
