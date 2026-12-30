@@ -132,6 +132,10 @@ struct HelicalGeometryParams {
     int ringRemovalRadiusPx = 11;
     bool bhcEnabled = false;
     double bhcPolyCoeffs[3] = {1.0, 0.0, 0.0};
+    // Optional pre-2622e4f3 disabled-BHC coefficient tuple used ONLY by verifyResumeCompatibility
+    // when bhcEnabled == false to recognize mathematically equivalent legacy V4 metadata.
+    bool hasLegacyDisabledBhcPolyCoeffs = false;
+    double legacyDisabledBhcPolyCoeffs[3] = {1.0, 0.0, 0.0};
 
     double magnification() const noexcept {
         return sodMm > 1e-9 ? (sddMm / sodMm) : 1.0;

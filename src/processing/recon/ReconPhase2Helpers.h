@@ -30,6 +30,10 @@ void applyBhcMaterialPreset(BeamHardeningConfig *cfg, BhcMaterialPreset preset) 
 // otherwise derives directly from strengthPct (preserving explicit 0% -> identity without falling back to preset).
 void resolveEffectiveBhcPolyCoeffs(const BeamHardeningConfig &cfg, double outCoeffs[3]) noexcept;
 
+// Resolves the pre-2622e4f3 (bdda95ea) polynomial coefficients regardless of cfg.enabled; used solely
+// for backward-compatible resume verification of non-V1 Helical V4 metadata where BHC was disabled.
+void resolveLegacyDisabledBhcPolyCoeffs(const BeamHardeningConfig &cfg, double outCoeffs[3]) noexcept;
+
 // Measures radial cupping error in a reconstructed 2D slice (smaller = flatter/less cupping).
 // Compares outer object rim vs inner object core attenuation inside the detected foreground mask.
 double evaluateSliceCuppingMetric(const std::vector<float> &slice, int w, int h,

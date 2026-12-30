@@ -13894,4 +13894,260 @@ TEST(CtReconStreaming, LegacyBhcCheckpointFixturesRejectMixedResumeWhilePreservi
     }
 }
 
+TEST(CtReconStreaming, NonV1NativeHelicalLegacyDisabledBhcResumeCompatMatrix) {
+    // Reproduces the 5 non-V1 NativeKatsevichCpu V4 resume cases (64 frames 32x24, 2 turns,
+    // voxel 0.5 mm, 8x8x6 Float32, slabNz=2, skipExistingSlabs=true):
+    //   1) BHC OFF + retained SteelCopper 80%  -> legacy V4 compatible (skip 6/6 + partial 2/4 resume, exact match)
+    //   2) BHC OFF + retained PlasticComposite 25% -> legacy V4 compatible (skip 6/6, exact match)
+    //   3) BHC OFF + None 0%                   -> legacy V4 compatible (skip 6/6)
+    //   4) BHC ON  + SteelCopper 80%           -> legacy V4 compatible (skip 6/6)
+    //   5) BHC ON  + SteelCopper manual 0%     -> MUST reject (legacy applied 80%, new applies 0%; metadata untouched)
+    //   6) Guard: legacy BHC ON 80% resumed with BHC OFF SteelCopper 80% -> MUST reject (never cross enabled/disabled)
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString projDir = tmp.filePath(QStringLiteral("hel_nonv1_raw"));
+    ASSERT_TRUE(QDir().mkpath(projDir));
+
+    constexpr int detCols = 32, detRows = 24, totalFrames = 64, projsPerTurn = 32;
+    constexpr double sod = 200.0, sdd = 400.0, psize = 1.0, vox = 0.5, pitch = 6.0;
+    const std::size_t frameN = static_cast<std::size_t>(detRows) * detCols;
+    const double uMid = 0.5 * (detCols - 1), vMid = 0.5 * (detRows - 1);
+    const double dzStep = pitch / static_cast<double>(projsPerTurn);
+
+    struct Sphere { double cx, cy, cz, r, mu; };
+    const std::vector<Sphere> spheres = {{-0.8, 0.5, 0.0, 1.4, 0.45}, {0.9, -0.6, 0.0, 0.8, 0.30}};
+    auto rayChord = [](double ox, double oy, double oz, double dx, double dy, double dz, const Sphere &s) -> double {
+        const double ex = ox - s.cx, ey = oy - s.cy, ez = oz - s.cz;
+        const double b = ex * dx + ey * dy + ez * dz;
+        const double c = ex * ex + ey * ey + ez * ez - s.r * s.r;
+        const double disc = b * b - c;
+        return (disc > 0.0) ? (2.0 * std::sqrt(disc)) : 0.0;
+    };
+
+    ReconDatasetInfo info;
+    info.valid = true;
+    info.directory = projDir;
+    info.format = helical::ProjectionFormat::RawBinary;
+    for (int k = 0; k < totalFrames; ++k) {
+        const double angRad = (360.0 * static_cast<double>(k) / static_cast<double>(projsPerTurn)) * kPi / 180.0;
+        const double zSrc = (static_cast<double>(k) - 0.5 * static_cast<double>(totalFrames - 1)) * dzStep;
+        const double ca = std::cos(angRad), sa = std::sin(angRad);
+        const double sx = sod * ca, sy = sod * sa;
+        std::vector<float> raw(frameN, 1.0f);
+        for (int r = 0; r < detRows; ++r) {
+            const double dv = (static_cast<double>(r) - vMid) * psize;
+            for (int c = 0; c < detCols; ++c) {
+                const double du = (static_cast<double>(c) - uMid) * psize;
+                const double px = (sod - sdd) * ca - du * sa, py = (sod - sdd) * sa + du * ca, pz = zSrc + dv;
+                double rx = px - sx, ry = py - sy, rz = pz - zSrc;
+                const double rn = std::sqrt(rx * rx + ry * ry + rz * rz);
+                rx /= rn; ry /= rn; rz /= rn;
+                double li = 0.0;
+                for (const auto &sp : spheres) li += sp.mu * rayChord(sx, sy, zSrc, rx, ry, rz, sp);
+                raw[static_cast<std::size_t>(r) * detCols + c] = static_cast<float>(std::exp(-li));
+            }
+        }
+        const QString fpath = QDir(projDir).filePath(QStringLiteral("proj_%1.raw").arg(k, 4, 10, QLatin1Char('0')));
+        QFile f(fpath);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly));
+        ASSERT_EQ(f.write(reinterpret_cast<const char *>(raw.data()), static_cast<qint64>(frameN * sizeof(float))),
+                  static_cast<qint64>(frameN * sizeof(float)));
+        f.close();
+        info.framePaths.push_back(fpath);
+    }
+
+    ReconGeometry baseG;
+    baseG.modality = ReconModality::Helical;
+    baseG.sodMm = sod; baseG.sddMm = sdd;
+    baseG.detRows = detRows; baseG.detCols = detCols;
+    baseG.pixelWidthMm = psize; baseG.pixelHeightMm = psize;
+    baseG.voxelWidthMm = vox; baseG.voxelHeightMm = vox;
+    baseG.uCorPx = uMid; baseG.vCenterPx = vMid;
+    baseG.pitchMmPerTurn = pitch; baseG.turns = 2.0;
+    baseG.projsPerTurn = projsPerTurn; baseG.totalFrames = totalFrames;
+    baseG.rotationDir = RotationDirection::Clockwise;
+    baseG.helicalDir = HelicalDirection::Upward;
+    baseG.verticalFlip = false;
+    baseG.forceRawBinary = true; baseG.rawHeaderBytes = 0;
+    baseG.rawPixelType = helical::RawProjectionPixelType::Float32;
+    baseG.darkFlat.airMode = helical::AirFieldMode::FixedScalar;
+    baseG.darkFlat.airFixedValue = 1.0;
+
+    const ReconRoiBox roi{-2.0, 2.0, -2.0, 2.0, -1.5, 1.5}; // 8x8x6
+    ASSERT_EQ(roi.nx(vox), 8);
+    ASSERT_EQ(roi.ny(vox), 8);
+    ASSERT_EQ(roi.nz(vox), 6);
+    const std::vector<float> air(frameN, 1.0f);
+    HardwareOverrides ov;
+    ov.overrideSlabNz = true;
+    ov.slabNz = 2;
+
+    auto makeExp = [&](const QString &dir) {
+        ReconExportOptions e;
+        e.outputDir = dir;
+        e.bitDepth = OutputBitDepth::Float32;
+        e.autoEstimateWindow = false;
+        e.skipExistingSlabs = true;
+        e.writeMetadataJson = true;
+        return e;
+    };
+
+    // Export as exact pre-2622e4f3 (bdda95ea) NativeKatsevichCpu using resolveLegacyDisabledBhcPolyCoeffs
+    auto exportAsLegacy = [&](const ReconGeometry &g, const QString &outDir) -> ReconBatchResult {
+        ReconGeometry legG = g;
+        resolveLegacyDisabledBhcPolyCoeffs(legG.artifacts.bhc, legG.artifacts.bhc.polyCoeffs);
+        return helical::reconstructVolumeBatch(
+            info.toHelicalScanInfo(), legG.toHelicalParams(), roi.toHelicalRoi(),
+            air, makeExp(outDir).toHelicalExport(), HardwareProfile::CpuOnly, ov, nullptr, nullptr);
+    };
+
+    auto be = createReconBackend(ReconModality::Helical, ReconBackendKind::NativeKatsevichCpu);
+    ASSERT_TRUE(be != nullptr);
+
+    auto loadAllSlices = [&](const QString &dir, const QString &prefix) -> std::vector<float> {
+        std::vector<float> all;
+        all.reserve(6 * 8 * 8);
+        for (int iz = 0; iz < 6; ++iz) {
+            const QString p = QDir(dir).filePath(QStringLiteral("%1%2.tiff").arg(prefix).arg(iz, 5, 10, QLatin1Char('0')));
+            io::LoadedCtImage img; QString err;
+            EXPECT_TRUE(io::loadCtImageFile(p, &img, &err, -1, io::ImageDecodeOptions::forBatch())) << err.toStdString();
+            if (!img.native) return {};
+            const auto *base = static_cast<const std::uint8_t *>(img.native->nativeDataPtr());
+            const std::size_t stride = img.native->nativeRowStrideBytes();
+            for (int r = 0; r < img.native->height; ++r) {
+                const auto *row = reinterpret_cast<const float *>(base + static_cast<std::size_t>(r) * stride);
+                all.insert(all.end(), row, row + img.native->width);
+            }
+        }
+        return all;
+    };
+
+    // Fresh new-version BHC-OFF baseline
+    const QString freshOffDir = tmp.filePath(QStringLiteral("fresh_off"));
+    const auto rFreshOff = be->reconstructVolumeBatch(info, baseG, roi, {}, air, makeExp(freshOffDir),
+                                                      HardwareProfile::CpuOnly, ov, nullptr, nullptr);
+    ASSERT_TRUE(rFreshOff.ok) << rFreshOff.errorText.toStdString();
+    const std::vector<float> freshOffVol = loadAllSlices(freshOffDir, QStringLiteral("slice_"));
+    ASSERT_EQ(freshOffVol.size(), 6u * 8u * 8u);
+
+    // Group 1: BHC OFF + retained SteelCopper 80% -> legacy V4 compatible (full skip 6 + partial 2/4 resume)
+    {
+        ReconGeometry g = baseG;
+        g.artifacts.bhc.enabled = false;
+        g.artifacts.bhc.method = BeamHardeningMethod::SingleMaterialPoly;
+        applyBhcMaterialPreset(&g.artifacts.bhc, BhcMaterialPreset::SteelCopper);
+        const QString outDir = tmp.filePath(QStringLiteral("g1_off_steel80"));
+        const auto leg = exportAsLegacy(g, outDir);
+        ASSERT_TRUE(leg.ok) << leg.errorText.toStdString();
+        EXPECT_EQ(loadAllSlices(outDir, QStringLiteral("slice_")), freshOffVol);
+
+        const auto res = be->reconstructVolumeBatch(info, g, roi, {}, air, makeExp(outDir),
+                                                    HardwareProfile::CpuOnly, ov, nullptr, nullptr);
+        EXPECT_TRUE(res.ok) << res.errorText.toStdString();
+        EXPECT_EQ(res.slicesWritten, 0);
+        EXPECT_EQ(res.slicesSkipped, 6);
+
+        // Partial resume (delete slices 2..5) must keep slices 0..1 and recompute 2..5 identically
+        for (int iz = 2; iz < 6; ++iz) {
+            ASSERT_TRUE(QFile::remove(QDir(outDir).filePath(QStringLiteral("slice_%1.tiff").arg(iz, 5, 10, QLatin1Char('0')))));
+        }
+        const auto part = be->reconstructVolumeBatch(info, g, roi, {}, air, makeExp(outDir),
+                                                     HardwareProfile::CpuOnly, ov, nullptr, nullptr);
+        EXPECT_TRUE(part.ok) << part.errorText.toStdString();
+        EXPECT_EQ(part.slicesWritten, 4);
+        EXPECT_EQ(part.slicesSkipped, 2);
+        EXPECT_EQ(loadAllSlices(outDir, QStringLiteral("slice_")), freshOffVol);
+    }
+
+    // Group 2: BHC OFF + retained PlasticComposite 25% -> legacy V4 compatible (full skip 6)
+    {
+        ReconGeometry g = baseG;
+        g.artifacts.bhc.enabled = false;
+        g.artifacts.bhc.method = BeamHardeningMethod::SingleMaterialPoly;
+        applyBhcMaterialPreset(&g.artifacts.bhc, BhcMaterialPreset::PlasticComposite);
+        const QString outDir = tmp.filePath(QStringLiteral("g2_off_plastic25"));
+        ASSERT_TRUE(exportAsLegacy(g, outDir).ok);
+        EXPECT_EQ(loadAllSlices(outDir, QStringLiteral("slice_")), freshOffVol);
+
+        const auto res = be->reconstructVolumeBatch(info, g, roi, {}, air, makeExp(outDir),
+                                                    HardwareProfile::CpuOnly, ov, nullptr, nullptr);
+        EXPECT_TRUE(res.ok) << res.errorText.toStdString();
+        EXPECT_EQ(res.slicesWritten, 0);
+        EXPECT_EQ(res.slicesSkipped, 6);
+    }
+
+    // Group 3: BHC OFF + None 0% -> compatible (full skip 6)
+    {
+        ReconGeometry g = baseG;
+        g.artifacts.bhc.enabled = false;
+        g.artifacts.bhc.preset = BhcMaterialPreset::None;
+        g.artifacts.bhc.strengthPct = 0.0;
+        const QString outDir = tmp.filePath(QStringLiteral("g3_off_none"));
+        ASSERT_TRUE(exportAsLegacy(g, outDir).ok);
+        const auto res = be->reconstructVolumeBatch(info, g, roi, {}, air, makeExp(outDir),
+                                                    HardwareProfile::CpuOnly, ov, nullptr, nullptr);
+        EXPECT_TRUE(res.ok) << res.errorText.toStdString();
+        EXPECT_EQ(res.slicesWritten, 0);
+        EXPECT_EQ(res.slicesSkipped, 6);
+    }
+
+    // Group 4 & Group 6: BHC ON + SteelCopper 80% -> same-setting resumes (skip 6); cross-state BHC OFF MUST reject!
+    {
+        ReconGeometry gOn = baseG;
+        gOn.artifacts.bhc.enabled = true;
+        gOn.artifacts.bhc.method = BeamHardeningMethod::SingleMaterialPoly;
+        applyBhcMaterialPreset(&gOn.artifacts.bhc, BhcMaterialPreset::SteelCopper);
+        const QString outDir = tmp.filePath(QStringLiteral("g4_on_steel80"));
+        ASSERT_TRUE(exportAsLegacy(gOn, outDir).ok);
+
+        const auto resSame = be->reconstructVolumeBatch(info, gOn, roi, {}, air, makeExp(outDir),
+                                                        HardwareProfile::CpuOnly, ov, nullptr, nullptr);
+        EXPECT_TRUE(resSame.ok) << resSame.errorText.toStdString();
+        EXPECT_EQ(resSame.slicesWritten, 0);
+        EXPECT_EQ(resSame.slicesSkipped, 6);
+
+        // Group 6 safety guard: flipping BHC OFF while keeping SteelCopper 80% MUST NOT reuse BHC-ON output!
+        ReconGeometry gOffSamePreset = gOn;
+        gOffSamePreset.artifacts.bhc.enabled = false;
+        const auto resCross = be->reconstructVolumeBatch(info, gOffSamePreset, roi, {}, air, makeExp(outDir),
+                                                         HardwareProfile::CpuOnly, ov, nullptr, nullptr);
+        EXPECT_FALSE(resCross.ok) << "Legacy disabled-BHC fallback must NEVER accept BHC-enabled metadata";
+        EXPECT_EQ(resCross.slicesWritten, 0);
+        EXPECT_EQ(resCross.slicesSkipped, 0);
+    }
+
+    // Group 5: BHC ON + SteelCopper + manual 0% -> MUST reject (legacy ran 80%, new runs 0%)!
+    {
+        ReconGeometry gOnZero = baseG;
+        gOnZero.artifacts.bhc.enabled = true;
+        gOnZero.artifacts.bhc.method = BeamHardeningMethod::SingleMaterialPoly;
+        gOnZero.artifacts.bhc.preset = BhcMaterialPreset::SteelCopper;
+        gOnZero.artifacts.bhc.strengthPct = 0.0;
+        bhcStrengthToPolyCoeffs(0.0, gOnZero.artifacts.bhc.polyCoeffs);
+
+        const QString outDir = tmp.filePath(QStringLiteral("g5_on_steel0"));
+        ASSERT_TRUE(exportAsLegacy(gOnZero, outDir).ok);
+        const std::vector<float> legacyVol = loadAllSlices(outDir, QStringLiteral("slice_"));
+        float maxDiff = 0.0f;
+        for (std::size_t i = 0; i < legacyVol.size(); ++i) maxDiff = std::max(maxDiff, std::abs(legacyVol[i] - freshOffVol[i]));
+        EXPECT_GT(maxDiff, 1e-3f) << "Legacy SteelCopper+0% applied 80% BHC and must differ from 0% BHC";
+
+        const QString metaPath = QDir(outDir).filePath(QStringLiteral("recon_metadata.json"));
+        QFile mfBefore(metaPath);
+        ASSERT_TRUE(mfBefore.open(QIODevice::ReadOnly));
+        const QByteArray metaBytesBefore = mfBefore.readAll();
+        mfBefore.close();
+
+        const auto res = be->reconstructVolumeBatch(info, gOnZero, roi, {}, air, makeExp(outDir),
+                                                    HardwareProfile::CpuOnly, ov, nullptr, nullptr);
+        EXPECT_FALSE(res.ok) << "Enabled SteelCopper + manual 0% MUST reject legacy 80%-BHC V4 metadata";
+        EXPECT_EQ(res.slicesWritten, 0);
+        EXPECT_EQ(res.slicesSkipped, 0);
+
+        QFile mfAfter(metaPath);
+        ASSERT_TRUE(mfAfter.open(QIODevice::ReadOnly));
+        EXPECT_EQ(mfAfter.readAll(), metaBytesBefore) << "Rejected resume must leave recon_metadata.json untouched";
+    }
+}
+
 } // namespace ct::recon

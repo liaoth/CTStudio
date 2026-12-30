@@ -84,6 +84,20 @@ void resolveEffectiveBhcPolyCoeffs(const BeamHardeningConfig &cfg, double outCoe
     bhcStrengthToPolyCoeffs(cfg.strengthPct, outCoeffs);
 }
 
+void resolveLegacyDisabledBhcPolyCoeffs(const BeamHardeningConfig &cfg, double outCoeffs[3]) noexcept {
+    const bool polyNonIdentity = std::abs(cfg.polyCoeffs[0] - 1.0) > 1e-7 ||
+                                 std::abs(cfg.polyCoeffs[1]) > 1e-7 || std::abs(cfg.polyCoeffs[2]) > 1e-7;
+    if (cfg.preset == BhcMaterialPreset::Custom || (polyNonIdentity && cfg.strengthPct <= 1e-6)) {
+        for (int i = 0; i < 3; ++i) outCoeffs[i] = cfg.polyCoeffs[i];
+    } else if (cfg.strengthPct > 1e-6) {
+        bhcStrengthToPolyCoeffs(cfg.strengthPct, outCoeffs);
+    } else if (cfg.preset != BhcMaterialPreset::None) {
+        bhcStrengthToPolyCoeffs(bhcPresetDefaultStrengthPct(cfg.preset), outCoeffs);
+    } else {
+        for (int i = 0; i < 3; ++i) outCoeffs[i] = cfg.polyCoeffs[i];
+    }
+}
+
 double evaluateSliceCuppingMetric(const std::vector<float> &slice, int w, int h,
                                   double *signedRimMinusCoreOut) {
     if (signedRimMinusCoreOut) *signedRimMinusCoreOut = 0.0;
