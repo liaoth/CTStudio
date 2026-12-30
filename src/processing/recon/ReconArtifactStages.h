@@ -42,6 +42,18 @@ bool applyRingRemovalToSlab(float *projBlock,
                             const RingRemovalConfig &cfg,
                             QString *error = nullptr);
 
+// Computes the 2D horizontal median-residual stripe correction image from an accumulated
+// sum of `numViews` attenuation frames (size `rows * cols`):
+//   delta(r, c) = clamp(strength, 0, 1) * (mean(r, c) - median_{k in [c-rad, c+rad]} mean(r, k))
+// where `rad = clamp(radiusPx, 1, 32)`. Callers retain their own frame-loading and caching.
+void computeHorizontalStripeDeltaFromSumImage(const std::vector<double> &sumImage,
+                                              int numViews,
+                                              int rows,
+                                              int cols,
+                                              int radiusPx,
+                                              double strength,
+                                              std::vector<float> *outStripeDelta);
+
 // Applies configured single-material polynomial beam hardening correction
 // p' = c0 * p + c1 * p^2 + c2 * p^3 to [numViews * slabRows * detCols].
 bool applyBeamHardeningToSlab(float *projBlock,

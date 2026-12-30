@@ -13125,4 +13125,773 @@ TEST(CtReconStreaming, SessionV1HelicalPreviewBhcZeroPercentCustomAndRarParityWi
     EXPECT_TRUE(partRes.deferredArtifacts.join(QStringLiteral(", ")).contains(QStringLiteral("52/72")));
 }
 
+TEST(CtReconStreaming, LegacyBhcCheckpointFixturesRejectMixedResumeWhilePreservingOffBhcAndSameVersionParity) {
+    // Reproduces legacy (bdda95ea) v8 checkpoints & V5 offline metadata where BHC effective-coefficient
+    // resolution differed from current semantics (e.g. SingleMaterialPoly with preset=None, strengthPct=80,
+    // polyCoeffs=(1,0,0) or Plastic/Composite 25% rounded c2=0.0019, or offline SteelCopper 0%).
+    // Verifies:
+    //  1) Legacy v8 Helical partial-slab (2/12) & TX (+10 mm) BHC-enabled checkpoints are rejected fail-closed
+    //     (Conflict, publishable=false) instead of mixing 0% and 80% BHC slabs.
+    //  2) Same-version pause/resume with BHC enabled recovers cleanly and matches fresh 80% BHC pixel-for-pixel.
+    //  3) Legacy v8 BHC-OFF checkpoints keep exact digest compatibility and resume cleanly.
+    //  4) Offline Unified LEAP resume rejects legacy V5 BHC-enabled metadata while keeping V5 BHC-OFF compatible.
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    QString err;
+
+    auto hashStr = [](QCryptographicHash &h, const QString &s) {
+        const QByteArray utf = s.toUtf8();
+        const std::uint32_t len = static_cast<std::uint32_t>(utf.size());
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&len), sizeof(len)));
+        if (!utf.isEmpty()) h.addData(utf);
+    };
+    auto hashI64 = [](QCryptographicHash &h, qint64 v) {
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&v), sizeof(v)));
+    };
+    auto hashF64Bits = [](QCryptographicHash &h, double v) {
+        if (v == 0.0) v = 0.0;
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &v, sizeof(bits));
+        h.addData(QByteArrayView(reinterpret_cast<const char *>(&bits), sizeof(bits)));
+    };
+    // Exact pre-fix (bdda95ea) v8 digest byte stream (NO bhc-effective-poly/v2 suffix)
+    auto computeLegacyV8Digest = [&](const ReconSessionHeader &header, const ReconRoiBox &roi,
+                                     const IncrementalSessionOptions &opts) -> QString {
+        ReconGeometry g = header.toBaseReconGeometry();
+        if (std::isfinite(opts.voxelWidthOverrideMm) && opts.voxelWidthOverrideMm > 1e-6) {
+            g.voxelWidthMm = opts.voxelWidthOverrideMm;
+            g.voxelHeightMm = (std::isfinite(opts.voxelHeightOverrideMm) && opts.voxelHeightOverrideMm > 1e-6)
+                                  ? opts.voxelHeightOverrideMm : opts.voxelWidthOverrideMm;
+        } else if (std::isfinite(opts.voxelHeightOverrideMm) && opts.voxelHeightOverrideMm > 1e-6) {
+            g.voxelHeightMm = opts.voxelHeightOverrideMm;
+        }
+        QCryptographicHash h(QCryptographicHash::Sha256);
+        hashStr(h, QStringLiteral("ctstudio-incremental-options-digest/v8"));
+        hashStr(h, QStringLiteral("recon-coord-mapping/v2-helical-ccw-grid-anchored"));
+        hashStr(h, QStringLiteral("cbct-weighting/v3-view1-seam-provenance"));
+        hashStr(h, QStringLiteral("helical-vcenter/v1-principal-point-y"));
+        hashStr(h, QStringLiteral("center-policy/v1-acq-geometry-direct"));
+        hashStr(h, header.runId);
+        hashStr(h, header.rawSessionSha256.trimmed().toLower());
+        hashStr(h, header.geomCalibVersion);
+        hashI64(h, static_cast<int>(header.modality));
+        hashI64(h, static_cast<int>(header.rotationDir));
+        hashF64Bits(h, header.plannedAngularSpanDeg);
+        hashI64(h, static_cast<int>(opts.centerPolicy));
+        hashI64(h, opts.hasManualUCorOverride ? 1 : 0);
+        if (opts.hasManualUCorOverride) hashF64Bits(h, opts.manualUCorOverridePx);
+        hashI64(h, opts.hasManualVCenterOverride ? 1 : 0);
+        if (opts.hasManualVCenterOverride) hashF64Bits(h, opts.manualVCenterOverridePx);
+        hashI64(h, opts.allowZeroRayUncoveredSlices ? 1 : 0);
+        hashF64Bits(h, header.detector.principalPointOutputX);
+        hashF64Bits(h, header.detector.principalPointOutputY);
+        hashF64Bits(h, header.detector.corResidualPx);
+        hashI64(h, header.detector.principalPointDerivedFromRawSize ? 1 : 0);
+        hashI64(h, header.helical.enabled ? 1 : 0);
+        if (header.helical.enabled) {
+            hashI64(h, static_cast<int>(header.helical.helicalDir));
+            hashI64(h, static_cast<int>(header.helical.zReferenceConvention));
+            hashI64(h, header.helical.szToObjectZSign);
+        }
+        hashStr(h, makeReconRoiSignature(roi, g));
+        hashF64Bits(h, header.txOffset.effectiveTauMm());
+        hashI64(h, static_cast<int>(opts.filterKernel));
+        hashI64(h, static_cast<int>(opts.projectorModel));
+        hashI64(h, static_cast<int>(opts.shortScanMode));
+        hashI64(h, static_cast<int>(opts.exportOpts.bitDepth));
+        hashStr(h, opts.exportOpts.filePrefix);
+        hashI64(h, opts.exportOpts.autoEstimateWindow ? 1 : 0);
+        if (!opts.exportOpts.autoEstimateWindow) {
+            hashF64Bits(h, static_cast<double>(opts.exportOpts.floatMin));
+            hashF64Bits(h, static_cast<double>(opts.exportOpts.floatMax));
+        }
+        hashI64(h, static_cast<int>(opts.exportOpts.backend));
+        hashI64(h, opts.artifacts.ring.enabled ? 1 : 0);
+        hashI64(h, static_cast<int>(opts.artifacts.ring.method));
+        hashF64Bits(h, opts.artifacts.ring.strength);
+        hashI64(h, opts.artifacts.ring.radiusPx);
+        hashI64(h, opts.artifacts.ring.iterations);
+        hashI64(h, opts.artifacts.bhc.enabled ? 1 : 0);
+        hashI64(h, static_cast<int>(opts.artifacts.bhc.method));
+        hashI64(h, static_cast<int>(opts.artifacts.bhc.preset));
+        hashF64Bits(h, opts.artifacts.bhc.strengthPct);
+        hashF64Bits(h, opts.artifacts.bhc.polyCoeffs[0]);
+        hashF64Bits(h, opts.artifacts.bhc.polyCoeffs[1]);
+        hashF64Bits(h, opts.artifacts.bhc.polyCoeffs[2]);
+        hashI64(h, opts.artifacts.bhc.dualAutoThreshold ? 1 : 0);
+        hashF64Bits(h, opts.artifacts.bhc.dualHighDensityThreshold);
+        hashI64(h, opts.artifacts.bhc.dualIterations);
+        hashI64(h, opts.artifacts.mar.enabled ? 1 : 0);
+        hashI64(h, static_cast<int>(opts.artifacts.mar.method));
+        hashI64(h, opts.artifacts.mar.autoThreshold ? 1 : 0);
+        hashF64Bits(h, opts.artifacts.mar.metalThreshold);
+        hashF64Bits(h, opts.artifacts.mar.strengthPct);
+        hashI64(h, opts.artifacts.mar.dilationPx);
+        hashI64(h, opts.enableProvisionalPreviewBeforeCor ? 1 : 0);
+        hashI64(h, opts.executeDeferredStage2InFinalize ? 1 : 0);
+        hashF64Bits(h, opts.autoCorSearchRangePx);
+        hashF64Bits(h, opts.autoCorFineStepPx);
+        hashF64Bits(h, opts.corReuseTolerancePx);
+        hashI64(h, static_cast<qint64>(opts.historicalCorRecords.size()));
+        for (const auto &hr : opts.historicalCorRecords) {
+            hashI64(h, hr.valid ? 1 : 0);
+            hashStr(h, hr.sourceRunId);
+            hashStr(h, hr.geomCalibVersion);
+            hashI64(h, static_cast<int>(hr.modality));
+            hashStr(h, hr.detectorModel);
+            hashStr(h, hr.detectorModeId);
+            hashI64(h, hr.binX);
+            hashI64(h, hr.binY);
+            hashF64Bits(h, hr.verifiedCorResidualMm);
+            hashF64Bits(h, hr.confidence);
+        }
+        return QString::fromLatin1(h.result().toHex());
+    };
+
+    auto rewriteCheckpointParamDigest = [](const QString &ckDir, const QString &newDigest) {
+        const QString jsonPath = QDir(ckDir).filePath(QStringLiteral("checkpoint.json"));
+        QFile f(jsonPath);
+        ASSERT_TRUE(f.open(QIODevice::ReadOnly));
+        QJsonObject obj = QJsonDocument::fromJson(f.readAll()).object();
+        f.close();
+        obj.insert(QStringLiteral("paramDigestSha256"), newDigest);
+        ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        f.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+        f.close();
+    };
+    auto maxAbsDiff = [](const std::vector<float> &a, const std::vector<float> &b) -> float {
+        float m = 0.0f;
+        for (std::size_t i = 0; i < std::min(a.size(), b.size()); ++i) m = std::max(m, std::abs(a[i] - b[i]));
+        return m;
+    };
+
+    // ------------------------------------------------------------------------
+    // Part 1: Helical partial-slab (2/12) fixtures (exact 72-frame 48x32 geometry)
+    // ------------------------------------------------------------------------
+    {
+        constexpr int detCols = 48, detRows = 32, totalFrames = 72, projsPerTurn = 36;
+        constexpr double sod = 200.0, sdd = 400.0, psize = 1.0, vox = 0.5, pitch = 12.0;
+        constexpr double dzStep = pitch / static_cast<double>(projsPerTurn);
+        constexpr double szOrigin = 100.0, dzOrigin = 102.0;
+        const ReconRoiBox hRoi{-8.0, 8.0, -8.0, 8.0, 8.0, 14.0}; // 32x32x12
+        const int hNz = hRoi.nz(vox);
+        ASSERT_EQ(hNz, 12);
+
+        struct Sphere { double cx, cy, cz, r, mu; };
+        const std::vector<Sphere> spheres = {{-3.0, 1.5, 11.0, 2.8, 0.24}, {3.2, -2.0, 11.0, 1.5, 0.16}};
+        auto raySphereChord = [](double ox, double oy, double oz, double dx, double dy, double dz, const Sphere &s) -> double {
+            const double ex = ox - s.cx, ey = oy - s.cy, ez = oz - s.cz;
+            const double b = ex * dx + ey * dy + ez * dz;
+            const double c = ex * ex + ey * ey + ez * ez - s.r * s.r;
+            const double disc = b * b - c;
+            return (disc > 0.0) ? (2.0 * std::sqrt(disc)) : 0.0;
+        };
+
+        std::vector<std::vector<float>> frames(static_cast<std::size_t>(totalFrames),
+                                               std::vector<float>(static_cast<std::size_t>(detRows) * detCols, 0.0f));
+        const double uMid = 0.5 * (detCols - 1), vMid = 0.5 * (detRows - 1);
+        for (int k = 0; k < totalFrames; ++k) {
+            const double angRad = (360.0 * static_cast<double>(k) / static_cast<double>(projsPerTurn)) * kPi / 180.0;
+            const double zSrc = dzStep * static_cast<double>(k);
+            const double ca = std::cos(angRad), sa = std::sin(angRad);
+            const double sx = sod * ca, sy = sod * sa;
+            for (int r = 0; r < detRows; ++r) {
+                const double dv = (static_cast<double>(r) - vMid) * psize;
+                for (int c = 0; c < detCols; ++c) {
+                    const double du = (static_cast<double>(c) - uMid) * psize;
+                    const double px = (sod - sdd) * ca - du * sa, py = (sod - sdd) * sa + du * ca, pz = zSrc + dv;
+                    double rx = px - sx, ry = py - sy, rz = pz - zSrc;
+                    const double rn = std::sqrt(rx * rx + ry * ry + rz * rz);
+                    rx /= rn; ry /= rn; rz /= rn;
+                    double li = 0.0;
+                    for (const auto &sp : spheres) li += sp.mu * raySphereChord(sx, sy, zSrc, rx, ry, rz, sp);
+                    frames[static_cast<std::size_t>(k)][static_cast<std::size_t>(r) * detCols + c] = static_cast<float>(li);
+                }
+            }
+        }
+
+        auto initHelicalArchive = [&](const QString &dirPath, const QString &runId, SessionWriterHelper *wOut) {
+            ASSERT_TRUE(QDir().mkpath(dirPath));
+            ReconGeometry g;
+            g.modality = ReconModality::Helical; g.sodMm = sod; g.sddMm = sdd;
+            g.detCols = detCols; g.detRows = detRows;
+            g.pixelWidthMm = psize; g.pixelHeightMm = psize; g.voxelWidthMm = vox; g.voxelHeightMm = vox;
+            g.uCorPx = uMid; g.vCenterPx = vMid; g.rotationDir = RotationDirection::Clockwise;
+            QJsonObject sess = buildCbctSessionJson(runId, g, totalFrames, projsPerTurn, 720.0);
+            sess.insert(QStringLiteral("scanKind"), QStringLiteral("HelicalCBCT"));
+            QJsonObject traj = sess.value(QStringLiteral("plannedTrajectory")).toObject();
+            traj.insert(QStringLiteral("helical"), QJsonObject{
+                {QStringLiteral("enabled"), true}, {QStringLiteral("plannedPitchMmPerTurn"), pitch},
+                {QStringLiteral("plannedTurns"), 2.0}, {QStringLiteral("helicalDir"), QStringLiteral("Upward")},
+                {QStringLiteral("zReferenceConvention"), QStringLiteral("FirstFrame")},
+                {QStringLiteral("szOriginMm"), szOrigin}, {QStringLiteral("dzOriginMm"), dzOrigin},
+                {QStringLiteral("szToObjectZSign"), 1}});
+            sess.insert(QStringLiteral("plannedTrajectory"), traj);
+            wOut->runDir = dirPath;
+            wOut->writeSessionJson(sess);
+        };
+        auto appendHelFrames = [&](SessionWriterHelper &w, int fromK, int toK, bool finalize) {
+            for (int k = fromK; k < toK; ++k) {
+                const double angDeg = 360.0 * static_cast<double>(k) / static_cast<double>(projsPerTurn);
+                const double sz = szOrigin + dzStep * static_cast<double>(k);
+                const double dz = dzOrigin + dzStep * static_cast<double>(k);
+                w.appendProjectionFloat32Raw(k + 1, frames[static_cast<std::size_t>(k)], detCols, detRows, angDeg, sz, dz, 0.0);
+            }
+            if (finalize) w.writeFinalJson(QStringLiteral("Completed"), totalFrames, true);
+        };
+
+        auto makeHelOpts = [](const QString &outDir, const QString &tid, bool bhcOn,
+                              BhcMaterialPreset preset, double strengthPct,
+                              double c0 = 1.0, double c1 = 0.0, double c2 = 0.0) {
+            IncrementalSessionOptions o;
+            o.hardwareProfile = HardwareProfile::CpuOnly;
+            o.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+            o.taskId = tid;
+            o.voxelWidthOverrideMm = vox;
+            o.voxelHeightOverrideMm = vox;
+            o.maxResidentVolumeBytesOverride = 4096; // 1 slice per slab -> 12 slabs
+            o.exportOpts.outputDir = outDir;
+            o.exportOpts.bitDepth = OutputBitDepth::Float32;
+            o.exportOpts.autoEstimateWindow = false;
+            o.artifacts.ring.enabled = false;
+            o.artifacts.bhc.enabled = bhcOn;
+            o.artifacts.bhc.method = bhcOn ? BeamHardeningMethod::SingleMaterialPoly : BeamHardeningMethod::None;
+            o.artifacts.bhc.preset = preset;
+            o.artifacts.bhc.strengthPct = strengthPct;
+            o.artifacts.bhc.polyCoeffs[0] = c0;
+            o.artifacts.bhc.polyCoeffs[1] = c1;
+            o.artifacts.bhc.polyCoeffs[2] = c2;
+            return o;
+        };
+
+        // Build complete archive for fresh baselines
+        const QString hFullDir = tmp.filePath(QStringLiteral("hel_bhc_full"));
+        SessionWriterHelper wFull;
+        initHelicalArchive(hFullDir, QStringLiteral("hel-bhc-legacy-fix"), &wFull);
+        appendHelFrames(wFull, 0, totalFrames, true);
+
+        auto runFreshHel = [&](const IncrementalSessionOptions &o, std::vector<std::vector<float>> *slicesOut) {
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(hFullDir, &err)) << err.toStdString();
+            HelicalIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, hRoi, o, &err)) << err.toStdString();
+            ASSERT_EQ(s.progress().totalSlabs, 12);
+            ASSERT_TRUE(s.stepIncremental().ok);
+            const auto fin = s.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            slicesOut->resize(static_cast<std::size_t>(hNz));
+            for (int z = 0; z < hNz; ++z) ASSERT_TRUE(s.copySliceFloat32(z, &(*slicesOut)[static_cast<std::size_t>(z)]));
+        };
+
+        const auto hOptsOff = makeHelOpts(tmp.filePath(QStringLiteral("h_fresh_off")), QStringLiteral("h_fresh_off"),
+                                          false, BhcMaterialPreset::None, 0.0);
+        const auto hOpts80Api = makeHelOpts(tmp.filePath(QStringLiteral("h_fresh_80")), QStringLiteral("h_fresh_80"),
+                                            true, BhcMaterialPreset::None, 80.0, 1.0, 0.0, 0.0);
+        const auto hOptsPlastic = makeHelOpts(tmp.filePath(QStringLiteral("h_fresh_pl")), QStringLiteral("h_fresh_pl"),
+                                              true, BhcMaterialPreset::PlasticComposite, 25.0, 1.0, 0.0625, 0.0019);
+
+        // Verify digest backward-compat (BHC OFF identical to legacy v8; BHC ON differs from legacy v8)
+        {
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(hFullDir, &err)) << err.toStdString();
+            EXPECT_EQ(computeLegacyV8Digest(src->header(), hRoi, hOptsOff),
+                      computeReconOptionsDigestSha256(src->header(), hRoi, hOptsOff))
+                << "BHC-OFF digest must remain byte-for-byte compatible with legacy v8";
+            EXPECT_NE(computeLegacyV8Digest(src->header(), hRoi, hOpts80Api),
+                      computeReconOptionsDigestSha256(src->header(), hRoi, hOpts80Api))
+                << "BHC-ON digest must diverge from legacy v8 to prevent mixed-BHC resume";
+            EXPECT_NE(computeLegacyV8Digest(src->header(), hRoi, hOptsPlastic),
+                      computeReconOptionsDigestSha256(src->header(), hRoi, hOptsPlastic));
+        }
+
+        std::vector<std::vector<float>> refHelOff, refHel80;
+        runFreshHel(hOptsOff, &refHelOff);
+        runFreshHel(hOpts80Api, &refHel80);
+        EXPECT_GT(maxAbsDiff(refHel80[6], refHelOff[6]), 5e-4f)
+            << "New 80% strengthPct with poly=(1,0,0) must apply 80% BHC vs 0% baseline";
+
+        // Helper: create a real paused Helical checkpoint after >=2 and <12 completed slabs
+        auto createPausedHelPartial = [&](const QString &archDir,
+                                          const IncrementalSessionOptions &pauseOpts,
+                                          int *completedOut, QString *ckDirOut) {
+            SessionWriterHelper w;
+            initHelicalArchive(archDir, QStringLiteral("hel-bhc-legacy-fix"), &w);
+            int committed = 0;
+            appendHelFrames(w, 0, 20, false);
+            committed = 20;
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(archDir, &err)) << err.toStdString();
+            HelicalIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, hRoi, pauseOpts, &err)) << err.toStdString();
+            ASSERT_EQ(s.progress().totalSlabs, 12);
+            while (committed < totalFrames && s.progress().completedSlabs < 2) {
+                appendHelFrames(w, committed, committed + 1, false);
+                ++committed;
+                ASSERT_TRUE(s.stepIncremental().ok);
+            }
+            ASSERT_GE(s.progress().completedSlabs, 2);
+            ASSERT_LT(s.progress().completedSlabs, 12);
+            s.requestPause(QStringLiteral("Pause at partial slabs"));
+            const auto stP = s.stepIncremental();
+            ASSERT_TRUE(stP.ok && stP.state == SessionRunState::Paused);
+            ASSERT_TRUE(s.pauseStatus().checkpointPersisted);
+            *completedOut = s.progress().completedSlabs;
+            *ckDirOut = s.pauseStatus().taskCheckpointDir;
+            // Finish committing remaining frames so resume sees full archive
+            appendHelFrames(w, committed, totalFrames, true);
+        };
+
+        // 1a) Legacy v8 Helical partial-slab fixture (0%-BHC slabs on disk + legacy v8 digest for 80% BHC) -> REJECTED!
+        {
+            const QString archDir = tmp.filePath(QStringLiteral("hel_leg_80_arch"));
+            const QString outDir = tmp.filePath(QStringLiteral("hel_leg_80_out"));
+            int doneSlabs = 0; QString ckDir;
+            const auto legacyBuildOpts = makeHelOpts(outDir, QStringLiteral("leg_h80"), false, BhcMaterialPreset::None, 0.0);
+            createPausedHelPartial(archDir, legacyBuildOpts, &doneSlabs, &ckDir);
+
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(archDir, &err)) << err.toStdString();
+            const auto resumeOpts = makeHelOpts(outDir, QStringLiteral("leg_h80"), true, BhcMaterialPreset::None, 80.0, 1.0, 0.0, 0.0);
+            rewriteCheckpointParamDigest(ckDir, computeLegacyV8Digest(src->header(), hRoi, resumeOpts));
+
+            HelicalIncrementalReconSession sNew;
+            QString openErr;
+            EXPECT_FALSE(sNew.open(src, hRoi, resumeOpts, &openErr))
+                << "Legacy v8 Helical BHC checkpoint MUST be rejected to avoid mixing 0% and 80% slabs";
+            EXPECT_EQ(sNew.state(), SessionRunState::Conflict);
+            EXPECT_FALSE(openErr.isEmpty());
+            const auto fin = sNew.finalizeAndVerify();
+            EXPECT_FALSE(fin.ok);
+            EXPECT_FALSE(fin.publishable);
+        }
+
+        // 1b) Legacy v8 Plastic/Composite 25% (c2=0.0019) Helical fixture -> REJECTED!
+        {
+            const QString archDir = tmp.filePath(QStringLiteral("hel_leg_pl_arch"));
+            const QString outDir = tmp.filePath(QStringLiteral("hel_leg_pl_out"));
+            int doneSlabs = 0; QString ckDir;
+            const auto legacyBuildOpts = makeHelOpts(outDir, QStringLiteral("leg_hpl"), false, BhcMaterialPreset::None, 0.0);
+            createPausedHelPartial(archDir, legacyBuildOpts, &doneSlabs, &ckDir);
+
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(archDir, &err)) << err.toStdString();
+            const auto resumeOpts = makeHelOpts(outDir, QStringLiteral("leg_hpl"), true,
+                                                BhcMaterialPreset::PlasticComposite, 25.0, 1.0, 0.0625, 0.0019);
+            rewriteCheckpointParamDigest(ckDir, computeLegacyV8Digest(src->header(), hRoi, resumeOpts));
+
+            HelicalIncrementalReconSession sNew;
+            QString openErr;
+            EXPECT_FALSE(sNew.open(src, hRoi, resumeOpts, &openErr));
+            EXPECT_EQ(sNew.state(), SessionRunState::Conflict);
+            EXPECT_FALSE(sNew.finalizeAndVerify().publishable);
+        }
+
+        // 1c) Same-version Helical partial-slab pause/resume with BHC 80% -> SUCCEEDS & matches fresh 80% exactly!
+        {
+            const QString archDir = tmp.filePath(QStringLiteral("hel_same_80_arch"));
+            const QString outDir = tmp.filePath(QStringLiteral("hel_same_80_out"));
+            int doneSlabs = 0; QString ckDir;
+            const auto opts80 = makeHelOpts(outDir, QStringLiteral("same_h80"), true, BhcMaterialPreset::None, 80.0, 1.0, 0.0, 0.0);
+            createPausedHelPartial(archDir, opts80, &doneSlabs, &ckDir);
+
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(archDir, &err)) << err.toStdString();
+            HelicalIncrementalReconSession sRes;
+            ASSERT_TRUE(sRes.open(src, hRoi, opts80, &err)) << err.toStdString();
+            EXPECT_TRUE(sRes.pauseStatus().checkpointPersisted);
+            EXPECT_EQ(sRes.progress().completedSlabs, doneSlabs);
+            ASSERT_TRUE(sRes.stepIncremental().ok);
+            const auto fin = sRes.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            for (int z = 0; z < hNz; ++z) {
+                std::vector<float> sl;
+                ASSERT_TRUE(sRes.copySliceFloat32(z, &sl));
+                EXPECT_LE(maxAbsDiff(sl, refHel80[static_cast<std::size_t>(z)]), 1e-5f)
+                    << "Same-version BHC-80% resumed Helical slice " << z << " drifted from fresh";
+            }
+        }
+
+        // 1d) Legacy v8 BHC-OFF Helical partial-slab checkpoint -> COMPATIBLE & matches fresh BHC-OFF!
+        {
+            const QString archDir = tmp.filePath(QStringLiteral("hel_off_compat_arch"));
+            const QString outDir = tmp.filePath(QStringLiteral("hel_off_compat_out"));
+            int doneSlabs = 0; QString ckDir;
+            const auto optsOff = makeHelOpts(outDir, QStringLiteral("compat_hoff"), false, BhcMaterialPreset::None, 0.0);
+            createPausedHelPartial(archDir, optsOff, &doneSlabs, &ckDir);
+
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(archDir, &err)) << err.toStdString();
+            rewriteCheckpointParamDigest(ckDir, computeLegacyV8Digest(src->header(), hRoi, optsOff));
+
+            HelicalIncrementalReconSession sRes;
+            ASSERT_TRUE(sRes.open(src, hRoi, optsOff, &err)) << err.toStdString();
+            EXPECT_TRUE(sRes.pauseStatus().checkpointPersisted);
+            EXPECT_EQ(sRes.progress().completedSlabs, doneSlabs);
+            ASSERT_TRUE(sRes.stepIncremental().ok);
+            const auto fin = sRes.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            for (int z = 0; z < hNz; ++z) {
+                std::vector<float> sl;
+                ASSERT_TRUE(sRes.copySliceFloat32(z, &sl));
+                EXPECT_LE(maxAbsDiff(sl, refHelOff[static_cast<std::size_t>(z)]), 1e-5f);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Part 2: TX (+10 mm) legacy v8 BHC fixture rejection, same-version parity & BHC-OFF compat
+    // ------------------------------------------------------------------------
+    {
+        ReconGeometry gTx;
+        gTx.modality = ReconModality::ConeBeam;
+        gTx.sodMm = 200.0; gTx.sddMm = 400.0;
+        gTx.detRows = 48; gTx.detCols = 80;
+        gTx.pixelWidthMm = 1.0; gTx.pixelHeightMm = 1.0;
+        gTx.voxelWidthMm = 0.5; gTx.voxelHeightMm = 0.5;
+        gTx.uCorPx = 39.5; gTx.vCenterPx = 23.5;
+        gTx.startAngleDeg = 0.0; gTx.angularSpanDeg = 360.0;
+        gTx.totalFrames = 48; gTx.projsPerTurn = 48;
+        gTx.txOffset.enabled = true; gTx.txOffset.txCenterMm = 120.0; gTx.txOffset.txActualMm = 130.0;
+        gTx.txOffset.txSignToDetectorU = 1; gTx.offsetScan = true;
+        const ReconRoiBox txRoi{-20.0, 20.0, -20.0, 20.0, -3.0, 3.0}; // 80x80x12
+        const int txNx = txRoi.nx(0.5), txNy = txRoi.ny(0.5), txNz = txRoi.nz(0.5);
+        ASSERT_EQ(txNz, 12);
+
+        const std::vector<float> txPh = makeCylinderPinPhantom(txNx, txNy, txNz, txRoi.xMinMm, txRoi.yMinMm, txRoi.zMinMm,
+                                                               0.5, 0.5, 15.0, 5.0, -3.5);
+        LeapReconBackend cpuLeap(/*forceCpu=*/true);
+        const ForwardProjectResult txFp = cpuLeap.forwardProjectVolume(gTx, txRoi, txPh, HardwareProfile::CpuOnly);
+        ASSERT_TRUE(txFp.ok) << txFp.errorText.toStdString();
+        const std::size_t txFrameN = static_cast<std::size_t>(gTx.detRows) * gTx.detCols;
+        const auto txAngles = gTx.effectiveAnglesDeg();
+
+        const QString txDir = tmp.filePath(QStringLiteral("tx_bhc_arch"));
+        ASSERT_TRUE(QDir().mkpath(txDir));
+        SessionWriterHelper wTx{txDir};
+        wTx.writeSessionJson(buildCbctSessionJson(QStringLiteral("tx-bhc-legacy-fix"), gTx, 48, 48, 360.0));
+        for (int i = 0; i < 48; ++i) {
+            std::vector<float> f(txFp.projections.begin() + static_cast<std::size_t>(i) * txFrameN,
+                                 txFp.projections.begin() + static_cast<std::size_t>(i + 1) * txFrameN);
+            wTx.appendProjectionFloat32Raw(i + 1, f, gTx.detCols, gTx.detRows, txAngles[static_cast<std::size_t>(i)], 0.0, 0.0, 130.0);
+        }
+        wTx.writeFinalJson(QStringLiteral("Completed"), 48, true);
+
+        auto makeTxOpts = [](const QString &outDir, const QString &tid, bool bhcOn, double strengthPct) {
+            IncrementalSessionOptions o;
+            o.hardwareProfile = HardwareProfile::CpuOnly;
+            o.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+            o.taskId = tid;
+            o.exportOpts.outputDir = outDir;
+            o.exportOpts.bitDepth = OutputBitDepth::Float32;
+            o.exportOpts.autoEstimateWindow = false;
+            o.artifacts.ring.enabled = false;
+            o.artifacts.bhc.enabled = bhcOn;
+            o.artifacts.bhc.method = bhcOn ? BeamHardeningMethod::SingleMaterialPoly : BeamHardeningMethod::None;
+            o.artifacts.bhc.preset = BhcMaterialPreset::None;
+            o.artifacts.bhc.strengthPct = strengthPct;
+            o.artifacts.bhc.polyCoeffs[0] = 1.0;
+            o.artifacts.bhc.polyCoeffs[1] = 0.0;
+            o.artifacts.bhc.polyCoeffs[2] = 0.0;
+            return o;
+        };
+
+        auto runFreshTx = [&](const IncrementalSessionOptions &o, std::vector<std::vector<float>> *slicesOut) {
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(txDir, &err)) << err.toStdString();
+            LeapIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, txRoi, o, &err)) << err.toStdString();
+            ASSERT_TRUE(s.stepIncremental().ok);
+            const auto fin = s.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            slicesOut->resize(static_cast<std::size_t>(txNz));
+            for (int z = 0; z < txNz; ++z) ASSERT_TRUE(s.copySliceFloat32(z, &(*slicesOut)[static_cast<std::size_t>(z)]));
+        };
+
+        std::vector<std::vector<float>> refTxOff, refTx80;
+        runFreshTx(makeTxOpts(tmp.filePath(QStringLiteral("tx_ref_off")), QStringLiteral("tx_ref_off"), false, 0.0), &refTxOff);
+        runFreshTx(makeTxOpts(tmp.filePath(QStringLiteral("tx_ref_80")), QStringLiteral("tx_ref_80"), true, 80.0), &refTx80);
+        EXPECT_GT(maxAbsDiff(refTx80[6], refTxOff[6]), 1e-3f);
+
+        auto pauseTx = [&](const IncrementalSessionOptions &o, QString *ckDirOut) {
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(txDir, &err)) << err.toStdString();
+            LeapIncrementalReconSession s;
+            ASSERT_TRUE(s.open(src, txRoi, o, &err)) << err.toStdString();
+            ASSERT_TRUE(s.stepIncremental().ok);
+            s.requestPause(QStringLiteral("TX pause"));
+            const auto stP = s.stepIncremental();
+            ASSERT_TRUE(stP.ok && stP.state == SessionRunState::Paused);
+            ASSERT_TRUE(s.pauseStatus().checkpointPersisted);
+            *ckDirOut = s.pauseStatus().taskCheckpointDir;
+        };
+
+        // 2a) Legacy v8 TX +10 mm checkpoint (0%-BHC slab on disk + legacy v8 digest for 80% BHC) -> REJECTED!
+        {
+            const QString outDir = tmp.filePath(QStringLiteral("tx_leg_80"));
+            QString ckDir;
+            pauseTx(makeTxOpts(outDir, QStringLiteral("tx_leg_80"), false, 0.0), &ckDir);
+
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(txDir, &err)) << err.toStdString();
+            const auto resumeOpts = makeTxOpts(outDir, QStringLiteral("tx_leg_80"), true, 80.0);
+            rewriteCheckpointParamDigest(ckDir, computeLegacyV8Digest(src->header(), txRoi, resumeOpts));
+
+            LeapIncrementalReconSession sNew;
+            QString openErr;
+            EXPECT_FALSE(sNew.open(src, txRoi, resumeOpts, &openErr))
+                << "Legacy v8 TX BHC checkpoint MUST be rejected instead of publishing 0%-BHC volume as 80% BHC";
+            EXPECT_EQ(sNew.state(), SessionRunState::Conflict);
+            EXPECT_FALSE(sNew.finalizeAndVerify().publishable);
+        }
+
+        // 2b) Same-version TX +10 mm pause/resume with BHC 80% -> SUCCEEDS & matches fresh 80% exactly!
+        {
+            const QString outDir = tmp.filePath(QStringLiteral("tx_same_80"));
+            const auto opts80 = makeTxOpts(outDir, QStringLiteral("tx_same_80"), true, 80.0);
+            QString ckDir;
+            pauseTx(opts80, &ckDir);
+
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(txDir, &err)) << err.toStdString();
+            LeapIncrementalReconSession sRes;
+            ASSERT_TRUE(sRes.open(src, txRoi, opts80, &err)) << err.toStdString();
+            EXPECT_TRUE(sRes.pauseStatus().checkpointPersisted);
+            EXPECT_EQ(sRes.progress().processedUpToIndex, 48);
+            const auto fin = sRes.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            for (int z = 0; z < txNz; ++z) {
+                std::vector<float> sl;
+                ASSERT_TRUE(sRes.copySliceFloat32(z, &sl));
+                EXPECT_LE(maxAbsDiff(sl, refTx80[static_cast<std::size_t>(z)]), 1e-5f);
+            }
+        }
+
+        // 2c) Legacy v8 TX +10 mm BHC-OFF checkpoint -> COMPATIBLE & matches fresh BHC-OFF!
+        {
+            const QString outDir = tmp.filePath(QStringLiteral("tx_off_compat"));
+            const auto optsOff = makeTxOpts(outDir, QStringLiteral("tx_off_compat"), false, 0.0);
+            QString ckDir;
+            pauseTx(optsOff, &ckDir);
+
+            auto src = std::make_shared<CommittedStreamProjectionSource>();
+            ASSERT_TRUE(src->open(txDir, &err)) << err.toStdString();
+            rewriteCheckpointParamDigest(ckDir, computeLegacyV8Digest(src->header(), txRoi, optsOff));
+
+            LeapIncrementalReconSession sRes;
+            ASSERT_TRUE(sRes.open(src, txRoi, optsOff, &err)) << err.toStdString();
+            EXPECT_TRUE(sRes.pauseStatus().checkpointPersisted);
+            const auto fin = sRes.finalizeAndVerify();
+            ASSERT_TRUE(fin.ok && fin.publishable) << fin.errorText.toStdString();
+            for (int z = 0; z < txNz; ++z) {
+                std::vector<float> sl;
+                ASSERT_TRUE(sRes.copySliceFloat32(z, &sl));
+                EXPECT_LE(maxAbsDiff(sl, refTxOff[static_cast<std::size_t>(z)]), 1e-5f);
+            }
+        }
+
+        // ------------------------------------------------------------------------
+        // Part 3: Offline Unified LEAP resume signature guard (V5 legacy BHC-ON rejected, BHC-OFF compatible)
+        // ------------------------------------------------------------------------
+        {
+            const QString offProjDir = tmp.filePath(QStringLiteral("off_cbct_proj"));
+            ASSERT_TRUE(QDir().mkpath(offProjDir));
+            ReconGeometry gOff = gTx;
+            gOff.txOffset.enabled = false; gOff.txOffset.txActualMm = 120.0; gOff.offsetScan = false;
+            gOff.detRows = 24; gOff.detCols = 32; gOff.uCorPx = 15.5; gOff.vCenterPx = 11.5;
+            gOff.totalFrames = 12; gOff.projsPerTurn = 12; gOff.anglesDeg.clear();
+            const ReconRoiBox offRoi{-6.0, 6.0, -6.0, 6.0, -2.0, 2.0};
+            const int oNx = offRoi.nx(0.5), oNy = offRoi.ny(0.5), oNz = offRoi.nz(0.5);
+            const std::vector<float> oPh = makeCylinderPinPhantom(oNx, oNy, oNz, offRoi.xMinMm, offRoi.yMinMm, offRoi.zMinMm,
+                                                                  0.5, 0.5, 4.5, 1.8, -1.0);
+            const auto oFp = cpuLeap.forwardProjectVolume(gOff, offRoi, oPh, HardwareProfile::CpuOnly);
+            ASSERT_TRUE(oFp.ok) << oFp.errorText.toStdString();
+            const std::size_t oFrameN = static_cast<std::size_t>(gOff.detRows) * gOff.detCols;
+            ReconDatasetInfo oInfo;
+            oInfo.valid = true; oInfo.directory = offProjDir; oInfo.format = helical::ProjectionFormat::RawBinary;
+            gOff.forceRawBinary = true; gOff.rawHeaderBytes = 0; gOff.rawPixelType = helical::RawProjectionPixelType::Float32;
+            gOff.darkFlat.airMode = helical::AirFieldMode::FixedScalar; gOff.darkFlat.airFixedValue = 1.0;
+            for (int i = 0; i < 12; ++i) {
+                const QString p = QDir(offProjDir).filePath(QStringLiteral("proj_%1.raw").arg(i, 4, 10, QLatin1Char('0')));
+                QFile pf(p);
+                ASSERT_TRUE(pf.open(QIODevice::WriteOnly));
+                std::vector<float> raw(oFrameN);
+                for (std::size_t j = 0; j < oFrameN; ++j) {
+                    raw[j] = std::exp(-oFp.projections[static_cast<std::size_t>(i) * oFrameN + j]);
+                }
+                pf.write(reinterpret_cast<const char *>(raw.data()), static_cast<qint64>(oFrameN * sizeof(float)));
+                pf.close();
+                oInfo.framePaths.push_back(p);
+            }
+            const std::vector<float> air(oFrameN, 1.0f);
+
+            ReconGeometry gOffBhc0 = gOff;
+            gOffBhc0.artifacts.bhc.enabled = true;
+            gOffBhc0.artifacts.bhc.method = BeamHardeningMethod::SingleMaterialPoly;
+            gOffBhc0.artifacts.bhc.preset = BhcMaterialPreset::SteelCopper;
+            gOffBhc0.artifacts.bhc.strengthPct = 0.0;
+            gOffBhc0.artifacts.bhc.polyCoeffs[0] = 1.0; gOffBhc0.artifacts.bhc.polyCoeffs[1] = 0.0; gOffBhc0.artifacts.bhc.polyCoeffs[2] = 0.0;
+
+            const QString offOut = tmp.filePath(QStringLiteral("off_cbct_out"));
+            ReconExportOptions eo;
+            eo.outputDir = offOut; eo.bitDepth = OutputBitDepth::Float32;
+            eo.autoEstimateWindow = false; eo.skipExistingSlabs = true; eo.writeMetadataJson = true;
+            const auto b1 = cpuLeap.reconstructVolumeBatch(oInfo, gOffBhc0, offRoi, {}, air, eo, HardwareProfile::CpuOnly, {}, nullptr, nullptr);
+            ASSERT_TRUE(b1.ok) << b1.errorText.toStdString();
+
+            // Same-version BHC-ON offline resume succeeds cleanly
+            const auto bSame = cpuLeap.reconstructVolumeBatch(oInfo, gOffBhc0, offRoi, {}, air, eo, HardwareProfile::CpuOnly, {}, nullptr, nullptr);
+            ASSERT_TRUE(bSame.ok) << bSame.errorText.toStdString();
+            EXPECT_EQ(bSame.slicesSkipped, oNz);
+
+            // Exact pre-fix (bdda95ea) CTStudioUnifiedReconJobV5 signature (NO bhc-effective-poly/v2)
+            auto computeLegacyV5UnifiedSig = [&](const ReconGeometry &g, const QString &backendName) -> QString {
+                bool allOk = false;
+                const QString cDig = computeOrderedProjectionContentDigest(oInfo, g, &allOk);
+                QCryptographicHash h(QCryptographicHash::Sha256);
+                auto addDbl = [&](double v) {
+                    const qint64 scaled = static_cast<qint64>(std::llround(v * 1e6));
+                    h.addData(QByteArrayView(reinterpret_cast<const char *>(&scaled), sizeof(scaled)));
+                };
+                auto addInt = [&](int v) {
+                    const qint32 iv = static_cast<qint32>(v);
+                    h.addData(QByteArrayView(reinterpret_cast<const char *>(&iv), sizeof(iv)));
+                };
+                auto fieldDig = [](const std::vector<float> &fld) -> QString {
+                    QCryptographicHash fh(QCryptographicHash::Sha256);
+                    const std::uint64_t cnt = static_cast<std::uint64_t>(fld.size());
+                    fh.addData(QByteArrayView(reinterpret_cast<const char *>(&cnt), sizeof(cnt)));
+                    for (float raw : fld) {
+                        float v = std::isfinite(raw) ? raw : 0.0f;
+                        if (v == 0.0f) v = 0.0f;
+                        fh.addData(QByteArrayView(reinterpret_cast<const char *>(&v), sizeof(v)));
+                    }
+                    return QString::fromLatin1(fh.result().toHex());
+                };
+                auto angDig = [](const std::vector<double> &angs) -> QString {
+                    QCryptographicHash ah(QCryptographicHash::Sha256);
+                    const std::uint64_t cnt = static_cast<std::uint64_t>(angs.size());
+                    ah.addData(QByteArrayView(reinterpret_cast<const char *>(&cnt), sizeof(cnt)));
+                    for (double a : angs) {
+                        const qint64 sc = static_cast<qint64>(std::llround(a * 1e6));
+                        ah.addData(QByteArrayView(reinterpret_cast<const char *>(&sc), sizeof(sc)));
+                    }
+                    return QString::fromLatin1(ah.result().toHex());
+                };
+                hashStr(h, QStringLiteral("CTStudioUnifiedReconJobV5"));
+                addInt(static_cast<int>(g.modality));
+                hashStr(h, backendName);
+                hashStr(h, QDir::cleanPath(oInfo.directory));
+                addInt(static_cast<int>(oInfo.format));
+                addInt(static_cast<int>(oInfo.framePaths.size()));
+                addInt(allOk ? 1 : 0);
+                hashStr(h, cDig);
+                addInt(static_cast<int>(oInfo.frameMappings.size()));
+                addInt(g.detRows); addInt(g.detCols);
+                addDbl(g.pixelWidthMm); addDbl(g.pixelHeightMm);
+                addDbl(g.voxelWidthMm); addDbl(g.voxelHeightMm);
+                addDbl(g.sodMm); addDbl(g.sddMm);
+                addInt(static_cast<int>(g.centerPolicy));
+                addDbl(g.uCorPx); addDbl(g.vCenterPx);
+                addDbl(g.detectorTiltDeg); addDbl(g.detectorOffsetMm);
+                addInt(g.offsetScan ? 1 : 0);
+                addInt(g.txOffset.enabled ? 1 : 0);
+                addDbl(g.txOffset.txCenterMm); addDbl(g.txOffset.txActualMm);
+                addInt(g.txOffset.txSignToDetectorU);
+                addInt(g.txOffset.txSignAppliedInOutputCoords ? 1 : 0);
+                addInt(g.txOffset.detectorFlipX ? 1 : 0);
+                addInt(static_cast<int>(g.shortScanMode));
+                addInt(static_cast<int>(g.filterKernel));
+                addInt(static_cast<int>(g.projectorModel));
+                addInt(static_cast<int>(g.rotationDir));
+                addInt(g.verticalFlip ? 1 : 0);
+                addDbl(g.startAngleDeg); addDbl(g.angularSpanDeg);
+                hashStr(h, angDig(g.effectiveAnglesDeg()));
+                addDbl(g.pitchMmPerTurn); addDbl(g.turns);
+                addInt(g.projsPerTurn); addInt(g.totalFrames);
+                addInt(static_cast<int>(g.helicalDir));
+                addInt(g.rebinRows); addDbl(g.tdSmooth);
+                addInt(g.rawHeaderBytes); addInt(static_cast<int>(g.rawPixelType));
+                addInt(g.rawBigEndian ? 1 : 0); addInt(g.forceRawBinary ? 1 : 0);
+                addInt(static_cast<int>(g.fanDetectorType));
+                addInt(static_cast<int>(g.fanInputLayout));
+                addInt(static_cast<int>(g.clTrajectoryMode));
+                addDbl(g.clTiltAngleDeg);
+                addInt(static_cast<int>(g.clAlgorithm));
+                addInt(g.clIterations); addInt(g.clSubsets); addDbl(g.clTvStrength);
+                addInt(static_cast<int>(g.modularPoses.size()));
+                addInt(static_cast<int>(g.darkFlat.darkMode));
+                hashStr(h, g.darkFlat.darkExternalPath.trimmed());
+                addDbl(g.darkFlat.darkFixedValue);
+                hashStr(h, fieldDig({}));
+                addInt(static_cast<int>(g.darkFlat.airMode));
+                addInt(g.darkFlat.airFrameStart); addInt(g.darkFlat.airFrameEnd);
+                hashStr(h, g.darkFlat.airExternalPath.trimmed());
+                addDbl(g.darkFlat.airFixedValue);
+                addInt(g.darkFlat.perViewAirDriftNorm ? 1 : 0);
+                addInt(g.darkFlat.airBorderWidthPx);
+                hashStr(h, fieldDig(air));
+                addInt(g.artifacts.ring.enabled ? 1 : 0);
+                addInt(static_cast<int>(g.artifacts.ring.method));
+                addDbl(g.artifacts.ring.strength); addInt(g.artifacts.ring.radiusPx); addInt(g.artifacts.ring.iterations);
+                addInt(g.artifacts.bhc.enabled ? 1 : 0);
+                addInt(static_cast<int>(g.artifacts.bhc.method));
+                addInt(static_cast<int>(g.artifacts.bhc.preset));
+                addDbl(g.artifacts.bhc.strengthPct);
+                addDbl(g.artifacts.bhc.polyCoeffs[0]); addDbl(g.artifacts.bhc.polyCoeffs[1]); addDbl(g.artifacts.bhc.polyCoeffs[2]);
+                addInt(g.artifacts.bhc.dualAutoThreshold ? 1 : 0);
+                addDbl(g.artifacts.bhc.dualHighDensityThreshold); addInt(g.artifacts.bhc.dualIterations);
+                addInt(g.artifacts.mar.enabled ? 1 : 0);
+                addInt(static_cast<int>(g.artifacts.mar.method));
+                addInt(g.artifacts.mar.autoThreshold ? 1 : 0);
+                addDbl(g.artifacts.mar.metalThreshold); addDbl(g.artifacts.mar.strengthPct); addInt(g.artifacts.mar.dilationPx);
+                addDbl(offRoi.xMinMm); addDbl(offRoi.xMaxMm);
+                addDbl(offRoi.yMinMm); addDbl(offRoi.yMaxMm);
+                addDbl(offRoi.zMinMm); addDbl(offRoi.zMaxMm);
+                addInt(offRoi.nx(g.voxelWidthMm)); addInt(offRoi.ny(g.voxelWidthMm)); addInt(offRoi.nz(g.voxelHeightMm));
+                hashStr(h, eo.filePrefix);
+                addInt(static_cast<int>(eo.bitDepth));
+                addInt(eo.autoEstimateWindow ? 1 : 0);
+                return QString::fromLatin1(h.result().toHex());
+            };
+
+            // Verify BHC-OFF offline V5 signature is byte-for-byte compatible, while BHC-ON diverges!
+            EXPECT_EQ(computeLegacyV5UnifiedSig(gOff, b1.backendUsed),
+                      computeUnifiedReconJobSignature(oInfo, gOff, offRoi, {}, air, eo, b1.backendUsed))
+                << "Offline V5 BHC-OFF jobSignature must remain byte-for-byte compatible";
+            const QString legacyBhcV5Sig = computeLegacyV5UnifiedSig(gOffBhc0, b1.backendUsed);
+            const QString curBhcSig = computeUnifiedReconJobSignature(oInfo, gOffBhc0, offRoi, {}, air, eo, b1.backendUsed);
+            EXPECT_NE(legacyBhcV5Sig, curBhcSig)
+                << "Offline BHC-ON jobSignature must diverge from legacy V5 to prevent mixed-BHC slab reuse";
+
+            // Stamp exact legacy V5 jobSignature into recon_metadata.json -> MUST reject!
+            const QString metaPath = QDir(offOut).filePath(QStringLiteral("recon_metadata.json"));
+            QFile mf(metaPath);
+            ASSERT_TRUE(mf.open(QIODevice::ReadOnly));
+            QJsonObject mObj = QJsonDocument::fromJson(mf.readAll()).object();
+            mf.close();
+            mObj.insert(QStringLiteral("jobSignature"), legacyBhcV5Sig);
+            const QByteArray legacyMetaBytes = QJsonDocument(mObj).toJson(QJsonDocument::Indented);
+            ASSERT_TRUE(mf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            mf.write(legacyMetaBytes);
+            mf.close();
+
+            const auto bLeg = cpuLeap.reconstructVolumeBatch(oInfo, gOffBhc0, offRoi, {}, air, eo, HardwareProfile::CpuOnly, {}, nullptr, nullptr);
+            EXPECT_FALSE(bLeg.ok) << "Offline LEAP resume must reject legacy V5 BHC-enabled jobSignature";
+            QFile mfAfter(metaPath);
+            ASSERT_TRUE(mfAfter.open(QIODevice::ReadOnly));
+            EXPECT_EQ(mfAfter.readAll(), legacyMetaBytes) << "Rejected offline resume must leave metadata untouched";
+
+            // Offline BHC-OFF resumes cleanly with exact legacy V5 signature
+            const QString offOutNoBhc = tmp.filePath(QStringLiteral("off_cbct_nobhc"));
+            ReconExportOptions eoOff = eo;
+            eoOff.outputDir = offOutNoBhc;
+            const auto bOff1 = cpuLeap.reconstructVolumeBatch(oInfo, gOff, offRoi, {}, air, eoOff, HardwareProfile::CpuOnly, {}, nullptr, nullptr);
+            ASSERT_TRUE(bOff1.ok) << bOff1.errorText.toStdString();
+            const auto bOff2 = cpuLeap.reconstructVolumeBatch(oInfo, gOff, offRoi, {}, air, eoOff, HardwareProfile::CpuOnly, {}, nullptr, nullptr);
+            ASSERT_TRUE(bOff2.ok) << bOff2.errorText.toStdString();
+            EXPECT_EQ(bOff2.slicesSkipped, oNz);
+        }
+    }
+}
+
 } // namespace ct::recon

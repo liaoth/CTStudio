@@ -1,6 +1,7 @@
 #include "processing/recon/HelicalIncrementalSession.h"
 
 #include "processing/helical/HelicalKatsevichCpu.h"
+#include "processing/recon/ReconArtifactStages.h"
 #include "processing/recon/ReconCoordTransform.h"
 #include "processing/recon/ReconSessionCheckpoint.h"
 
@@ -265,26 +266,9 @@ bool HelicalIncrementalReconSession::computeStage2HelicalStripeCorrection(
     hParams_.bhcEnabled = savedBhc;
     hParams_.rotationDir = savedDir;
 
-    const double invN = 1.0 / static_cast<double>(std::max(1, nViews));
-    const int rad = std::clamp(options_.artifacts.ring.radiusPx, 1, 32);
-    const float strength = static_cast<float>(std::clamp(options_.artifacts.ring.strength, 0.0, 1.0));
-    stage2StripeDelta_.assign(frameN, 0.0f);
-    std::vector<float> win;
-    win.reserve(static_cast<std::size_t>(2 * rad + 1));
-    for (int r = 0; r < rows; ++r) {
-        for (int c = 0; c < cols; ++c) {
-            win.clear();
-            const int c0 = std::max(0, c - rad);
-            const int c1 = std::min(cols - 1, c + rad);
-            for (int k = c0; k <= c1; ++k) {
-                win.push_back(static_cast<float>(meanImg[static_cast<std::size_t>(r) * cols + k] * invN));
-            }
-            const std::size_t mid = win.size() / 2;
-            std::nth_element(win.begin(), win.begin() + static_cast<std::ptrdiff_t>(mid), win.end());
-            const float curMean = static_cast<float>(meanImg[static_cast<std::size_t>(r) * cols + c] * invN);
-            stage2StripeDelta_[static_cast<std::size_t>(r) * cols + c] = strength * (curMean - win[mid]);
-        }
-    }
+    computeHorizontalStripeDeltaFromSumImage(
+        meanImg, nViews, rows, cols, options_.artifacts.ring.radiusPx, options_.artifacts.ring.strength,
+        &stage2StripeDelta_);
     return true;
 }
 

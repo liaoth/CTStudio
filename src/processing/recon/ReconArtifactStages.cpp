@@ -227,6 +227,42 @@ bool applyRingRemovalToSlab(float *projBlock,
     return true;
 }
 
+void computeHorizontalStripeDeltaFromSumImage(const std::vector<double> &sumImage,
+                                              int numViews,
+                                              int rows,
+                                              int cols,
+                                              int radiusPx,
+                                              double strength,
+                                              std::vector<float> *outStripeDelta) {
+    if (!outStripeDelta) return;
+    const std::size_t frameN = (rows > 0 && cols > 0)
+                                   ? static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols)
+                                   : 0;
+    outStripeDelta->assign(frameN, 0.0f);
+    if (frameN == 0 || sumImage.size() != frameN || numViews <= 0) return;
+
+    const double invN = 1.0 / static_cast<double>(std::max(1, numViews));
+    const int rad = std::clamp(radiusPx, 1, 32);
+    const float str = static_cast<float>(std::clamp(strength, 0.0, 1.0));
+    std::vector<float> win;
+    win.reserve(static_cast<std::size_t>(2 * rad + 1));
+    for (int r = 0; r < rows; ++r) {
+        const std::size_t rowOff = static_cast<std::size_t>(r) * static_cast<std::size_t>(cols);
+        for (int c = 0; c < cols; ++c) {
+            win.clear();
+            const int c0 = std::max(0, c - rad);
+            const int c1 = std::min(cols - 1, c + rad);
+            for (int k = c0; k <= c1; ++k) {
+                win.push_back(static_cast<float>(sumImage[rowOff + static_cast<std::size_t>(k)] * invN));
+            }
+            const std::size_t mid = win.size() / 2;
+            std::nth_element(win.begin(), win.begin() + static_cast<std::ptrdiff_t>(mid), win.end());
+            const float curMean = static_cast<float>(sumImage[rowOff + static_cast<std::size_t>(c)] * invN);
+            (*outStripeDelta)[rowOff + static_cast<std::size_t>(c)] = str * (curMean - win[mid]);
+        }
+    }
+}
+
 bool applyBeamHardeningToSlab(float *projBlock,
                               int numViews,
                               int slabRows,

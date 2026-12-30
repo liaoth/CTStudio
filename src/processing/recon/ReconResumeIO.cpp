@@ -1,5 +1,6 @@
 #include "processing/helical/HelicalDatasetIO.h"
 #include "processing/recon/ReconDatasetIO.h"
+#include "processing/recon/ReconPhase2Helpers.h"
 #include "processing/recon/ReconSessionCheckpoint.h"
 
 #include <QCryptographicHash>
@@ -35,6 +36,16 @@ void hashF64Bits(QCryptographicHash &h, double v) {
     std::uint64_t bits = 0;
     std::memcpy(&bits, &v, sizeof(bits));
     h.addData(QByteArrayView(reinterpret_cast<const char *>(&bits), sizeof(bits)));
+}
+
+void hashEffectiveBhcSemantics(QCryptographicHash &h, const BeamHardeningConfig &bhc) {
+    if (!bhc.enabled || bhc.method == BeamHardeningMethod::None) return;
+    double eff[3] = {1.0, 0.0, 0.0};
+    resolveEffectiveBhcPolyCoeffs(bhc, eff);
+    hashStr(h, QStringLiteral("bhc-effective-poly/v2"));
+    hashF64Bits(h, eff[0]);
+    hashF64Bits(h, eff[1]);
+    hashF64Bits(h, eff[2]);
 }
 
 QString computeFieldDigest(const std::vector<float> &field) {
@@ -118,12 +129,7 @@ QString computeUnifiedReconJobSignatureFromDigest(const ReconDatasetInfo &info, 
                                                   const QString &resolvedBackendName, bool allFramesReadable,
                                                   const QString &contentDigest) {
     QCryptographicHash h(QCryptographicHash::Sha256);
-    auto addStr = [&](const QString &s) {
-        const QByteArray utf = s.toUtf8();
-        const std::uint32_t len = static_cast<std::uint32_t>(utf.size());
-        h.addData(QByteArrayView(reinterpret_cast<const char *>(&len), sizeof(len)));
-        h.addData(utf);
-    };
+    auto addStr = [&](const QString &s) { hashStr(h, s); };
     auto addDbl = [&](double v) {
         const qint64 scaled = static_cast<qint64>(std::llround(v * 1e6));
         h.addData(QByteArrayView(reinterpret_cast<const char *>(&scaled), sizeof(scaled)));
@@ -237,6 +243,7 @@ QString computeUnifiedReconJobSignatureFromDigest(const ReconDatasetInfo &info, 
     addInt(geom.artifacts.bhc.dualAutoThreshold ? 1 : 0);
     addDbl(geom.artifacts.bhc.dualHighDensityThreshold);
     addInt(geom.artifacts.bhc.dualIterations);
+    hashEffectiveBhcSemantics(h, geom.artifacts.bhc);
     addInt(geom.artifacts.mar.enabled ? 1 : 0);
     addInt(static_cast<int>(geom.artifacts.mar.method));
     addInt(geom.artifacts.mar.autoThreshold ? 1 : 0);
@@ -459,22 +466,6 @@ bool computeConsumedProjectionPrefixSha256(IProjectionSource *source,
         return false;
     }
 
-    auto hashStr = [](QCryptographicHash &h, const QString &s) {
-        const QByteArray u = s.toUtf8();
-        const std::uint32_t len = static_cast<std::uint32_t>(u.size());
-        h.addData(QByteArrayView(reinterpret_cast<const char *>(&len), sizeof(len)));
-        if (!u.isEmpty()) h.addData(u);
-    };
-    auto hashI64 = [](QCryptographicHash &h, qint64 v) {
-        h.addData(QByteArrayView(reinterpret_cast<const char *>(&v), sizeof(v)));
-    };
-    auto hashF64 = [](QCryptographicHash &h, double v) {
-        if (v == 0.0) v = 0.0;
-        std::uint64_t bits = 0;
-        std::memcpy(&bits, &v, sizeof(bits));
-        h.addData(QByteArrayView(reinterpret_cast<const char *>(&bits), sizeof(bits)));
-    };
-
     QCryptographicHash h(QCryptographicHash::Sha256);
     hashStr(h, QStringLiteral("ctstudio-consumed-projection-prefix/v1"));
     hashI64(h, consumedCount);
@@ -517,10 +508,10 @@ bool computeConsumedProjectionPrefixSha256(IProjectionSource *source,
         hashI64(h, rec.appliedCorrections.offsetApplied ? 1 : 0);
         hashI64(h, rec.appliedCorrections.gainApplied ? 1 : 0);
         hashI64(h, rec.appliedCorrections.defectMapApplied ? 1 : 0);
-        hashF64(h, rec.cumulativeAngleDeg);
-        hashF64(h, rec.szMm);
-        hashF64(h, rec.dzMm);
-        hashF64(h, rec.txMm);
+        hashF64Bits(h, rec.cumulativeAngleDeg);
+        hashF64Bits(h, rec.szMm);
+        hashF64Bits(h, rec.dzMm);
+        hashF64Bits(h, rec.txMm);
         hashI64(h, static_cast<int>(rec.poseSource));
         hashI64(h, rec.poseTrusted ? 1 : 0);
         hashStr(h, rec.timeSource.trimmed().toLower());
@@ -718,6 +709,7 @@ QString computeReconOptionsDigestSha256(const ReconSessionHeader &header,
     hashI64(h, opts.artifacts.bhc.dualAutoThreshold ? 1 : 0);
     hashF64Bits(h, opts.artifacts.bhc.dualHighDensityThreshold);
     hashI64(h, opts.artifacts.bhc.dualIterations);
+    hashEffectiveBhcSemantics(h, opts.artifacts.bhc);
 
     // Complete Metal Artifact Reduction parameters (including autoThreshold & dilationPx!)
     hashI64(h, opts.artifacts.mar.enabled ? 1 : 0);

@@ -552,25 +552,8 @@ SessionV1PreviewResult reconstructSessionV1PreviewSlice(
                     }
                     for (std::size_t p = 0; p < frameN; ++p) meanImg[p] += static_cast<double>((*baseAtt)[p]);
                 }
-                const double invN = 1.0 / static_cast<double>(std::max(1, nPlanned));
-                const float strength = static_cast<float>(strD);
-                auto deltaBuf = std::make_shared<std::vector<float>>(frameN, 0.0f);
-                std::vector<float> win;
-                win.reserve(static_cast<std::size_t>(2 * rad + 1));
-                for (int r = 0; r < rows; ++r) {
-                    for (int c = 0; c < cols; ++c) {
-                        win.clear();
-                        const int c0 = std::max(0, c - rad);
-                        const int c1 = std::min(cols - 1, c + rad);
-                        for (int k = c0; k <= c1; ++k) {
-                            win.push_back(static_cast<float>(meanImg[static_cast<std::size_t>(r) * cols + k] * invN));
-                        }
-                        const std::size_t mid = win.size() / 2;
-                        std::nth_element(win.begin(), win.begin() + static_cast<std::ptrdiff_t>(mid), win.end());
-                        const float curMean = static_cast<float>(meanImg[static_cast<std::size_t>(r) * cols + c] * invN);
-                        (*deltaBuf)[static_cast<std::size_t>(r) * cols + c] = strength * (curMean - win[mid]);
-                    }
-                }
+                auto deltaBuf = std::make_shared<std::vector<float>>();
+                computeHorizontalStripeDeltaFromSumImage(meanImg, nPlanned, rows, cols, rad, strD, deltaBuf.get());
                 sessionPreviewCache().putStripeDelta(deltaKey, deltaBuf);
                 stripeDelta = std::move(deltaBuf);
             }
