@@ -10,6 +10,7 @@
 #include "processing/recon/ReconSessionExportBridge.h"
 #include "processing/recon/ReconSessionTypes.h"
 #include "processing/helical/HelicalDatasetIO.h"
+#include "processing/helical/HelicalEngine.h"
 #include "processing/helical/HelicalProjectionCache.h"
 
 #include <QCryptographicHash>
@@ -12255,6 +12256,351 @@ TEST(CtReconStreaming, ParallelProjectionStreamCancelWhileConsumerWaitingNeverDe
                           QDir(outDir.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))),
                       ref6[static_cast<std::size_t>(k)])
                 << "readers=" << ec.readers << " targetSeq=" << ec.targetSeq << " k=" << k;
+        }
+    }
+}
+
+TEST(CtReconStreaming, NonV1HelicalVerifiedCacheIsolationPreventsPreviewPoisoningAndReusesAcrossSlabs) {
+    // Review 6554106251 P1:
+    //   1) Replacing proj_0028.raw (same byte size) at s=0, seq=-1 rejects with "Input projection changed"
+    //      BOTH without preview AND when helical::reconstructSingleSlice() runs at z=-3mm in the hook.
+    //      Restoring A and resuming writes 6/6 identical to A reference.
+    //   2) Keeping A untouched on disk while previewing a different valid framePaths set B in the SAME
+    //      directory at s=0, seq=-1 publishes 100% pure A (0 differing pixels), reuses verified frames
+    //      across slabs (slabHitPct > 0), and resume writes 0 / skips 6 still byte-for-byte == A.
+    //   3) Direct VerifiedProjectionCache checks verify isolation from global preview cache and exact
+    //      key/precision enforcement (content digest, framePath, linear mapping, exactFloat32).
+    QTemporaryDir scanDir;
+    ASSERT_TRUE(scanDir.isValid());
+    constexpr int detH = 24;
+    constexpr int detW = 32;
+    constexpr int nFrames = 64;
+    constexpr float i0 = 20000.0f;
+
+    auto writeRawFrames = [&](const QString &prefix, bool variantB) {
+        std::vector<float> buf(static_cast<std::size_t>(detH) * detW, i0);
+        for (int f = 0; f < nFrames; ++f) {
+            if (!variantB) {
+                const double ang = 2.0 * kPi * static_cast<double>(f) / 32.0;
+                const int cx = detW / 2 + static_cast<int>(std::lround(4.0 * std::cos(ang)));
+                const int cy = detH / 2 + static_cast<int>(std::lround(2.0 * std::sin(ang)));
+                std::fill(buf.begin(), buf.end(), i0);
+                for (int r = std::max(0, cy - 3); r <= std::min(detH - 1, cy + 3); ++r) {
+                    for (int c = std::max(0, cx - 3); c <= std::min(detW - 1, cx + 3); ++c) {
+                        buf[static_cast<std::size_t>(r) * detW + static_cast<std::size_t>(c)] = 12000.0f;
+                    }
+                }
+            } else {
+                std::fill(buf.begin(), buf.end(), 12000.0f);
+                for (int r = 2; r < 18; ++r) {
+                    for (int c = 11; c < 16; ++c) {
+                        buf[static_cast<std::size_t>(r) * detW + static_cast<std::size_t>(c)] = 8500.0f;
+                    }
+                }
+            }
+            QFile pf(QDir(scanDir.path()).filePath(QStringLiteral("%1_%2.raw").arg(prefix).arg(f, 4, 10, QLatin1Char('0'))));
+            ASSERT_TRUE(pf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            ASSERT_EQ(pf.write(reinterpret_cast<const char *>(buf.data()),
+                               static_cast<qint64>(buf.size() * sizeof(float))),
+                      static_cast<qint64>(buf.size() * sizeof(float)));
+        }
+    };
+    writeRawFrames(QStringLiteral("proj"), /*variantB=*/false);
+    writeRawFrames(QStringLiteral("altb"), /*variantB=*/true);
+
+    const QString frame28Path = QDir(scanDir.path()).filePath(QStringLiteral("proj_0028.raw"));
+    const QString altB28Path = QDir(scanDir.path()).filePath(QStringLiteral("altb_0028.raw"));
+    const QByteArray origFrame28 = PlainPublishTestFixture::readFileBytes(frame28Path);
+    const QByteArray altBFrame28 = PlainPublishTestFixture::readFileBytes(altB28Path);
+    ASSERT_EQ(origFrame28.size(), 3072);
+    ASSERT_EQ(altBFrame28.size(), 3072);
+    ASSERT_NE(origFrame28, altBFrame28);
+
+    ReconGeometry geom;
+    geom.modality = ReconModality::Helical;
+    geom.rawHeaderBytes = 0;
+    geom.rawPixelType = RawProjectionPixelType::Float32;
+    geom.rawBigEndian = false;
+    geom.sodMm = 100.0; geom.sddMm = 200.0;
+    geom.pixelWidthMm = 1.0; geom.pixelHeightMm = 1.0;
+    geom.voxelWidthMm = 2.0; geom.voxelHeightMm = 2.0;
+    geom.detCols = detW; geom.detRows = detH;
+    geom.totalFrames = nFrames;
+    geom.projsPerTurn = 32; geom.turns = 2.0;
+    geom.pitchMmPerTurn = 8.0;
+    geom.uCorPx = 15.5; geom.vCenterPx = 11.5;
+    geom.rotationDir = RotationDirection::Clockwise;
+    geom.helicalDir = HelicalDirection::Upward;
+    geom.verticalFlip = false;
+    geom.rebinRows = 32; geom.tdSmooth = 1;
+
+    auto makeDatasetInfo = [&](const QString &prefix) {
+        ReconDatasetInfo di;
+        di.valid = true;
+        di.directory = scanDir.path();
+        di.format = ProjectionFormat::RawBinary;
+        di.inferredModality = ReconModality::Helical;
+        di.detectedGeometry = geom;
+        for (int f = 0; f < nFrames; ++f) {
+            di.framePaths.push_back(
+                QDir(scanDir.path()).filePath(QStringLiteral("%1_%2.raw").arg(prefix).arg(f, 4, 10, QLatin1Char('0'))));
+        }
+        return di;
+    };
+    const ReconDatasetInfo infoA = makeDatasetInfo(QStringLiteral("proj"));
+    const ReconDatasetInfo infoB = makeDatasetInfo(QStringLiteral("altb"));
+    const ReconRoiBox roi{-8.0, 8.0, -8.0, 8.0, -6.0, 6.0}; // 8x8x6 at 2.0 mm
+    const std::vector<float> airField(static_cast<std::size_t>(detW) * detH, i0);
+    const std::vector<float> darkField;
+    HardwareOverrides ov;
+    ov.overrideSlabNz = true;
+    ov.slabNz = 2;
+
+    auto backend = createReconBackend(ReconModality::Helical, ReconBackendKind::NativeKatsevichCpu);
+    ASSERT_NE(backend, nullptr);
+    const SessionV1ExpectedIdentity nonV1Id{QString(), QString(), ExpectedDatasetKind::ConfirmedNonV1};
+
+    QTemporaryDir refDir;
+    ASSERT_TRUE(refDir.isValid());
+    ReconExportOptions baseOpts;
+    baseOpts.outputDir = refDir.path();
+    baseOpts.bitDepth = OutputBitDepth::UInt16;
+    baseOpts.autoEstimateWindow = false;
+    baseOpts.floatMin = -0.25f;
+    baseOpts.floatMax = 0.25f;
+    baseOpts.skipExistingSlabs = true;
+    baseOpts.writeMetadataJson = true;
+    baseOpts.backend = ReconBackendKind::NativeKatsevichCpu;
+
+    const ReconBatchResult refRes = reconstructNonV1VolumeWithIdentityGuard(
+        *backend, scanDir.path(), infoA, geom, roi, darkField, airField, baseOpts,
+        HardwareProfile::CpuOnly, ov, nonV1Id, nullptr, nullptr);
+    ASSERT_TRUE(refRes.ok) << refRes.errorText.toStdString();
+    ASSERT_EQ(refRes.slicesWritten, 6);
+    std::vector<QByteArray> ref6(6);
+    for (int k = 0; k < 6; ++k) {
+        ref6[static_cast<std::size_t>(k)] = PlainPublishTestFixture::readFileBytes(
+            QDir(refDir.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0'))));
+        ASSERT_FALSE(ref6[static_cast<std::size_t>(k)].isEmpty());
+    }
+
+    auto writeBytesExact = [](const QString &path, const QByteArray &bytes) -> bool {
+        QFile f(path);
+        return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(bytes) == bytes.size();
+    };
+
+    // Part 1 & 2: Replace proj_0028.raw at s=0, seq=-1 (without preview AND with interleaved single-slice preview)
+    for (const bool runInterleavedPreview : {false, true}) {
+        QTemporaryDir outDir;
+        ASSERT_TRUE(outDir.isValid());
+        ReconExportOptions opts = baseOpts;
+        opts.outputDir = outDir.path();
+        bool previewOk = false;
+        std::atomic<bool> injected{false};
+        helical::setHelicalSlabStreamHookForTest([&](int s, int seq) {
+            if (s == 0 && seq == -1 && !injected.exchange(true)) {
+                ASSERT_TRUE(writeBytesExact(frame28Path, altBFrame28));
+                if (runInterleavedPreview) {
+                    const auto prev = helical::reconstructSingleSlice(
+                        infoA.toHelicalScanInfo(), geom.toHelicalParams(), roi.toHelicalRoi(),
+                        airField, -3.0, HardwareProfile::CpuOnly);
+                    previewOk = prev.ok;
+                }
+            }
+        });
+        const ReconBatchResult res = reconstructNonV1VolumeWithIdentityGuard(
+            *backend, scanDir.path(), infoA, geom, roi, darkField, airField, opts,
+            HardwareProfile::CpuOnly, ov, nonV1Id, nullptr, nullptr);
+        helical::setHelicalSlabStreamHookForTest({});
+        ASSERT_TRUE(writeBytesExact(frame28Path, origFrame28));
+
+        EXPECT_TRUE(injected.load()) << "preview=" << runInterleavedPreview;
+        if (runInterleavedPreview) EXPECT_TRUE(previewOk);
+        EXPECT_FALSE(res.ok) << "preview=" << runInterleavedPreview;
+        EXPECT_TRUE(res.errorText.contains(QStringLiteral("Input projection changed")))
+            << "preview=" << runInterleavedPreview << " err=" << res.errorText.toStdString();
+        EXPECT_TRUE(QDir(outDir.path()).entryList({QStringLiteral("*.tif*")}, QDir::Files).isEmpty());
+        EXPECT_FALSE(QFileInfo::exists(QDir(outDir.path()).filePath(QStringLiteral("recon_metadata.json"))));
+
+        // Restoring original proj_0028.raw and resuming cleanly produces 6/6 == ref6
+        const ReconBatchResult rec = reconstructNonV1VolumeWithIdentityGuard(
+            *backend, scanDir.path(), infoA, geom, roi, darkField, airField, opts,
+            HardwareProfile::CpuOnly, ov, nonV1Id, nullptr, nullptr);
+        EXPECT_TRUE(rec.ok) << rec.errorText.toStdString();
+        EXPECT_EQ(rec.slicesWritten, 6);
+        EXPECT_EQ(rec.slicesSkipped, 0);
+        for (int k = 0; k < 6; ++k) {
+            EXPECT_EQ(PlainPublishTestFixture::readFileBytes(
+                          QDir(outDir.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))),
+                      ref6[static_cast<std::size_t>(k)])
+                << "preview=" << runInterleavedPreview << " k=" << k;
+        }
+    }
+
+    // Part 3: Unchanged disk A + preview alien framePaths (infoB) or own infoA in the SAME directory at s=0, seq=-1
+    for (const bool previewAlienB : {true, false}) {
+        QTemporaryDir outDir;
+        ASSERT_TRUE(outDir.isValid());
+        ReconExportOptions opts = baseOpts;
+        opts.outputDir = outDir.path();
+        bool previewOk = false;
+        bool observedCrossSlabCacheHit = false;
+        std::atomic<bool> injected{false};
+        helical::setHelicalSlabStreamHookForTest([&](int s, int seq) {
+            if (s == 0 && seq == -1 && !injected.exchange(true)) {
+                const auto &prevInfo = previewAlienB ? infoB : infoA;
+                const auto prev = helical::reconstructSingleSlice(
+                    prevInfo.toHelicalScanInfo(), geom.toHelicalParams(), roi.toHelicalRoi(),
+                    airField, -3.0, HardwareProfile::CpuOnly);
+                previewOk = prev.ok;
+            }
+        });
+        const ReconBatchResult res = reconstructNonV1VolumeWithIdentityGuard(
+            *backend, scanDir.path(), infoA, geom, roi, darkField, airField, opts,
+            HardwareProfile::CpuOnly, ov, nonV1Id, nullptr,
+            [&](const ReconProgress &pr) {
+                // Slab 2/3 stageText reports "F32 RAM <N>%" when overlapping projections hit VerifiedProjectionCache
+                if (pr.completedSlabs >= 2 && pr.stageText.contains(QStringLiteral("F32 RAM ")) &&
+                    !pr.stageText.contains(QStringLiteral("F32 RAM 0%"))) {
+                    observedCrossSlabCacheHit = true;
+                }
+            });
+        helical::setHelicalSlabStreamHookForTest({});
+
+        EXPECT_TRUE(injected.load());
+        EXPECT_TRUE(previewOk);
+        ASSERT_TRUE(res.ok) << res.errorText.toStdString();
+        EXPECT_EQ(res.slicesWritten, 6);
+        EXPECT_TRUE(observedCrossSlabCacheHit) << "Same-job verified cache must reuse overlapping projections across slabs";
+        for (int k = 0; k < 6; ++k) {
+            EXPECT_EQ(PlainPublishTestFixture::readFileBytes(
+                          QDir(outDir.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))),
+                      ref6[static_cast<std::size_t>(k)])
+                << "alienB=" << previewAlienB << " k=" << k;
+        }
+
+        // Subsequent resume skips all 6 verified slices and preserves byte-for-byte parity
+        const ReconBatchResult resumeRes = reconstructNonV1VolumeWithIdentityGuard(
+            *backend, scanDir.path(), infoA, geom, roi, darkField, airField, opts,
+            HardwareProfile::CpuOnly, ov, nonV1Id, nullptr, nullptr);
+        ASSERT_TRUE(resumeRes.ok) << resumeRes.errorText.toStdString();
+        EXPECT_EQ(resumeRes.slicesWritten, 0);
+        EXPECT_EQ(resumeRes.slicesSkipped, 6);
+        for (int k = 0; k < 6; ++k) {
+            EXPECT_EQ(PlainPublishTestFixture::readFileBytes(
+                          QDir(outDir.path()).filePath(QStringLiteral("slice_%1.tiff").arg(k, 5, 10, QLatin1Char('0')))),
+                      ref6[static_cast<std::size_t>(k)]);
+        }
+    }
+
+    // Part 4: Direct VerifiedProjectionCache key isolation (digest, path, mapping, precision, preview separation)
+    {
+        helical::clearProjectionMemoryCache();
+        const auto hInfoA = infoA.toHelicalScanInfo();
+        const auto hInfoB = infoB.toHelicalScanInfo();
+        const auto hParams = geom.toHelicalParams();
+        bool allReadable = false;
+        std::vector<helical::CommittedSliceRecord> recA, recB;
+        ASSERT_FALSE(helical::computeHelicalProjectionContentDigest(hInfoA, nFrames, &allReadable, &recA).isEmpty());
+        ASSERT_TRUE(allReadable);
+        ASSERT_FALSE(helical::computeHelicalProjectionContentDigest(hInfoB, nFrames, &allReadable, &recB).isEmpty());
+        ASSERT_TRUE(allReadable);
+
+        // Populate global preview cache with B frames
+        {
+            helical::ParallelProjectionStream prevStream(
+                hInfoB, hParams, {0, 1}, 1, HardwareProfile::CpuOnly, /*populateCache=*/true);
+            std::shared_ptr<const std::vector<float>> fp;
+            ASSERT_TRUE(prevStream.next(0, &fp));
+        }
+
+        // Verified stream without verifiedCache MUST bypass global preview cache even if populateCache=true
+        {
+            helical::ParallelProjectionStream vStreamNoCache(
+                hInfoA, hParams, {0}, 1, HardwareProfile::CpuOnly, /*populateCache=*/true,
+                nullptr, /*forceExactFloat32Cache=*/true, 0, 1, 1, &recA, nullptr);
+            std::shared_ptr<const std::vector<float>> fp;
+            ASSERT_TRUE(vStreamNoCache.next(0, &fp));
+            EXPECT_EQ(vStreamNoCache.cacheHits(), 0U);
+        }
+
+        auto vCache = std::make_shared<helical::VerifiedProjectionCache>(64ULL * 1024 * 1024);
+        // Populate verified cache with A frame 0 (exact float32)
+        std::vector<float> expectedA0;
+        {
+            helical::ParallelProjectionStream s1(
+                hInfoA, hParams, {0}, 1, HardwareProfile::CpuOnly, /*populateCache=*/true,
+                nullptr, /*forceExactFloat32Cache=*/true, 64ULL * 1024 * 1024, 1, 1, &recA, vCache);
+            std::shared_ptr<const std::vector<float>> fp;
+            ASSERT_TRUE(s1.next(0, &fp));
+            ASSERT_NE(fp, nullptr);
+            expectedA0 = *fp;
+            EXPECT_EQ(s1.cacheHits(), 0U);
+        }
+        EXPECT_EQ(vCache->entryCount(), 1U);
+
+        // Exact same identity hits verified cache
+        {
+            helical::ParallelProjectionStream sHit(
+                hInfoA, hParams, {0}, 1, HardwareProfile::CpuOnly, /*populateCache=*/true,
+                nullptr, /*forceExactFloat32Cache=*/true, 64ULL * 1024 * 1024, 1, 1, &recA, vCache);
+            std::shared_ptr<const std::vector<float>> fp;
+            ASSERT_TRUE(sHit.next(0, &fp));
+            EXPECT_EQ(sHit.cacheHits(), 1U);
+            EXPECT_EQ(*fp, expectedA0);
+        }
+        // Different framePath / digest (infoB) misses verified cache
+        {
+            helical::ParallelProjectionStream sB(
+                hInfoB, hParams, {0}, 1, HardwareProfile::CpuOnly, /*populateCache=*/true,
+                nullptr, /*forceExactFloat32Cache=*/true, 64ULL * 1024 * 1024, 1, 1, &recB, vCache);
+            std::shared_ptr<const std::vector<float>> fp;
+            ASSERT_TRUE(sB.next(0, &fp));
+            EXPECT_EQ(sB.cacheHits(), 0U);
+            EXPECT_NE(*fp, expectedA0);
+        }
+        // Different FrameLinearMapping misses verified cache
+        {
+            auto hInfoMapped = hInfoA;
+            hInfoMapped.frameMappings.resize(static_cast<std::size_t>(nFrames));
+            hInfoMapped.frameMappings[0] = helical::FrameLinearMapping{true, 2.0, 5.0};
+            helical::ParallelProjectionStream sMap(
+                hInfoMapped, hParams, {0}, 1, HardwareProfile::CpuOnly, /*populateCache=*/true,
+                nullptr, /*forceExactFloat32Cache=*/true, 64ULL * 1024 * 1024, 1, 1, &recA, vCache);
+            std::shared_ptr<const std::vector<float>> fp;
+            ASSERT_TRUE(sMap.next(0, &fp));
+            EXPECT_EQ(sMap.cacheHits(), 0U);
+        }
+        // Mismatched expectedSha256 misses verified cache and rejects on disk verification
+        {
+            auto badRecA = recA;
+            badRecA[0].sha256 = QString(64, QLatin1Char('0'));
+            helical::ParallelProjectionStream sBadDigest(
+                hInfoA, hParams, {0}, 1, HardwareProfile::CpuOnly, /*populateCache=*/true,
+                nullptr, /*forceExactFloat32Cache=*/true, 64ULL * 1024 * 1024, 1, 1, &badRecA, vCache);
+            std::shared_ptr<const std::vector<float>> fp;
+            QString err;
+            EXPECT_FALSE(sBadDigest.next(0, &fp, &err));
+            EXPECT_EQ(sBadDigest.cacheHits(), 0U);
+            EXPECT_TRUE(err.contains(QStringLiteral("Input projection changed"))) << err.toStdString();
+        }
+        // Compact q16 entry MUST NOT satisfy a requireExactFloat32=true request
+        {
+            auto qCache = std::make_shared<helical::VerifiedProjectionCache>(4096ULL);
+            // 2 frames * 3072B = 6144B > 4096B budget => forceExactFloat32Cache=false stores compact q16 (1536B)
+            helical::ParallelProjectionStream sCompact(
+                hInfoA, hParams, {0, 1}, 1, HardwareProfile::CpuOnly, /*populateCache=*/true,
+                nullptr, /*forceExactFloat32Cache=*/false, 4096ULL, 1, 1, &recA, qCache);
+            std::shared_ptr<const std::vector<float>> fp;
+            ASSERT_TRUE(sCompact.next(0, &fp));
+            ASSERT_TRUE(sCompact.next(1, &fp));
+            ASSERT_GT(qCache->entryCount(), 0U);
+
+            helical::ParallelProjectionStream sExact(
+                hInfoA, hParams, {0}, 1, HardwareProfile::CpuOnly, /*populateCache=*/true,
+                nullptr, /*forceExactFloat32Cache=*/true, 64ULL * 1024 * 1024, 1, 1, &recA, qCache);
+            ASSERT_TRUE(sExact.next(0, &fp));
+            EXPECT_EQ(sExact.cacheHits(), 0U);
         }
     }
 }

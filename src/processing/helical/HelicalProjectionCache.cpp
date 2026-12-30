@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
 #include <list>
 #include <mutex>
@@ -46,21 +47,91 @@ void bin2DProjection(const float *src, int srcRows, int srcCols, int bin, std::v
 
 namespace {
 
+struct MappingIdentity {
+    bool mapped = false;
+    std::uint64_t slopeBits = 0;
+    std::uint64_t interceptBits = 0;
+
+    bool operator==(const MappingIdentity &o) const noexcept {
+        return mapped == o.mapped && slopeBits == o.slopeBits && interceptBits == o.interceptBits;
+    }
+};
+
+std::size_t hashMappingIdentity(const MappingIdentity &m) noexcept {
+    if (!m.mapped) return 0;
+    return static_cast<std::size_t>(m.slopeBits * 11400714819323198485ULL) ^
+           static_cast<std::size_t>(m.interceptBits * 14029467366897019727ULL) ^ 1ULL;
+}
+
+MappingIdentity makeMappingIdentity(const DatasetScanInfo &info, int frameIdx) noexcept {
+    MappingIdentity id;
+    if (frameIdx >= 0 && static_cast<std::size_t>(frameIdx) < info.frameMappings.size()) {
+        const auto &m = info.frameMappings[static_cast<std::size_t>(frameIdx)];
+        if (m.mapped) {
+            id.mapped = true;
+            const double sl = (m.slope == 0.0) ? 0.0 : m.slope;
+            const double ic = (m.intercept == 0.0) ? 0.0 : m.intercept;
+            std::memcpy(&id.slopeBits, &sl, sizeof(double));
+            std::memcpy(&id.interceptBits, &ic, sizeof(double));
+        }
+    }
+    return id;
+}
+
+QString framePathFor(const DatasetScanInfo &info, int frameIdx) {
+    return (frameIdx >= 0 && frameIdx < info.framePaths.size()) ? info.framePaths[frameIdx] : QString();
+}
+
 struct CacheKey {
     QString datasetTag;
+    QString framePath;
+    MappingIdentity mapping;
     int bin = 1;
     int frameIndex = 0;
 
     bool operator==(const CacheKey &o) const noexcept {
-        return bin == o.bin && frameIndex == o.frameIndex && datasetTag == o.datasetTag;
+        return bin == o.bin && frameIndex == o.frameIndex && mapping == o.mapping &&
+               framePath == o.framePath && datasetTag == o.datasetTag;
     }
 };
 
 struct CacheKeyHash {
     std::size_t operator()(const CacheKey &k) const noexcept {
         std::size_t h = qHash(k.datasetTag);
+        h ^= qHash(k.framePath) * 1099511628211ULL;
+        h ^= hashMappingIdentity(k.mapping);
         h ^= static_cast<std::size_t>(k.bin) * 2654435761ULL;
         h ^= static_cast<std::size_t>(k.frameIndex) * 2246822519ULL;
+        return h;
+    }
+};
+
+struct VerifiedCacheKey {
+    QString decodeTag;
+    QString framePath;
+    QString expectedSha256;
+    std::int64_t expectedSizeBytes = 0;
+    MappingIdentity mapping;
+    int bin = 1;
+    int frameIndex = 0;
+
+    bool operator==(const VerifiedCacheKey &o) const noexcept {
+        return bin == o.bin && frameIndex == o.frameIndex &&
+               expectedSizeBytes == o.expectedSizeBytes && mapping == o.mapping &&
+               expectedSha256 == o.expectedSha256 && framePath == o.framePath &&
+               decodeTag == o.decodeTag;
+    }
+};
+
+struct VerifiedCacheKeyHash {
+    std::size_t operator()(const VerifiedCacheKey &k) const noexcept {
+        std::size_t h = qHash(k.decodeTag);
+        h ^= qHash(k.framePath) * 1099511628211ULL;
+        h ^= qHash(k.expectedSha256) * 2654435761ULL;
+        h ^= static_cast<std::size_t>(k.expectedSizeBytes) * 2246822519ULL;
+        h ^= hashMappingIdentity(k.mapping);
+        h ^= static_cast<std::size_t>(k.bin) * 1315423911ULL;
+        h ^= static_cast<std::size_t>(k.frameIndex) * 374761393ULL;
         return h;
     }
 };
@@ -74,26 +145,118 @@ struct CompactFrame {
     std::uint64_t bytes = 0;
 };
 
-struct GlobalCacheState {
-    std::mutex mu;
-    QString activeDatasetTag;
-    std::uint64_t totalBytes = 0;
-    std::list<CacheKey> lruOrder;
+std::shared_ptr<const std::vector<float>> unpackCompact(const CompactFrame &cf);
+CompactFrame packCompact(const std::shared_ptr<const std::vector<float>> &data, bool storeFloat32);
+
+template <typename Key, typename Hash>
+struct ScanResistantFrameCache {
     struct Entry {
         CompactFrame frame;
-        std::list<CacheKey>::iterator lruIt;
+        typename std::list<Key>::iterator lruIt;
     };
-    std::unordered_map<CacheKey, Entry, CacheKeyHash> map;
+
+    std::mutex mu;
+    QString activeTag;
+    std::uint64_t budgetCapBytes = 0;
+    std::uint64_t totalBytes = 0;
+    std::list<Key> lruOrder;
+    std::unordered_map<Key, Entry, Hash> map;
+
+    std::shared_ptr<const std::vector<float>> tryGet(const Key &key, bool requireExactFloat32) {
+        std::lock_guard<std::mutex> lk(mu);
+        auto it = map.find(key);
+        if (it == map.end()) return nullptr;
+        if (requireExactFloat32 && !it->second.frame.exactData) return nullptr;
+        lruOrder.splice(lruOrder.begin(), lruOrder, it->second.lruIt);
+        return unpackCompact(it->second.frame);
+    }
+
+    void insert(const Key &key,
+                const QString *resetOnTagMismatch,
+                const std::shared_ptr<const std::vector<float>> &data,
+                bool storeFloat32,
+                std::uint64_t streamBudgetBytes,
+                int activeWinMin,
+                int activeWinMax) {
+        const std::uint64_t effBudget = (budgetCapBytes > 0 && streamBudgetBytes > 0)
+                                            ? std::min(budgetCapBytes, streamBudgetBytes)
+                                            : (budgetCapBytes > 0 ? budgetCapBytes : streamBudgetBytes);
+        if (!data || data->empty() || effBudget == 0) return;
+        const std::uint64_t approxBytes =
+            static_cast<std::uint64_t>(data->size()) * (storeFloat32 ? sizeof(float) : sizeof(std::uint16_t));
+        if (approxBytes > effBudget) return;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            const bool sameTag = (!resetOnTagMismatch || activeTag == *resetOnTagMismatch);
+            if (sameTag && totalBytes + approxBytes > effBudget) {
+                bool hasEvictable = false;
+                for (const auto &k : lruOrder) {
+                    if (k.bin != key.bin || k.frameIndex < activeWinMin || k.frameIndex > activeWinMax) {
+                        hasEvictable = true;
+                        break;
+                    }
+                }
+                if (!hasEvictable) return;
+            }
+        }
+        CompactFrame cf = packCompact(data, storeFloat32);
+        if (cf.bytes > effBudget) return;
+
+        std::lock_guard<std::mutex> lk(mu);
+        if (resetOnTagMismatch && activeTag != *resetOnTagMismatch) {
+            map.clear();
+            lruOrder.clear();
+            totalBytes = 0;
+            activeTag = *resetOnTagMismatch;
+        }
+        while (totalBytes + cf.bytes > effBudget && !lruOrder.empty()) {
+            auto victimIt = lruOrder.end();
+            for (auto it = lruOrder.end(); it != lruOrder.begin();) {
+                --it;
+                if (it->bin != key.bin || it->frameIndex < activeWinMin || it->frameIndex > activeWinMax) {
+                    victimIt = it;
+                    break;
+                }
+            }
+            if (victimIt == lruOrder.end()) return;
+            const Key victim = *victimIt;
+            lruOrder.erase(victimIt);
+            auto vit = map.find(victim);
+            if (vit != map.end()) {
+                totalBytes -= vit->second.frame.bytes;
+                map.erase(vit);
+            }
+        }
+        auto it = map.find(key);
+        if (it != map.end()) {
+            totalBytes -= it->second.frame.bytes;
+            it->second.frame = std::move(cf);
+            totalBytes += it->second.frame.bytes;
+            lruOrder.splice(lruOrder.begin(), lruOrder, it->second.lruIt);
+        } else {
+            lruOrder.push_front(key);
+            const std::uint64_t added = cf.bytes;
+            map.emplace(key, Entry{std::move(cf), lruOrder.begin()});
+            totalBytes += added;
+        }
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lk(mu);
+        map.clear();
+        lruOrder.clear();
+        totalBytes = 0;
+        activeTag.clear();
+    }
 };
 
-GlobalCacheState &globalCache() {
-    static GlobalCacheState s;
+ScanResistantFrameCache<CacheKey, CacheKeyHash> &globalCache() {
+    static ScanResistantFrameCache<CacheKey, CacheKeyHash> s;
     return s;
 }
 
-QString makeDatasetTag(const DatasetScanInfo &info, const HelicalGeometryParams &params) {
-    return QStringLiteral("%1|%2|%3x%4|%5|%6|%7|%8")
-        .arg(info.directory)
+QString makeDecodeTag(const DatasetScanInfo &info, const HelicalGeometryParams &params) {
+    return QStringLiteral("%1|%2x%3|%4|%5|%6|%7")
         .arg(static_cast<int>(info.format))
         .arg(params.detCols)
         .arg(params.detRows)
@@ -101,6 +264,10 @@ QString makeDatasetTag(const DatasetScanInfo &info, const HelicalGeometryParams 
         .arg(static_cast<int>(params.rawPixelType))
         .arg(params.rawBigEndian ? 1 : 0)
         .arg(params.forceRawBinary ? 1 : 0);
+}
+
+QString makeDatasetTag(const DatasetScanInfo &info, const HelicalGeometryParams &params) {
+    return QStringLiteral("%1|%2").arg(info.directory, makeDecodeTag(info, params));
 }
 
 std::uint64_t computeCacheBudgetBytes(const HardwareCaps &caps,
@@ -181,13 +348,8 @@ CompactFrame packCompact(const std::shared_ptr<const std::vector<float>> &data, 
     return cf;
 }
 
-std::shared_ptr<const std::vector<float>> cacheTryGet(const CacheKey &key) {
-    auto &gc = globalCache();
-    std::lock_guard<std::mutex> lk(gc.mu);
-    auto it = gc.map.find(key);
-    if (it == gc.map.end()) return nullptr;
-    gc.lruOrder.splice(gc.lruOrder.begin(), gc.lruOrder, it->second.lruIt);
-    return unpackCompact(it->second.frame);
+std::shared_ptr<const std::vector<float>> cacheTryGet(const CacheKey &key, bool requireExactFloat32) {
+    return globalCache().tryGet(key, requireExactFloat32);
 }
 
 void cacheInsert(const CacheKey &key,
@@ -196,79 +358,7 @@ void cacheInsert(const CacheKey &key,
                  std::uint64_t budgetBytes,
                  int activeWinMin,
                  int activeWinMax) {
-    if (!data || data->empty() || budgetBytes == 0) return;
-    const std::uint64_t approxBytes =
-        static_cast<std::uint64_t>(data->size()) * (storeFloat32 ? sizeof(float) : sizeof(std::uint16_t));
-    if (approxBytes > budgetBytes) return;
-
-    auto &gc = globalCache();
-    {
-        // Fast scan-resistance check before packing: if cache is full and every entry is
-        // already inside the current active scan window of the same bin, skip inserting
-        // to prevent sequential LRU thrashing (keeps prefix pinned for 100% reuse!).
-        std::lock_guard<std::mutex> lk(gc.mu);
-        if (gc.activeDatasetTag == key.datasetTag && gc.totalBytes + approxBytes > budgetBytes) {
-            bool hasEvictable = false;
-            for (const auto &k : gc.lruOrder) {
-                const bool inActiveWindow = (k.bin == key.bin) &&
-                                            (k.frameIndex >= activeWinMin && k.frameIndex <= activeWinMax);
-                if (!inActiveWindow) {
-                    hasEvictable = true;
-                    break;
-                }
-            }
-            if (!hasEvictable) return;
-        }
-    }
-
-    CompactFrame cf = packCompact(data, storeFloat32);
-    if (cf.bytes > budgetBytes) return;
-
-    std::lock_guard<std::mutex> lk(gc.mu);
-    if (gc.activeDatasetTag != key.datasetTag) {
-        gc.map.clear();
-        gc.lruOrder.clear();
-        gc.totalBytes = 0;
-        gc.activeDatasetTag = key.datasetTag;
-    }
-
-    // Evict ONLY frames outside the active scan window (other bins or other Z heights)
-    while (gc.totalBytes + cf.bytes > budgetBytes && !gc.lruOrder.empty()) {
-        auto victimIt = gc.lruOrder.end();
-        for (auto it = gc.lruOrder.end(); it != gc.lruOrder.begin();) {
-            --it;
-            const bool inActiveWindow = (it->bin == key.bin) &&
-                                        (it->frameIndex >= activeWinMin && it->frameIndex <= activeWinMax);
-            if (!inActiveWindow) {
-                victimIt = it;
-                break;
-            }
-        }
-        if (victimIt == gc.lruOrder.end()) {
-            // Budget is completely filled with frames from this active window; keep them pinned!
-            return;
-        }
-        const CacheKey victim = *victimIt;
-        gc.lruOrder.erase(victimIt);
-        auto vit = gc.map.find(victim);
-        if (vit != gc.map.end()) {
-            gc.totalBytes -= vit->second.frame.bytes;
-            gc.map.erase(vit);
-        }
-    }
-
-    auto it = gc.map.find(key);
-    if (it != gc.map.end()) {
-        gc.totalBytes -= it->second.frame.bytes;
-        it->second.frame = std::move(cf);
-        gc.totalBytes += it->second.frame.bytes;
-        gc.lruOrder.splice(gc.lruOrder.begin(), gc.lruOrder, it->second.lruIt);
-    } else {
-        gc.lruOrder.push_front(key);
-        const std::uint64_t added = cf.bytes;
-        gc.map.emplace(key, GlobalCacheState::Entry{std::move(cf), gc.lruOrder.begin()});
-        gc.totalBytes += added;
-    }
+    globalCache().insert(key, &key.datasetTag, data, storeFloat32, budgetBytes, activeWinMin, activeWinMax);
 }
 
 int chooseReaderThreads(const HardwareCaps &caps, HardwareProfile profile) {
@@ -285,18 +375,47 @@ int chooseReaderThreads(const HardwareCaps &caps, HardwareProfile profile) {
 } // namespace
 
 void clearProjectionMemoryCache() {
-    auto &gc = globalCache();
-    std::lock_guard<std::mutex> lk(gc.mu);
-    gc.map.clear();
-    gc.lruOrder.clear();
-    gc.totalBytes = 0;
-    gc.activeDatasetTag.clear();
+    globalCache().clear();
 }
 
 std::uint64_t projectionMemoryCacheBytes() {
     auto &gc = globalCache();
     std::lock_guard<std::mutex> lk(gc.mu);
     return gc.totalBytes;
+}
+
+struct VerifiedProjectionCache::State : ScanResistantFrameCache<VerifiedCacheKey, VerifiedCacheKeyHash> {
+    void insertVerified(const VerifiedCacheKey &key,
+                        const std::shared_ptr<const std::vector<float>> &data,
+                        bool storeFloat32,
+                        std::uint64_t streamBudgetBytes,
+                        int activeWinMin,
+                        int activeWinMax) {
+        insert(key, nullptr, data, storeFloat32, streamBudgetBytes, activeWinMin, activeWinMax);
+    }
+};
+
+VerifiedProjectionCache::VerifiedProjectionCache(std::uint64_t budgetBytes)
+    : state_(std::make_unique<State>()) {
+    state_->budgetCapBytes = budgetBytes;
+}
+
+VerifiedProjectionCache::~VerifiedProjectionCache() = default;
+
+std::uint64_t VerifiedProjectionCache::cachedBytes() const {
+    if (!state_) return 0;
+    std::lock_guard<std::mutex> lk(state_->mu);
+    return state_->totalBytes;
+}
+
+std::size_t VerifiedProjectionCache::entryCount() const {
+    if (!state_) return 0;
+    std::lock_guard<std::mutex> lk(state_->mu);
+    return state_->map.size();
+}
+
+void VerifiedProjectionCache::clear() {
+    if (state_) state_->clear();
 }
 
 struct ParallelProjectionStream::Impl {
@@ -310,14 +429,17 @@ struct ParallelProjectionStream::Impl {
     DatasetScanInfo info;
     HelicalGeometryParams params;
     QString datasetTag;
+    QString decodeTag;
     int bin = 1;
     bool populateCache = true;
+    bool requireExactFloat32 = false;
     bool storeFloat32InCache = true;
     int activeWinMin = 0;
     int activeWinMax = 0;
     std::uint64_t cacheBudgetBytes = 0;
     const std::atomic<bool> *cancelFlag = nullptr;
     std::vector<CommittedSliceRecord> expectedFrameRecords;
+    std::shared_ptr<VerifiedProjectionCache> verifiedCache;
 
     std::size_t windowSize = 16;
     std::mutex mu;
@@ -343,13 +465,14 @@ ParallelProjectionStream::ParallelProjectionStream(const DatasetScanInfo &info,
                                                    std::uint64_t budgetCapOverrideBytes,
                                                    int readerThreadsOverride,
                                                    int prefetchWindowOverride,
-                                                   const std::vector<CommittedSliceRecord> *expectedFrameRecords)
+                                                   const std::vector<CommittedSliceRecord> *expectedFrameRecords,
+                                                   std::shared_ptr<VerifiedProjectionCache> verifiedCache)
     : impl_(std::make_unique<Impl>()), viewIndices_(std::move(viewIndices)) {
     const HardwareCaps caps = probeHardwareCaps();
     readerThreads_ = (readerThreadsOverride > 0)
                          ? std::clamp(readerThreadsOverride, 1, 16)
                          : chooseReaderThreads(caps, profile);
-    const std::uint64_t alreadyUsed = projectionMemoryCacheBytes();
+    const std::uint64_t alreadyUsed = verifiedCache ? verifiedCache->cachedBytes() : projectionMemoryCacheBytes();
     std::uint64_t budget = computeCacheBudgetBytes(caps, profile, alreadyUsed);
     if (budgetCapOverrideBytes > 0) {
         budget = std::min(budget, budgetCapOverrideBytes);
@@ -357,11 +480,14 @@ ParallelProjectionStream::ParallelProjectionStream(const DatasetScanInfo &info,
 
     impl_->info = info;
     impl_->params = params;
+    impl_->decodeTag = makeDecodeTag(info, params);
     impl_->datasetTag = makeDatasetTag(info, params);
     impl_->bin = std::max(1, binFactor);
     impl_->populateCache = populateCache && (budget > 0);
+    impl_->requireExactFloat32 = forceExactFloat32Cache;
     impl_->cacheBudgetBytes = budget;
     impl_->cancelFlag = cancelFlag;
+    impl_->verifiedCache = std::move(verifiedCache);
     if (expectedFrameRecords) impl_->expectedFrameRecords = *expectedFrameRecords;
     if (!viewIndices_.empty()) {
         const auto [mnIt, mxIt] = std::minmax_element(viewIndices_.begin(), viewIndices_.end());
@@ -443,43 +569,66 @@ ParallelProjectionStream::ParallelProjectionStream(const DatasetScanInfo &info,
             }
 
             const int frameIdx = viewIndices_[seq];
-            const CacheKey key{impl_->datasetTag, impl_->bin, frameIdx};
             const bool verifyInputs = !impl_->expectedFrameRecords.empty();
             std::shared_ptr<const std::vector<float>> frame;
             bool ok = true;
             QString err;
 
             try {
-                frame = (verifyInputs && !impl_->populateCache) ? nullptr : cacheTryGet(key);
+                const CommittedSliceRecord *expRec = nullptr;
+                VerifiedCacheKey verifiedKey;
+                bool canUseVerifiedCache = false;
+                if (verifyInputs) {
+                    // Fail-closed isolation: streams with expectedFrameRecords NEVER read from or write
+                    // to the interactive preview cache; they only reuse the job's VerifiedProjectionCache
+                    // after matching exact content digest, size, path, decode parameters, linear mapping, and precision.
+                    if (frameIdx < 0 || static_cast<std::size_t>(frameIdx) >= impl_->expectedFrameRecords.size()) {
+                        ok = false;
+                        err = QStringLiteral("Missing expected input digest for frame %1").arg(frameIdx);
+                    } else {
+                        expRec = &impl_->expectedFrameRecords[static_cast<std::size_t>(frameIdx)];
+                        if (impl_->verifiedCache && impl_->verifiedCache->state_ && impl_->populateCache &&
+                            !expRec->sha256.isEmpty() && expRec->byteSize > 0) {
+                            verifiedKey = VerifiedCacheKey{
+                                impl_->decodeTag, framePathFor(impl_->info, frameIdx),
+                                expRec->sha256, expRec->byteSize,
+                                makeMappingIdentity(impl_->info, frameIdx), impl_->bin, frameIdx};
+                            canUseVerifiedCache = true;
+                            frame = impl_->verifiedCache->state_->tryGet(verifiedKey, impl_->requireExactFloat32);
+                        }
+                    }
+                } else {
+                    const CacheKey previewKey{impl_->datasetTag, framePathFor(impl_->info, frameIdx),
+                                              makeMappingIdentity(impl_->info, frameIdx), impl_->bin, frameIdx};
+                    frame = cacheTryGet(previewKey, impl_->requireExactFloat32);
+                }
+
                 if (frame) {
                     cacheHits_.fetch_add(1, std::memory_order_relaxed);
-                } else {
-                    const CommittedSliceRecord *expRec = nullptr;
-                    if (verifyInputs) {
-                        if (frameIdx < 0 || static_cast<std::size_t>(frameIdx) >= impl_->expectedFrameRecords.size()) {
-                            ok = false;
-                            err = QStringLiteral("Missing expected input digest for frame %1").arg(frameIdx);
-                        } else {
-                            expRec = &impl_->expectedFrameRecords[static_cast<std::size_t>(frameIdx)];
+                } else if (ok) {
+                    auto loaded = std::make_shared<std::vector<float>>();
+                    if (impl_->bin == 1) {
+                        ok = loadProjectionFloat32(impl_->info, impl_->params, frameIdx, loaded.get(), &err, expRec);
+                    } else {
+                        ok = loadProjectionFloat32(impl_->info, impl_->params, frameIdx, &fullScratch, &err, expRec);
+                        if (ok) {
+                            bin2DProjection(fullScratch.data(), impl_->params.detRows, impl_->params.detCols,
+                                            impl_->bin, loaded.get());
                         }
                     }
                     if (ok) {
-                        auto loaded = std::make_shared<std::vector<float>>();
-                        if (impl_->bin == 1) {
-                            ok = loadProjectionFloat32(impl_->info, impl_->params, frameIdx, loaded.get(), &err, expRec);
-                        } else {
-                            ok = loadProjectionFloat32(impl_->info, impl_->params, frameIdx, &fullScratch, &err, expRec);
-                            if (ok) {
-                                bin2DProjection(fullScratch.data(), impl_->params.detRows, impl_->params.detCols,
-                                                impl_->bin, loaded.get());
+                        frame = loaded;
+                        if (verifyInputs) {
+                            if (canUseVerifiedCache) {
+                                impl_->verifiedCache->state_->insertVerified(
+                                    verifiedKey, frame, impl_->storeFloat32InCache, impl_->cacheBudgetBytes,
+                                    impl_->activeWinMin, impl_->activeWinMax);
                             }
-                        }
-                        if (ok) {
-                            frame = loaded;
-                            if (impl_->populateCache) {
-                                cacheInsert(key, frame, impl_->storeFloat32InCache, impl_->cacheBudgetBytes,
-                                            impl_->activeWinMin, impl_->activeWinMax);
-                            }
+                        } else if (impl_->populateCache) {
+                            const CacheKey previewKey{impl_->datasetTag, framePathFor(impl_->info, frameIdx),
+                                                      makeMappingIdentity(impl_->info, frameIdx), impl_->bin, frameIdx};
+                            cacheInsert(previewKey, frame, impl_->storeFloat32InCache, impl_->cacheBudgetBytes,
+                                        impl_->activeWinMin, impl_->activeWinMax);
                         }
                     }
                 }

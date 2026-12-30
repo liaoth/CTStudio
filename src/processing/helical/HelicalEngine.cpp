@@ -409,6 +409,9 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
 
     const OfflineSlabLedger initialLedger = ledger;
     const HelicalSlabStreamHook testStreamHook = snapshotHelicalSlabStreamHookForTest();
+    auto verifiedBatchCache = (sched.batchProjCacheBudgetBytes > 0)
+                                  ? std::make_shared<VerifiedProjectionCache>(sched.batchProjCacheBudgetBytes)
+                                  : std::shared_ptr<VerifiedProjectionCache>{};
     auto workerLoop = [&](int workerIdx) {
 #ifdef CT_HELICAL_CUDA
         std::unique_ptr<cuda::HelicalCudaSession> gpuSess;
@@ -506,12 +509,12 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
             for (int j = 0; j < nViews; ++j) fetchIndices.push_back(kLo + j);
             fetchIndices.push_back(std::min(params.totalFrames - 1, kLo + nViews));
 
-            const bool enableCache = (sched.batchProjCacheBudgetBytes > 0);
+            const bool enableCache = (verifiedBatchCache != nullptr);
             if (testStreamHook) testStreamHook(s, -1);
             ParallelProjectionStream stream(info, params, fetchIndices, 1, profile, enableCache, cancelFlag,
                                             /*forceExactFloat32Cache=*/true,
                                             sched.batchProjCacheBudgetBytes, readersPerWorker,
-                                            sched.prefetchQueueDepth, &expectedFrameRecords);
+                                            sched.prefetchQueueDepth, &expectedFrameRecords, verifiedBatchCache);
 
             std::size_t slabCacheHits = 0;
             std::size_t slabTotalFetches = 1;
@@ -725,7 +728,7 @@ ReconBatchResult reconstructVolumeBatch(const DatasetScanInfo &info,
     workers.reserve(static_cast<std::size_t>(numWorkers));
     for (int w = 0; w < numWorkers; ++w) workers.emplace_back(workerLoop, w);
     for (auto &th : workers) th.join();
-    clearProjectionMemoryCache();
+    verifiedBatchCache.reset();
 
     res.slicesWritten = writtenSlices.load();
     res.slicesSkipped = skippedSlices.load();

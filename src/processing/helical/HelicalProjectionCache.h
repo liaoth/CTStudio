@@ -24,8 +24,31 @@ void clearProjectionMemoryCache();
 // Current memory bytes held by the helical projection cache.
 std::uint64_t projectionMemoryCacheBytes();
 
+// Isolated job-scoped verified projection cache for batch reconstruction.
+// Never shared with the interactive preview/COR cache; entries are keyed by exact
+// (frameIndex, framePath, expectedSha256, expectedSizeBytes, decodeTag, linearMapping, bin)
+// and precision-checked before hit so unverified previews or alien frames can never leak into batch output.
+class VerifiedProjectionCache final {
+public:
+    explicit VerifiedProjectionCache(std::uint64_t budgetBytes = 0);
+    ~VerifiedProjectionCache();
+
+    VerifiedProjectionCache(const VerifiedProjectionCache &) = delete;
+    VerifiedProjectionCache &operator=(const VerifiedProjectionCache &) = delete;
+
+    std::uint64_t cachedBytes() const;
+    std::size_t entryCount() const;
+    void clear();
+
+private:
+    friend class ParallelProjectionStream;
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
 // Streams a sequence of projection indices in exact order using:
-//   1) RAM-adaptive memory cache (shared across COR Stage 2A/2B and repeated single-slice previews)
+//   1) RAM-adaptive memory cache (interactive preview/COR cache when expectedFrameRecords is null,
+//      or isolated VerifiedProjectionCache when expectedFrameRecords is provided)
 //   2) Multi-threaded concurrent disk I/O + parallel bin2D prefetch window for cache misses.
 class ParallelProjectionStream final {
 public:
@@ -40,7 +63,8 @@ public:
                              std::uint64_t budgetCapOverrideBytes = 0,
                              int readerThreadsOverride = 0,
                              int prefetchWindowOverride = 0,
-                             const std::vector<CommittedSliceRecord> *expectedFrameRecords = nullptr);
+                             const std::vector<CommittedSliceRecord> *expectedFrameRecords = nullptr,
+                             std::shared_ptr<VerifiedProjectionCache> verifiedCache = nullptr);
     ~ParallelProjectionStream();
 
     ParallelProjectionStream(const ParallelProjectionStream &) = delete;
