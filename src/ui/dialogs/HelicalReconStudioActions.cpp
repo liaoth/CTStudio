@@ -521,6 +521,7 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
             });
         };
         recon::ReconSliceResult res;
+        QStringList deferredArtifacts;
         bool dfUpdated = false;
         bool identityMismatch = false;
         QString dfErr;
@@ -530,6 +531,7 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
             auto prevRes = recon::reconstructSessionV1PreviewSlice(
                 info.sessionV1RootDir, geom, roi, zMm, profile, expId, info.cacheIdentityToken, cancel.get(), cb);
             identityMismatch = prevRes.archiveIdentityMismatch;
+            deferredArtifacts = std::move(prevRes.deferredArtifacts);
             res = std::move(prevRes.slice);
         } else if (!recon::verifyDatasetIdentityOnDisk(inputRoot, info.directory, expId, &dfErr)) {
             identityMismatch = true;
@@ -541,7 +543,7 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
             res = be->reconstructSingleSlice(info, geom, roi, dfCache.darkPixels, dfCache.airPixels,
                                              zMm, profile, cancel.get(), cb);
         }
-        postToStudioUi(alive, self, [previewGen, res = std::move(res), vox = geom.voxelWidthMm, identityMismatch, dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
+        postToStudioUi(alive, self, [previewGen, res = std::move(res), deferredArtifacts = std::move(deferredArtifacts), vox = geom.voxelWidthMm, identityMismatch, dfCache = std::move(dfCache), dfUpdated](HelicalReconStudioDialog *dlg) mutable {
                 if (previewGen != dlg->loadGeneration_) return;
                 if (dfUpdated) {
                     dlg->darkFlatCache_ = std::move(dfCache);
@@ -570,17 +572,23 @@ void HelicalReconStudioDialog::onPreviewSingleSlice() {
                         dlg->floatMinSpin_->setValue(fMinEst);
                         dlg->floatMaxSpin_->setValue(fMaxEst);
                     }
-                    dlg->sliceInfoLabel_->setText(
-                        ct::i18n::tr("%1×%2 · Z=%3 mm · COR=%4 px · %5 (%6 s) · [%7, %8]")
-                            .arg(dlg->lastSlice_.width).arg(dlg->lastSlice_.height)
-                            .arg(dlg->lastSlice_.zMm, 0, 'f', 2)
-                            .arg(dlg->lastSlice_.uCorPx, 0, 'f', 2)
-                            .arg(dlg->lastSlice_.backendUsed)
-                            .arg(dlg->lastSlice_.elapsedSec, 0, 'f', 2)
-                            .arg(dlg->lastSlice_.p01Val, 0, 'f', 4)
-                            .arg(dlg->lastSlice_.p995Val, 0, 'f', 4));
-                    dlg->telemetryLabel_->setText(dlg->sliceInfoLabel_->text());
-                    dlg->setBusyState(false, ct::i18n::tr("Preview Ready"));
+                    QString infoTxt = ct::i18n::tr("%1×%2 · Z=%3 mm · COR=%4 px · %5 (%6 s) · [%7, %8]")
+                                          .arg(dlg->lastSlice_.width).arg(dlg->lastSlice_.height)
+                                          .arg(dlg->lastSlice_.zMm, 0, 'f', 2)
+                                          .arg(dlg->lastSlice_.uCorPx, 0, 'f', 2)
+                                          .arg(dlg->lastSlice_.backendUsed)
+                                          .arg(dlg->lastSlice_.elapsedSec, 0, 'f', 2)
+                                          .arg(dlg->lastSlice_.p01Val, 0, 'f', 4)
+                                          .arg(dlg->lastSlice_.p995Val, 0, 'f', 4);
+                    if (!deferredArtifacts.isEmpty()) {
+                        infoTxt += ct::i18n::tr(" · Deferred (pending full scan): %1")
+                                       .arg(deferredArtifacts.join(QStringLiteral(", ")));
+                    }
+                    dlg->sliceInfoLabel_->setText(infoTxt);
+                    dlg->telemetryLabel_->setText(infoTxt);
+                    dlg->setBusyState(false, deferredArtifacts.isEmpty()
+                                                 ? ct::i18n::tr("Preview Ready")
+                                                 : ct::i18n::tr("Preview Ready (Deferred Artifacts)"));
                 } else {
                     if (identityMismatch) dlg->clearLoadedDatasetState(res.errorText);
                     dlg->telemetryLabel_->setText(res.errorText);

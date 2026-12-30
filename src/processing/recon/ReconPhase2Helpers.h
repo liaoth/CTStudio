@@ -22,9 +22,12 @@ void bhcStrengthToPolyCoeffs(double strengthPct, double outCoeffs[3]) noexcept;
 // Estimates an approximate 0..100% strength value from polynomial coefficients.
 double bhcPolyCoeffsToStrengthPct(const double coeffs[3]) noexcept;
 
+// Initializes a BeamHardeningConfig from a material preset (sets preset, strengthPct, and polyCoeffs).
+void applyBhcMaterialPreset(BeamHardeningConfig *cfg, BhcMaterialPreset preset) noexcept;
+
 // Resolves effective polynomial coefficients for a BeamHardeningConfig:
-// uses custom polyCoeffs when preset == Custom or polyCoeffs differ from identity,
-// otherwise derives from strengthPct.
+// uses custom polyCoeffs when preset == Custom or polyCoeffs differ from identity at strengthPct == 0,
+// otherwise derives directly from strengthPct (preserving explicit 0% -> identity without falling back to preset).
 void resolveEffectiveBhcPolyCoeffs(const BeamHardeningConfig &cfg, double outCoeffs[3]) noexcept;
 
 // Measures radial cupping error in a reconstructed 2D slice (smaller = flatter/less cupping).

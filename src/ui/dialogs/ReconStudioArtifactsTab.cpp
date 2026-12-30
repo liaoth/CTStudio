@@ -323,6 +323,8 @@ void HelicalReconStudioDialog::readArtifactsFromUi(recon::ArtifactPipelineOption
 }
 
 void HelicalReconStudioDialog::applyArtifactsToUi(const recon::ArtifactPipelineOptions &art) {
+    const bool prevSync = syncingUi_;
+    syncingUi_ = true;
     if (ringEnableCheck_) {
         ringEnableCheck_->setChecked(art.ring.enabled);
         ringMethodCombo_->setCurrentIndex(ringMethodCombo_->findData(static_cast<int>(art.ring.method)));
@@ -352,6 +354,8 @@ void HelicalReconStudioDialog::applyArtifactsToUi(const recon::ArtifactPipelineO
         marStrengthSpin_->setValue(art.mar.strengthPct);
         marDilationSpin_->setValue(art.mar.dilationPx);
     }
+    syncingUi_ = prevSync;
+    updateArtifactControlStates();
 }
 
 void HelicalReconStudioDialog::updateArtifactControlStates() {

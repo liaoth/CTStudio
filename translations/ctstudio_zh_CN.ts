@@ -5562,6 +5562,8 @@ Verification evidence: %5</source><translation>步进 CT：%1 投影 / %2°
     <message><source>Reconstructing Slice...</source><translation>正在重建单层...</translation></message>
     <message><source>%1×%2 · Z=%3 mm · COR=%4 px · %5 (%6 s) · [%7, %8]</source><translation>%1×%2 · Z=%3 mm · COR=%4 px · %5（%6 秒）· [%7, %8]</translation></message>
     <message><source>Preview Ready</source><translation>预览完成</translation></message>
+    <message><source>Preview Ready (Deferred Artifacts)</source><translation>预览完成（含延后伪影项）</translation></message>
+    <message><source> · Deferred (pending full scan): %1</source><translation> · 暂未应用（需全帧完成）：%1</translation></message>
     <message><source>Preview Failed</source><translation>预览失败</translation></message>
     <message><source>Exporting...</source><translation>正在全量导出...</translation></message>
     <message><source>Helical CT Volume Reconstruction</source><translation>螺旋 CT 全量切片重建</translation></message>

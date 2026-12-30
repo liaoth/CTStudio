@@ -55,6 +55,9 @@ struct SessionV1PreviewCacheState {
         std::list<SessionPreviewFrameKey>::iterator lruIt;
     };
     std::unordered_map<SessionPreviewFrameKey, Entry, SessionPreviewFrameKeyHash> map;
+    // Cached Stage-2 Helical full-scan stripe delta keyed by "sessionKey|rad|strengthBits"
+    QString stripeDeltaKey;
+    std::shared_ptr<const std::vector<float>> stripeDelta;
 
     bool tryGet(const SessionPreviewFrameKey &key, CachedSessionPreviewFrame *out) {
         std::lock_guard<std::mutex> lk(mu);
@@ -65,6 +68,17 @@ struct SessionV1PreviewCacheState {
         return true;
     }
 
+    std::shared_ptr<const std::vector<float>> tryGetStripeDelta(const QString &key) {
+        std::lock_guard<std::mutex> lk(mu);
+        return (stripeDeltaKey == key) ? stripeDelta : nullptr;
+    }
+
+    void putStripeDelta(const QString &key, const std::shared_ptr<const std::vector<float>> &delta) {
+        std::lock_guard<std::mutex> lk(mu);
+        stripeDeltaKey = key;
+        stripeDelta = delta;
+    }
+
     void insert(const SessionPreviewFrameKey &key, CachedSessionPreviewFrame frame) {
         if (!frame.attPixels || frame.attPixels->empty() || frame.bytes > kMaxSessionPreviewCacheBytes) return;
         std::lock_guard<std::mutex> lk(mu);
@@ -73,6 +87,8 @@ struct SessionV1PreviewCacheState {
             lruOrder.clear();
             totalBytes = 0;
             activeSessionKey = key.sessionKey;
+            stripeDeltaKey.clear();
+            stripeDelta.reset();
         }
         while (totalBytes + frame.bytes > kMaxSessionPreviewCacheBytes && !lruOrder.empty()) {
             const SessionPreviewFrameKey victim = lruOrder.back();
@@ -103,6 +119,8 @@ struct SessionV1PreviewCacheState {
         lruOrder.clear();
         totalBytes = 0;
         activeSessionKey.clear();
+        stripeDeltaKey.clear();
+        stripeDelta.reset();
     }
 };
 
@@ -211,9 +229,15 @@ bool checkV1HeaderIdentity(const ReconSessionHeader &hdr,
 
 void applyHelicalPreviewPostAttenuation(const helical::HelicalGeometryParams &hp,
                                         const std::vector<float> &baseAtt,
+                                        const std::vector<float> *stripeDelta,
                                         std::vector<float> *outAtt) {
     *outAtt = baseAtt;
     const std::size_t n = outAtt->size();
+    if (stripeDelta && stripeDelta->size() == n) {
+        for (std::size_t i = 0; i < n; ++i) {
+            (*outAtt)[i] -= (*stripeDelta)[i];
+        }
+    }
     if (hp.bhcEnabled) {
         const double c0 = hp.bhcPolyCoeffs[0];
         const double c1 = hp.bhcPolyCoeffs[1];
@@ -363,6 +387,7 @@ SessionV1PreviewResult reconstructSessionV1PreviewSlice(
         out.slice.zMm = zMm;
         out.slice.uCorPx = ps.activeUCorPx;
         out.slice.pixels = ps.pixels;
+        out.deferredArtifacts = session.pendingWork().deferredArtifacts;
         out.slice.backendUsed = QStringLiteral("SessionV1-LEAP");
         out.slice.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         computeSliceStats(&out.slice);
@@ -461,14 +486,16 @@ SessionV1PreviewResult reconstructSessionV1PreviewSlice(
                                    .arg(hdr.runId, hdr.rawSessionSha256.trimmed().toLower(), cacheIdentityToken);
 
     std::vector<float> rawBuf;
-    auto fetchView = [&](int idx1, CommittedProjectionRecord *outRec, std::vector<float> *outAtt, QString *outErr) -> bool {
+    auto fetchBaseAtt = [&](int idx1, CommittedProjectionRecord *outRec,
+                            std::shared_ptr<const std::vector<float>> *outBase,
+                            QString *outErr) -> bool {
         ++out.totalProjectionReads;
         const SessionPreviewFrameKey key{sessionKey, idx1};
         CachedSessionPreviewFrame cached;
         if (sessionPreviewCache().tryGet(key, &cached) && cached.attPixels) {
             ++out.previewCacheHits;
-            *outRec = cached.record;
-            applyHelicalPreviewPostAttenuation(hp, *cached.attPixels, outAtt);
+            if (outRec) *outRec = cached.record;
+            if (outBase) *outBase = std::move(cached.attPixels);
             return true;
         }
         CommittedProjectionRecord rec;
@@ -485,8 +512,75 @@ SessionV1PreviewResult reconstructSessionV1PreviewSlice(
         entry.attPixels = baseAtt;
         entry.bytes = static_cast<std::uint64_t>(baseAtt->size()) * sizeof(float);
         sessionPreviewCache().insert(key, std::move(entry));
-        *outRec = rec;
-        applyHelicalPreviewPostAttenuation(hp, *baseAtt, outAtt);
+        if (outRec) *outRec = rec;
+        if (outBase) *outBase = std::move(baseAtt);
+        return true;
+    };
+
+    // Match HelicalIncrementalReconSession Stage-2 Projection Stripe Median RAR when all planned frames
+    // are committed; on partial/live scans explicitly report RAR as deferred instead of silently omitting it.
+    std::shared_ptr<const std::vector<float>> stripeDelta;
+    if (requestedGeom.artifacts.ring.enabled &&
+        requestedGeom.artifacts.ring.method != RingRemovalMethod::None) {
+        if (nAvail < nPlanned) {
+            out.deferredArtifacts.push_back(
+                QStringLiteral("Projection Stripe Median RAR (%1/%2 frames)").arg(nAvail).arg(nPlanned));
+        } else {
+            const int rad = std::clamp(requestedGeom.artifacts.ring.radiusPx, 1, 32);
+            const double strD = std::clamp(requestedGeom.artifacts.ring.strength, 0.0, 1.0);
+            std::uint64_t strBits = 0;
+            std::memcpy(&strBits, &strD, sizeof(double));
+            const QString deltaKey = QStringLiteral("%1|r=%2|s=%3").arg(sessionKey).arg(rad).arg(strBits);
+            stripeDelta = sessionPreviewCache().tryGetStripeDelta(deltaKey);
+            if (!stripeDelta) {
+                const int rows = hp.detRows;
+                const int cols = hp.detCols;
+                const std::size_t frameN = static_cast<std::size_t>(rows) * cols;
+                std::vector<double> meanImg(frameN, 0.0);
+                for (int i = 0; i < nPlanned; ++i) {
+                    if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+                        out.slice.errorText = QStringLiteral("Canceled");
+                        return out;
+                    }
+                    std::shared_ptr<const std::vector<float>> baseAtt;
+                    if (!fetchBaseAtt(i + 1, nullptr, &baseAtt, &out.slice.errorText) || !baseAtt ||
+                        baseAtt->size() != frameN) {
+                        if (out.slice.errorText.isEmpty()) {
+                            out.slice.errorText = QStringLiteral("Failed to load projection %1 for Helical RAR preview").arg(i + 1);
+                        }
+                        return out;
+                    }
+                    for (std::size_t p = 0; p < frameN; ++p) meanImg[p] += static_cast<double>((*baseAtt)[p]);
+                }
+                const double invN = 1.0 / static_cast<double>(std::max(1, nPlanned));
+                const float strength = static_cast<float>(strD);
+                auto deltaBuf = std::make_shared<std::vector<float>>(frameN, 0.0f);
+                std::vector<float> win;
+                win.reserve(static_cast<std::size_t>(2 * rad + 1));
+                for (int r = 0; r < rows; ++r) {
+                    for (int c = 0; c < cols; ++c) {
+                        win.clear();
+                        const int c0 = std::max(0, c - rad);
+                        const int c1 = std::min(cols - 1, c + rad);
+                        for (int k = c0; k <= c1; ++k) {
+                            win.push_back(static_cast<float>(meanImg[static_cast<std::size_t>(r) * cols + k] * invN));
+                        }
+                        const std::size_t mid = win.size() / 2;
+                        std::nth_element(win.begin(), win.begin() + static_cast<std::ptrdiff_t>(mid), win.end());
+                        const float curMean = static_cast<float>(meanImg[static_cast<std::size_t>(r) * cols + c] * invN);
+                        (*deltaBuf)[static_cast<std::size_t>(r) * cols + c] = strength * (curMean - win[mid]);
+                    }
+                }
+                sessionPreviewCache().putStripeDelta(deltaKey, deltaBuf);
+                stripeDelta = std::move(deltaBuf);
+            }
+        }
+    }
+
+    auto fetchView = [&](int idx1, CommittedProjectionRecord *outRec, std::vector<float> *outAtt, QString *outErr) -> bool {
+        std::shared_ptr<const std::vector<float>> baseAtt;
+        if (!fetchBaseAtt(idx1, outRec, &baseAtt, outErr) || !baseAtt) return false;
+        applyHelicalPreviewPostAttenuation(hp, *baseAtt, stripeDelta.get(), outAtt);
         return true;
     };
 

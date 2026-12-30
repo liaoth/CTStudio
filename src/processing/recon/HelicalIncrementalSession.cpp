@@ -6,6 +6,7 @@
 #include "processing/helical/HelicalScheduler.h"
 #include "processing/recon/ReconCoordTransform.h"
 #include "processing/recon/ReconArtifactStages.h"
+#include "processing/recon/ReconPhase2Helpers.h"
 #include "processing/recon/ReconSessionCheckpoint.h"
 
 #include <QDir>
@@ -110,9 +111,7 @@ bool HelicalIncrementalReconSession::open(std::shared_ptr<IProjectionSource> sou
     hParams_.bhcEnabled = options_.artifacts.bhc.enabled &&
                           (options_.artifacts.bhc.method == BeamHardeningMethod::SingleMaterialPoly ||
                            options_.artifacts.bhc.method == BeamHardeningMethod::LeapBHC);
-    for (int i = 0; i < 3; ++i) {
-        hParams_.bhcPolyCoeffs[i] = options_.artifacts.bhc.polyCoeffs[i];
-    }
+    resolveEffectiveBhcPolyCoeffs(options_.artifacts.bhc, hParams_.bhcPolyCoeffs);
 
     nx_ = roi_.nx(hParams_.voxelSizeMm);
     ny_ = roi_.ny(hParams_.voxelSizeMm);

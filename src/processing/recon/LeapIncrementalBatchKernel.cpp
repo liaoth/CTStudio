@@ -2,6 +2,7 @@
 #include "processing/recon/LeapCpuConeBeam.h"
 #include "processing/recon/ReconArtifactStages.h"
 #include "processing/recon/ReconCoordTransform.h"
+#include "processing/recon/ReconPhase2Helpers.h"
 
 #include <algorithm>
 #include <cmath>
@@ -127,12 +128,11 @@ bool LeapIncrementalReconSession::normalizeRawProjection(const std::vector<float
     if (options_.artifacts.bhc.enabled &&
         (options_.artifacts.bhc.method == BeamHardeningMethod::SingleMaterialPoly ||
          options_.artifacts.bhc.method == BeamHardeningMethod::LeapBHC)) {
-        const double c0 = options_.artifacts.bhc.polyCoeffs[0];
-        const double c1 = options_.artifacts.bhc.polyCoeffs[1];
-        const double c2 = options_.artifacts.bhc.polyCoeffs[2];
+        double effCoeffs[3] = {1.0, 0.0, 0.0};
+        resolveEffectiveBhcPolyCoeffs(options_.artifacts.bhc, effCoeffs);
         for (std::size_t i = 0; i < n; ++i) {
             const double p = static_cast<double>((*outAtt)[i]);
-            (*outAtt)[i] = static_cast<float>(c0 * p + c1 * p * p + c2 * p * p * p);
+            (*outAtt)[i] = static_cast<float>(effCoeffs[0] * p + effCoeffs[1] * p * p + effCoeffs[2] * p * p * p);
         }
     }
     return true;

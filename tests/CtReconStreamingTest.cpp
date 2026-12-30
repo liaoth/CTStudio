@@ -7,6 +7,7 @@
 #include "processing/recon/ReconProjectionSource.h"
 #include "processing/recon/ReconSessionCheckpoint.h"
 #include "processing/recon/ReconNonV1PublishInternal.h"
+#include "processing/recon/ReconPhase2Helpers.h"
 #include "processing/recon/ReconRouter.h"
 #include "processing/recon/ReconSessionExportBridge.h"
 #include "processing/recon/ReconSessionPreview.h"
@@ -12889,6 +12890,239 @@ TEST(CtReconStreaming, SessionV1HelicalPreviewParityAcrossZConventionsDirections
     };
     EXPECT_LT(peakCol(prevA.slice.pixels, 32, 32), 16);
     EXPECT_GT(peakCol(hotB1.slice.pixels, 32, 32), 16);
+}
+
+TEST(CtReconStreaming, SessionV1HelicalPreviewBhcZeroPercentCustomAndRarParityWithPartialScanNotice) {
+    // Review 6555099279 P1 & P2:
+    //   P1: Explicit 0% BHC strength (even with SteelCopper preset retained) must resolve to identity (1,0,0)
+    //       across preview and official export (matching BHC Off), 80% SteelCopper must apply identically in both,
+    //       and Custom polynomial coefficients must be preserved verbatim in both.
+    //   P2: Full-archive (72/72) Session V1 Helical preview with Projection Stripe Median RAR must match
+    //       official Stage-2 RAR slice bit-for-bit; partial-scan (52/72) preview must explicitly report
+    //       Projection Stripe Median RAR in deferredArtifacts instead of silently omitting it.
+    {
+        BeamHardeningConfig cfg;
+        cfg.enabled = true;
+        applyBhcMaterialPreset(&cfg, BhcMaterialPreset::SteelCopper);
+        EXPECT_DOUBLE_EQ(cfg.strengthPct, 80.0);
+        double c80[3] = {};
+        resolveEffectiveBhcPolyCoeffs(cfg, c80);
+        EXPECT_NEAR(c80[0], 1.0, 1e-9);
+        EXPECT_GT(c80[1], 0.15);
+
+        // User retains SteelCopper preset but explicitly sets strength to 0% -> MUST NOT fall back to 80%!
+        cfg.strengthPct = 0.0;
+        bhcStrengthToPolyCoeffs(0.0, cfg.polyCoeffs);
+        double c0[3] = {};
+        resolveEffectiveBhcPolyCoeffs(cfg, c0);
+        EXPECT_DOUBLE_EQ(c0[0], 1.0);
+        EXPECT_DOUBLE_EQ(c0[1], 0.0);
+        EXPECT_DOUBLE_EQ(c0[2], 0.0);
+
+        // Custom preset preserves explicit coefficients verbatim
+        cfg.preset = BhcMaterialPreset::Custom;
+        cfg.polyCoeffs[0] = 1.0; cfg.polyCoeffs[1] = 0.14; cfg.polyCoeffs[2] = 0.015;
+        double cCustom[3] = {};
+        resolveEffectiveBhcPolyCoeffs(cfg, cCustom);
+        EXPECT_DOUBLE_EQ(cCustom[0], 1.0);
+        EXPECT_DOUBLE_EQ(cCustom[1], 0.14);
+        EXPECT_DOUBLE_EQ(cCustom[2], 0.015);
+    }
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    constexpr int rawW = 56, rawH = 48, roiX = 4, roiY = 10, detCols = 48, detRows = 32;
+    constexpr int totalFrames = 72, projsPerTurn = 36;
+    constexpr double sod = 200.0, sdd = 400.0, psize = 1.0, vox = 0.5, pitch = 12.0;
+    constexpr double dzStep = pitch / static_cast<double>(projsPerTurn);
+    constexpr double szOrigin = 100.0, dzOrigin = 102.0;
+    constexpr double ppRawX = 28.5, ppRawY = 22.0, corRes = 0.75;
+    constexpr double uDirect = (ppRawX - roiX) + corRes, vDirect = (ppRawY - roiY);
+
+    struct Sphere { double cx, cy, cz, r, mu; };
+    const std::vector<Sphere> spheres = {{-3.0, 1.5, 11.0, 2.8, 0.24}, {3.2, -2.0, 11.0, 1.5, 0.16}};
+    auto raySphereChord = [](double ox, double oy, double oz, double dx, double dy, double dz, const Sphere &s) -> double {
+        const double ex = ox - s.cx, ey = oy - s.cy, ez = oz - s.cz;
+        const double b = ex * dx + ey * dy + ez * dz;
+        const double c = ex * ex + ey * ey + ez * ez - s.r * s.r;
+        const double disc = b * b - c;
+        return (disc > 0.0) ? (2.0 * std::sqrt(disc)) : 0.0;
+    };
+
+    auto buildArchive = [&](const QString &dirPath, const QString &runId, int committedCount) {
+        QDir(dirPath).removeRecursively();
+        ASSERT_TRUE(QDir().mkpath(dirPath));
+        QJsonObject helObj{
+            {QStringLiteral("enabled"), true}, {QStringLiteral("plannedPitchMmPerTurn"), pitch},
+            {QStringLiteral("plannedTurns"), 2.0}, {QStringLiteral("helicalDir"), QStringLiteral("Upward")},
+            {QStringLiteral("zReferenceConvention"), QStringLiteral("FirstFrame")},
+            {QStringLiteral("szOriginMm"), szOrigin}, {QStringLiteral("dzOriginMm"), dzOrigin},
+            {QStringLiteral("szToObjectZSign"), 1}};
+        ReconGeometry g;
+        g.modality = ReconModality::Helical; g.sodMm = sod; g.sddMm = sdd;
+        g.detCols = detCols; g.detRows = detRows;
+        g.pixelWidthMm = psize; g.pixelHeightMm = psize; g.voxelWidthMm = vox; g.voxelHeightMm = vox;
+        g.uCorPx = uDirect; g.vCenterPx = vDirect; g.rotationDir = RotationDirection::Clockwise;
+
+        QJsonObject sessObj = buildCbctSessionJson(runId, g, totalFrames, projsPerTurn, 720.0);
+        sessObj.insert(QStringLiteral("scanKind"), QStringLiteral("HelicalCBCT"));
+        QJsonObject detObj = sessObj.value(QStringLiteral("detector")).toObject();
+        detObj.insert(QStringLiteral("rawWidth"), rawW); detObj.insert(QStringLiteral("rawHeight"), rawH);
+        detObj.insert(QStringLiteral("roiX"), roiX); detObj.insert(QStringLiteral("roiY"), roiY);
+        detObj.insert(QStringLiteral("roiWidth"), detCols); detObj.insert(QStringLiteral("roiHeight"), detRows);
+        detObj.insert(QStringLiteral("outputWidth"), detCols); detObj.insert(QStringLiteral("outputHeight"), detRows);
+        detObj.insert(QStringLiteral("principalPointRawX"), ppRawX); detObj.insert(QStringLiteral("principalPointRawY"), ppRawY);
+        detObj.insert(QStringLiteral("corResidualPx"), corRes);
+        sessObj.insert(QStringLiteral("detector"), detObj);
+        QJsonObject traj = sessObj.value(QStringLiteral("plannedTrajectory")).toObject();
+        traj.insert(QStringLiteral("helical"), helObj);
+        sessObj.insert(QStringLiteral("plannedTrajectory"), traj);
+        QJsonObject vp = sessObj.value(QStringLiteral("validationPolicy")).toObject();
+        vp.insert(QStringLiteral("szDzSyncToleranceMm"), 0.05);
+        sessObj.insert(QStringLiteral("validationPolicy"), vp);
+
+        SessionWriterHelper w;
+        w.runDir = dirPath;
+        w.writeSessionJson(sessObj);
+        std::vector<float> frame(static_cast<std::size_t>(detRows) * detCols, 0.0f);
+        for (int k = 0; k < committedCount; ++k) {
+            const double angDeg = 360.0 * static_cast<double>(k) / static_cast<double>(projsPerTurn);
+            const double angRad = angDeg * kPi / 180.0;
+            const double sz = szOrigin + dzStep * static_cast<double>(k);
+            const double dz = dzOrigin + dzStep * static_cast<double>(k);
+            const double zSrc = sz - szOrigin;
+            const double ca = std::cos(angRad), sa = std::sin(angRad);
+            const double sx = sod * ca, sy = sod * sa;
+            for (int r = 0; r < detRows; ++r) {
+                const double dv = (static_cast<double>(r) - vDirect) * psize;
+                for (int c = 0; c < detCols; ++c) {
+                    const double du = (static_cast<double>(c) - uDirect) * psize;
+                    const double px = (sod - sdd) * ca - du * sa, py = (sod - sdd) * sa + du * ca, pz = zSrc + dv;
+                    double rx = px - sx, ry = py - sy, rz = pz - zSrc;
+                    const double rn = std::sqrt(rx * rx + ry * ry + rz * rz);
+                    rx /= rn; ry /= rn; rz /= rn;
+                    double li = 0.0;
+                    for (const auto &sp : spheres) li += sp.mu * raySphereChord(sx, sy, zSrc, rx, ry, rz, sp);
+                    // Inject deterministic detector column stripe bias so RAR produces clear measurable effect
+                    if (c == 22) li += 0.08;
+                    if (c == 29) li -= 0.06;
+                    frame[static_cast<std::size_t>(r) * detCols + static_cast<std::size_t>(c)] = static_cast<float>(li);
+                }
+            }
+            w.appendProjectionFloat32Raw(k + 1, frame, detCols, detRows, angDeg, sz, dz, 0.0);
+        }
+        if (committedCount >= totalFrames) {
+            w.writeFinalJson(QStringLiteral("Completed"), totalFrames, true);
+        }
+    };
+
+    const QString fullDir = tmp.filePath(QStringLiteral("hel_art_full"));
+    const QString partialDir = tmp.filePath(QStringLiteral("hel_art_partial"));
+    buildArchive(fullDir, QStringLiteral("art-full-72"), totalFrames);
+    buildArchive(partialDir, QStringLiteral("art-partial-52"), 52);
+
+    const auto scanFull = scanReconDataset(fullDir);
+    ASSERT_TRUE(scanFull.valid && scanFull.isSessionV1Archive);
+    const ReconRoiBox roi{-8.0, 8.0, -8.0, 8.0, 8.0, 14.0};
+    constexpr double zCheck = 10.75; // slice 5
+    const SessionV1ExpectedIdentity idFull{scanFull.sessionV1RunId, scanFull.sessionV1Sha256,
+                                           ExpectedDatasetKind::ConfirmedSessionV1};
+
+    auto loadSliceF32 = [](const QString &path, std::vector<float> *out) -> bool {
+        io::LoadedCtImage img; QString err;
+        if (!io::loadCtImageFile(path, &img, &err, -1, io::ImageDecodeOptions::forBatch()) ||
+            !img.native || img.native->type != io::RawPixelType::Float32) return false;
+        const int w = img.native->width, h = img.native->height;
+        out->resize(static_cast<std::size_t>(w) * h);
+        const auto *base = static_cast<const std::uint8_t *>(img.native->nativeDataPtr());
+        const std::size_t stride = img.native->nativeRowStrideBytes();
+        for (int r = 0; r < h; ++r) {
+            std::memcpy(out->data() + static_cast<std::size_t>(r) * w, base + static_cast<std::size_t>(r) * stride,
+                        static_cast<std::size_t>(w) * sizeof(float));
+        }
+        return true;
+    };
+    auto maxAbsDiffVec = [](const std::vector<float> &a, const std::vector<float> &b) -> float {
+        float m = 0.0f;
+        for (std::size_t i = 0; i < std::min(a.size(), b.size()); ++i) m = std::max(m, std::abs(a[i] - b[i]));
+        return m;
+    };
+
+    auto runPair = [&](const ReconGeometry &g, const QString &tag,
+                       std::vector<float> *outPrev, std::vector<float> *outOff, QStringList *outDef = nullptr) {
+        const QString outDir = tmp.filePath(QStringLiteral("off_%1").arg(tag));
+        ASSERT_TRUE(QDir().mkpath(outDir));
+        ReconExportOptions exp;
+        exp.outputDir = outDir; exp.bitDepth = OutputBitDepth::Float32;
+        exp.autoEstimateWindow = false; exp.skipExistingSlabs = false;
+        const auto offRes = exportSessionV1OfficialVolume(fullDir, g, roi, exp, HardwareProfile::CpuOnly, nullptr, nullptr, idFull);
+        ASSERT_TRUE(offRes.batchResult.ok) << tag.toStdString() << " err=" << offRes.batchResult.errorText.toStdString();
+        ASSERT_TRUE(loadSliceF32(sessionSliceTiffPath(outDir, exp.filePrefix, 5), outOff));
+
+        const auto prevRes = reconstructSessionV1PreviewSlice(
+            fullDir, g, roi, zCheck, HardwareProfile::CpuOnly, idFull, scanFull.cacheIdentityToken);
+        ASSERT_TRUE(prevRes.slice.ok) << tag.toStdString() << " prevErr=" << prevRes.slice.errorText.toStdString();
+        *outPrev = prevRes.slice.pixels;
+        if (outDef) *outDef = prevRes.deferredArtifacts;
+        EXPECT_LT(maxAbsDiffVec(*outPrev, *outOff), 1e-4f) << "Preview vs Official mismatch for " << tag.toStdString();
+    };
+
+    ReconGeometry baseG = scanFull.detectedGeometry;
+    baseG.centerPolicy = ReconCenterPolicy::AcquisitionGeometryDirect;
+    baseG.voxelWidthMm = vox; baseG.voxelHeightMm = vox;
+    baseG.artifacts = {};
+
+    std::vector<float> prevOff, offOff, prev80, off80, prev0, off0, prevCust, offCust, prevRar, offRar;
+    QStringList defOff, defRar;
+    runPair(baseG, QStringLiteral("bhc_off"), &prevOff, &offOff, &defOff);
+    EXPECT_TRUE(defOff.isEmpty());
+
+    // BHC 80% SteelCopper
+    ReconGeometry g80 = baseG;
+    g80.artifacts.bhc.enabled = true;
+    g80.artifacts.bhc.method = BeamHardeningMethod::SingleMaterialPoly;
+    applyBhcMaterialPreset(&g80.artifacts.bhc, BhcMaterialPreset::SteelCopper);
+    runPair(g80, QStringLiteral("bhc_80"), &prev80, &off80);
+    EXPECT_GT(maxAbsDiffVec(prev80, prevOff), 5e-4f) << "80% BHC must measurably change slice vs Off";
+
+    // BHC 0% while retaining SteelCopper preset
+    ReconGeometry g0 = g80;
+    g0.artifacts.bhc.strengthPct = 0.0;
+    bhcStrengthToPolyCoeffs(0.0, g0.artifacts.bhc.polyCoeffs);
+    runPair(g0, QStringLiteral("bhc_0"), &prev0, &off0);
+    EXPECT_EQ(prev0, prevOff) << "Explicit 0% BHC preview must match BHC Off identically";
+    EXPECT_EQ(off0, offOff) << "Explicit 0% BHC official export must match BHC Off identically";
+
+    // BHC Custom polynomial
+    ReconGeometry gCust = baseG;
+    gCust.artifacts.bhc.enabled = true;
+    gCust.artifacts.bhc.method = BeamHardeningMethod::SingleMaterialPoly;
+    gCust.artifacts.bhc.preset = BhcMaterialPreset::Custom;
+    gCust.artifacts.bhc.polyCoeffs[0] = 1.0; gCust.artifacts.bhc.polyCoeffs[1] = 0.14; gCust.artifacts.bhc.polyCoeffs[2] = 0.015;
+    runPair(gCust, QStringLiteral("bhc_custom"), &prevCust, &offCust);
+    EXPECT_GT(maxAbsDiffVec(prevCust, prevOff), 5e-4f);
+    EXPECT_GT(maxAbsDiffVec(prevCust, prev80), 5e-4f);
+
+    // P2: Complete 72/72 archive with Projection Stripe Median RAR ON
+    ReconGeometry gRar = baseG;
+    gRar.artifacts.ring.enabled = true;
+    gRar.artifacts.ring.method = RingRemovalMethod::ProjectionStripeMedian;
+    gRar.artifacts.ring.strength = 0.8;
+    gRar.artifacts.ring.radiusPx = 5;
+    runPair(gRar, QStringLiteral("rar_on"), &prevRar, &offRar, &defRar);
+    EXPECT_TRUE(defRar.isEmpty()) << "Complete 72/72 archive must apply Helical RAR directly, not defer";
+    EXPECT_GT(maxAbsDiffVec(prevRar, prevOff), 5e-4f) << "RAR ON preview must measurably differ from RAR OFF";
+
+    // P2: Partial 52/72 archive with Projection Stripe Median RAR ON -> MUST explicitly report deferred!
+    const auto scanPart = scanReconDataset(partialDir);
+    ASSERT_TRUE(scanPart.valid && scanPart.isSessionV1Archive);
+    const SessionV1ExpectedIdentity idPart{scanPart.sessionV1RunId, scanPart.sessionV1Sha256,
+                                           ExpectedDatasetKind::ConfirmedSessionV1};
+    const auto partRes = reconstructSessionV1PreviewSlice(
+        partialDir, gRar, roi, zCheck, HardwareProfile::CpuOnly, idPart, scanPart.cacheIdentityToken);
+    ASSERT_TRUE(partRes.slice.ok) << partRes.slice.errorText.toStdString();
+    ASSERT_FALSE(partRes.deferredArtifacts.isEmpty());
+    EXPECT_TRUE(partRes.deferredArtifacts.join(QStringLiteral(", ")).contains(QStringLiteral("52/72")));
 }
 
 } // namespace ct::recon

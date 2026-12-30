@@ -128,6 +128,39 @@ public:
     QSize lastPreviewSliceSizeInUi() const { return lastSlice_.ok ? QSize(lastSlice_.width, lastSlice_.height) : QSize(); }
     std::vector<float> lastPreviewSlicePixelsInUi() const { return lastSlice_.ok ? lastSlice_.pixels : std::vector<float>{}; }
     QString lastPreviewBackendUsedInUi() const { return lastSlice_.ok ? lastSlice_.backendUsed : QString(); }
+    QString sliceInfoTextInUi() const { return sliceInfoLabel_ ? sliceInfoLabel_->text() : QString(); }
+    void setRingControlsInUi(bool enabled, recon::RingRemovalMethod method, double strength = 0.65, int radiusPx = 5) {
+        if (ringEnableCheck_) ringEnableCheck_->setChecked(enabled);
+        if (ringMethodCombo_) {
+            const int idx = ringMethodCombo_->findData(static_cast<int>(method));
+            if (idx >= 0) ringMethodCombo_->setCurrentIndex(idx);
+        }
+        if (ringStrengthSpin_) ringStrengthSpin_->setValue(strength);
+        if (ringRadiusSpin_) ringRadiusSpin_->setValue(radiusPx);
+    }
+    void setBhcEnabledInUi(bool enabled) { if (bhcEnableCheck_) bhcEnableCheck_->setChecked(enabled); }
+    void setBhcMethodInUi(recon::BeamHardeningMethod m) {
+        if (!bhcMethodCombo_) return;
+        const int idx = bhcMethodCombo_->findData(static_cast<int>(m));
+        if (idx >= 0) bhcMethodCombo_->setCurrentIndex(idx);
+    }
+    void setBhcPresetInUi(recon::BhcMaterialPreset p) {
+        if (!bhcPresetCombo_) return;
+        const int idx = bhcPresetCombo_->findData(static_cast<int>(p));
+        if (idx >= 0) bhcPresetCombo_->setCurrentIndex(idx);
+    }
+    void setBhcStrengthInUi(double pct) { if (bhcStrengthSpin_) bhcStrengthSpin_->setValue(pct); }
+    void setBhcPolyCoeffsInUi(double c0, double c1, double c2) {
+        if (bhcC0Spin_) bhcC0Spin_->setValue(c0);
+        if (bhcC1Spin_) bhcC1Spin_->setValue(c1);
+        if (bhcC2Spin_) bhcC2Spin_->setValue(c2);
+    }
+    void setExportBitDepthInUi(recon::OutputBitDepth bd) {
+        if (!bitDepthCombo_) return;
+        const int idx = bitDepthCombo_->findData(static_cast<int>(bd));
+        if (idx >= 0) bitDepthCombo_->setCurrentIndex(idx);
+    }
+    void setAutoWindowInUi(bool on) { if (autoWindowCheck_) autoWindowCheck_->setChecked(on); }
     void startStudioExportToDir(const QString &outDir) {
         if (outputDirEdit_) outputDirEdit_->setText(outDir);
         onStartBatchExport();

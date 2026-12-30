@@ -22,6 +22,7 @@ struct SessionV1PreviewResult {
     bool archiveIdentityMismatch = false;
     std::size_t previewCacheHits = 0;
     std::size_t totalProjectionReads = 0;
+    QStringList deferredArtifacts;
 };
 
 // Releases all cached Session V1 preview projections immediately (e.g. on archive switch or dialog close).

@@ -5519,6 +5519,8 @@ Verification evidence: %5</translation></message>
     <message><source>Reconstructing Slice...</source><translation>Reconstructing Slice...</translation></message>
     <message><source>%1×%2 · Z=%3 mm · COR=%4 px · %5 (%6 s) · [%7, %8]</source><translation>%1×%2 · Z=%3 mm · COR=%4 px · %5 (%6 s) · [%7, %8]</translation></message>
     <message><source>Preview Ready</source><translation>Preview Ready</translation></message>
+    <message><source>Preview Ready (Deferred Artifacts)</source><translation>Preview Ready (Deferred Artifacts)</translation></message>
+    <message><source> · Deferred (pending full scan): %1</source><translation> · Deferred (pending full scan): %1</translation></message>
     <message><source>Preview Failed</source><translation>Preview Failed</translation></message>
     <message><source>Exporting...</source><translation>Exporting...</translation></message>
     <message><source>Helical CT Volume Reconstruction</source><translation>Helical CT Volume Reconstruction</translation></message>

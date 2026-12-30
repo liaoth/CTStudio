@@ -55,7 +55,21 @@ double bhcPolyCoeffsToStrengthPct(const double coeffs[3]) noexcept {
     return std::clamp((c1 / 0.25) * 100.0, 0.0, 100.0);
 }
 
+void applyBhcMaterialPreset(BeamHardeningConfig *cfg, BhcMaterialPreset preset) noexcept {
+    if (!cfg) return;
+    cfg->preset = preset;
+    if (preset == BhcMaterialPreset::Custom) return;
+    cfg->strengthPct = bhcPresetDefaultStrengthPct(preset);
+    bhcStrengthToPolyCoeffs(cfg->strengthPct, cfg->polyCoeffs);
+}
+
 void resolveEffectiveBhcPolyCoeffs(const BeamHardeningConfig &cfg, double outCoeffs[3]) noexcept {
+    if (!cfg.enabled) {
+        outCoeffs[0] = 1.0;
+        outCoeffs[1] = 0.0;
+        outCoeffs[2] = 0.0;
+        return;
+    }
     const bool polyNonIdentity =
         std::abs(cfg.polyCoeffs[0] - 1.0) > 1e-7 ||
         std::abs(cfg.polyCoeffs[1]) > 1e-7 ||
@@ -66,15 +80,8 @@ void resolveEffectiveBhcPolyCoeffs(const BeamHardeningConfig &cfg, double outCoe
         outCoeffs[2] = cfg.polyCoeffs[2];
         return;
     }
-    if (cfg.strengthPct > 1e-6) {
-        bhcStrengthToPolyCoeffs(cfg.strengthPct, outCoeffs);
-    } else if (cfg.preset != BhcMaterialPreset::None) {
-        bhcStrengthToPolyCoeffs(bhcPresetDefaultStrengthPct(cfg.preset), outCoeffs);
-    } else {
-        outCoeffs[0] = cfg.polyCoeffs[0];
-        outCoeffs[1] = cfg.polyCoeffs[1];
-        outCoeffs[2] = cfg.polyCoeffs[2];
-    }
+    // Preset is an initialization helper, never an override for an explicit 0% strength setting.
+    bhcStrengthToPolyCoeffs(cfg.strengthPct, outCoeffs);
 }
 
 double evaluateSliceCuppingMetric(const std::vector<float> &slice, int w, int h,
